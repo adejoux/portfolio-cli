@@ -1,0 +1,17 @@
+id: platform-api
+name: Platform API
+description: APIs and automation services for the internal platform.
+gitlab:
+  remote: gitlab-main
+  path: acme/platform/api
+defaults:
+  issue_template: feature
+  epic_template: product
+  labels:
+    - platform
+  assignees:
+    - alain
+owners:
+  - alain
+created_at: 2026-07-17T00:00:00Z
+updated_at: 2026-07-17T00:00:00Z
