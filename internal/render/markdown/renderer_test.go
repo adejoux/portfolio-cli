@@ -28,3 +28,36 @@ func TestRenderFriendlyMarkdown(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderFullMarkdown(t *testing.T) {
+	created := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	tree := &portfolio.Tree{TotalEpics: 1, TotalIssues: 1, Roots: []*portfolio.EpicNode{{
+		Epic: &domain.WorkItem{
+			ID: "epc_1", Slug: "platform", Kind: domain.KindEpic, Title: "Platform", State: "open",
+			Project: "platform-api", Description: "Epic **description**.", CreatedAt: created,
+			Path: "portfolio/epics/platform.md",
+		},
+		Issues: []*domain.WorkItem{{
+			ID: "iss_1", Slug: "api", Kind: domain.KindIssue, Title: "Implement API", State: "open",
+			Project: "platform-api", Parent: "epc_1", Description: "Issue description.",
+			Labels: []string{"backend"}, DependsOn: []string{"iss_0"}, Path: "portfolio/issues/api.md",
+		}},
+	}}}
+	content, err := New(Options{Full: true, GeneratedAt: created}).Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(content)
+	for _, expected := range []string{
+		"| ID | epc_1 |",
+		"**Description**\n\nEpic **description**.",
+		"### 🟢 [Implement API](portfolio/issues/api.md)",
+		"| Parent | epc_1 |",
+		"| Depends on | iss_0 |",
+		"Issue description.",
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("missing %q in:\n%s", expected, text)
+		}
+	}
+}

@@ -252,6 +252,18 @@ Include closed epics and issues:
 portfolio render --include-closed
 ```
 
+Render complete metadata and descriptions for every epic and issue:
+
+```bash
+portfolio render --full
+```
+
+Combine both options for a complete historical portfolio:
+
+```bash
+portfolio render --full --include-closed --output PORTFOLIO.md
+```
+
 Parent relationships may use a stable local ID, slug, or an exact title. Stable IDs are recommended:
 
 ```yaml

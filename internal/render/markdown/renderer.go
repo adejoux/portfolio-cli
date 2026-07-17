@@ -15,6 +15,7 @@ import (
 type Options struct {
 	Title       string
 	GeneratedAt time.Time
+	Full        bool
 }
 
 type Renderer struct{ opts Options }
@@ -45,24 +46,34 @@ func (r *Renderer) Render(tree *portfolio.Tree) ([]byte, error) {
 		return out.Bytes(), nil
 	}
 	for _, root := range tree.Roots {
-		renderEpic(&out, root, 2)
+		r.renderEpic(&out, root, 2)
 	}
 	return out.Bytes(), nil
 }
 
-func renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level int) {
+func (r *Renderer) renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level int) {
 	epic := node.Epic
 	fmt.Fprintf(out, "%s %s %s\n\n", strings.Repeat("#", level), stateIcon(epic.State), escape(epic.Title))
-	writeMetadata(out, epic)
+	if r.opts.Full {
+		writeFullItem(out, epic)
+	} else {
+		writeMetadata(out, epic)
+	}
 
 	if len(node.Issues) > 0 {
 		fmt.Fprintf(out, "**Issues (%d)**\n\n", len(node.Issues))
-		out.WriteString("| Status | Issue | Assignees | Labels |\n|:---:|---|---|---|\n")
-		for _, issue := range node.Issues {
-			fmt.Fprintf(out, "| %s | %s | %s | %s |\n",
-				stateIcon(issue.State), itemLink(issue), joinOrDash(issue.Assignees), joinOrDash(issue.Labels))
+		if r.opts.Full {
+			for _, issue := range node.Issues {
+				renderFullIssue(out, issue, min(level+1, 6))
+			}
+		} else {
+			out.WriteString("| Status | Issue | Assignees | Labels |\n|:---:|---|---|---|\n")
+			for _, issue := range node.Issues {
+				fmt.Fprintf(out, "| %s | %s | %s | %s |\n",
+					stateIcon(issue.State), itemLink(issue), joinOrDash(issue.Assignees), joinOrDash(issue.Labels))
+			}
+			out.WriteByte('\n')
 		}
-		out.WriteByte('\n')
 	}
 
 	if len(node.Children) > 0 {
@@ -80,9 +91,14 @@ func renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level int) {
 		}
 		out.WriteByte('\n')
 		for _, child := range node.Children {
-			renderEpic(out, child, min(level+1, 6))
+			r.renderEpic(out, child, min(level+1, 6))
 		}
 	}
+}
+
+func renderFullIssue(out *bytes.Buffer, item *domain.WorkItem, level int) {
+	fmt.Fprintf(out, "%s %s %s\n\n", strings.Repeat("#", level), stateIcon(item.State), itemLink(item))
+	writeFullItem(out, item)
 }
 
 func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
@@ -100,6 +116,60 @@ func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
 		out.WriteString(strings.Join(fields, " · "))
 		out.WriteString("\n\n")
 	}
+}
+
+func writeFullItem(out *bytes.Buffer, item *domain.WorkItem) {
+	out.WriteString("| Field | Value |\n|---|---|\n")
+	writeRow(out, "Type", string(item.Kind))
+	writeRow(out, "State", valueOrDash(item.State))
+	writeRow(out, "ID", valueOrDash(item.ID))
+	writeRow(out, "Slug", valueOrDash(item.Slug))
+	writeRow(out, "Project", valueOrDash(item.Project))
+	writeRow(out, "Parent", valueOrDash(item.Parent))
+	writeRow(out, "Template", valueOrDash(item.Template))
+	writeRow(out, "Labels", joinOrDash(item.Labels))
+	writeRow(out, "Assignees", joinOrDash(item.Assignees))
+	writeRow(out, "Depends on", joinOrDash(item.DependsOn))
+	if !item.CreatedAt.IsZero() {
+		writeRow(out, "Created", item.CreatedAt.Format(time.RFC3339))
+	}
+	if !item.UpdatedAt.IsZero() {
+		writeRow(out, "Updated", item.UpdatedAt.Format(time.RFC3339))
+	}
+	if item.Path != "" {
+		writeRow(out, "Local file", fmt.Sprintf("[%s](%s)", escape(filepath.Base(item.Path)), filepath.ToSlash(item.Path)))
+	}
+	if len(item.Remotes) > 0 {
+		for _, name := range sortedMapKeys(item.Remotes) {
+			ref := item.Remotes[name]
+			value := firstNonEmpty(ref.URL, ref.Reference, ref.ID, "—")
+			if ref.URL != "" {
+				value = fmt.Sprintf("[%s](%s)", escape(firstNonEmpty(ref.Reference, ref.ID, name)), ref.URL)
+			}
+			writeRow(out, "Remote "+name, value)
+		}
+	}
+	out.WriteByte('\n')
+
+	description := strings.TrimSpace(item.Description)
+	if description != "" {
+		out.WriteString("**Description**\n\n")
+		out.WriteString(description)
+		out.WriteString("\n\n")
+	}
+}
+
+func writeRow(out *bytes.Buffer, field, value string) {
+	fmt.Fprintf(out, "| %s | %s |\n", escape(field), tableValue(value))
+}
+
+func tableValue(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "—"
+	}
+	value = strings.ReplaceAll(value, "\n", "<br>")
+	return strings.ReplaceAll(value, "|", "\\|")
 }
 
 func itemLink(item *domain.WorkItem) string {
@@ -131,6 +201,28 @@ func sorted(values []string) []string {
 		copied[i] = escape(copied[i])
 	}
 	return copied
+}
+func sortedMapKeys(values map[string]domain.RemoteRef) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+func valueOrDash(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "—"
+	}
+	return value
 }
 func stateIcon(state string) string {
 	if strings.EqualFold(state, "closed") {

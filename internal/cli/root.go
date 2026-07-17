@@ -354,7 +354,7 @@ func newCloseCmd(kind domain.Kind) *cobra.Command {
 
 func newRenderCmd() *cobra.Command {
 	var output, title string
-	var includeClosed bool
+	var includeClosed, full bool
 	cmd := &cobra.Command{
 		Use:   "render",
 		Short: "Render the portfolio hierarchy as friendly Markdown",
@@ -375,7 +375,7 @@ func newRenderCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			content, err := rendermarkdown.New(rendermarkdown.Options{Title: title}).Render(tree)
+			content, err := rendermarkdown.New(rendermarkdown.Options{Title: title, Full: full}).Render(tree)
 			if err != nil {
 				return err
 			}
@@ -396,6 +396,7 @@ func newRenderCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&output, "output", "o", "-", "output file, or - for standard output")
 	cmd.Flags().StringVar(&title, "title", "Portfolio", "document title")
 	cmd.Flags().BoolVar(&includeClosed, "include-closed", false, "include closed epics and issues")
+	cmd.Flags().BoolVar(&full, "full", false, "include complete metadata and descriptions for every epic and issue")
 	return cmd
 }
 
