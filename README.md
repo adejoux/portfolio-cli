@@ -1,0 +1,265 @@
+# Portfolio CLI
+
+Offline-first CLI for managing GitLab epics and issues as Markdown files. GitLab synchronization is isolated under `portfolio sync`; issue, epic, template, validation, editing, and status operations are local.
+
+## Install dependencies and build
+
+```bash
+go mod tidy
+go test ./...
+make build
+```
+
+## Create an issue from an editable template
+
+```bash
+go run ./cmd/portfolio issue create \
+  --title "Implement state manager" \
+  --project platform/api \
+  --template feature
+```
+
+The command creates a Markdown file containing YAML front matter and the complete template skeleton. Long description values are not passed on the command line. Edit the generated file directly:
+
+```bash
+export EDITOR=nvim
+go run ./cmd/portfolio issue edit implement-state-manager
+```
+
+Or create and open it immediately:
+
+```bash
+go run ./cmd/portfolio issue create \
+  --title "Implement state manager" \
+  --project platform/api \
+  --template feature \
+  --edit
+```
+
+`VISUAL` is preferred over `EDITOR`. Values containing arguments such as `code --wait` are supported.
+
+## Template format
+
+Templates are Markdown files under the configured issue or epic template directory:
+
+```text
+examples/templates/issues/feature.md
+examples/templates/epics/product.md
+```
+
+A template is an editable skeleton and may use short built-in fields:
+
+```markdown
+# {{ .Title }}
+
+Project: {{ .Project }}
+
+## Objective
+
+<!-- Describe the expected result. -->
+```
+
+Supported template context fields are:
+
+- `.Title`
+- `.Project`
+- `.Group`
+- `.Parent`
+- `.Item` for access to the complete work item
+
+A non-empty `--description` deliberately replaces the template body.
+
+## Other commands
+
+```bash
+go run ./cmd/portfolio issue list
+go run ./cmd/portfolio issue show implement-state-manager
+go run ./cmd/portfolio epic create --title "Platform roadmap"
+
+# Equivalent explicit form:
+go run ./cmd/portfolio epic create --title "Platform roadmap" --template product
+go run ./cmd/portfolio validate
+go run ./cmd/portfolio status
+go run ./cmd/portfolio sync plan
+```
+
+## List issues by epic
+
+Use the epic command with an epic ID, slug, or exact title:
+
+```bash
+go run ./cmd/portfolio epic issues platform-roadmap
+```
+
+The equivalent issue filter is:
+
+```bash
+go run ./cmd/portfolio issue list --epic platform-roadmap
+```
+
+Issues belong to an epic through their `parent` front-matter field. The value may be the epic's stable local ID or slug:
+
+```yaml
+parent: epc_0123456789abcdef
+```
+
+or:
+
+```yaml
+parent: platform-roadmap
+```
+
+## Current MVP
+
+- Local Markdown storage with YAML front matter
+- Stable offline IDs
+- Create, list, show, edit, and close issues/epics
+- Editable issue and epic templates using Go `text/template`
+- `create --edit` integration with `VISUAL`/`EDITOR`
+- Local validation and status
+- Offline synchronization plan for items not mapped to a remote
+
+## Dependencies
+
+- `github.com/spf13/cobra` for the CLI command tree
+- `gopkg.in/yaml.v3` for configuration and Markdown front matter
+
+The module targets Go 1.23 or newer.
+
+
+## Default templates
+
+Templates can be selected explicitly with `--template`. When the option is omitted, the CLI uses the defaults from `portfolio.yaml`:
+
+```yaml
+templates:
+  issues_dir: examples/templates/issues
+  epics_dir: examples/templates/epics
+  issue_default: feature
+  epic_default: product
+```
+
+Set a default to an empty string to create that kind without a template unless `--template` is supplied.
+
+## Synchronization
+
+Synchronization logic lives in `internal/sync`. Normal issue and epic commands remain fully offline.
+
+Inspect the synchronization state:
+
+```bash
+portfolio sync status
+```
+
+Build an offline plan against the last stored snapshot:
+
+```bash
+portfolio sync plan
+```
+
+With multiple configured remotes, select one explicitly:
+
+```bash
+portfolio sync plan --remote gitlab-main
+```
+
+The plan uses these actions:
+
+- `+ create`: the item has no mapping for the selected remote.
+- `~ update`: the item is linked but differs from the last snapshot.
+- `- close`: the local item was closed after the last snapshot.
+- no output for items with no managed changes.
+
+After importing items or after a successful remote synchronization, record the local linked items as the baseline:
+
+```bash
+portfolio sync snapshot --remote gitlab-main
+```
+
+Snapshots are stored under:
+
+```text
+.portfolio/sync/<remote>.json
+```
+
+The current implementation provides the offline planner and snapshot store. It does not yet contact GitLab or implement `sync apply`; those operations belong in a GitLab remote adapter and should update the snapshot only after successful remote mutations.
+
+## Render the portfolio as Markdown
+
+Render all open epics as a hierarchy, including their open child epics and issues:
+
+```bash
+portfolio render
+```
+
+Write the result to a file:
+
+```bash
+portfolio render --output PORTFOLIO.md --title "Platform delivery portfolio"
+```
+
+Include closed epics and issues:
+
+```bash
+portfolio render --include-closed
+```
+
+Parent relationships may use a stable local ID, slug, or an exact title. Stable IDs are recommended:
+
+```yaml
+parent: epc_0123456789abcdef
+```
+
+The generated document contains a summary, nested epic sections, child-epic links, issue tables, labels, assignees, and links to the local Markdown source files.
+
+## Full-text search
+
+The CLI maintains a rebuildable SQLite FTS5 index under:
+
+```text
+.portfolio/search.db
+```
+
+Search across titles, descriptions, projects, groups, parent references, templates, labels, assignees, slugs, and work-item metadata:
+
+```bash
+portfolio search "Schematics provider"
+```
+
+By default, the Markdown files are scanned and the index is rebuilt before searching, so the results reflect direct file edits immediately. Use literal mode when the query should require all words without SQLite FTS operators:
+
+```bash
+portfolio search "terraform provider" --literal
+```
+
+Available filters:
+
+```bash
+portfolio search platform --kind epic
+portfolio search terraform --kind issue --state open
+portfolio search provider --project platform/api
+portfolio search migration --label backend
+portfolio search roadmap --limit 10
+```
+
+SQLite FTS5 syntax is supported in the default mode:
+
+```bash
+portfolio search 'title:provider OR description:schematics'
+portfolio search 'terraform NOT deprecated'
+portfolio search '"state manager"'
+```
+
+Rebuild the index explicitly:
+
+```bash
+portfolio search index
+```
+
+For repeated searches over a large portfolio, reuse the existing index:
+
+```bash
+portfolio search provider --no-reindex
+```
+
+The SQLite database is only a derived local index. Markdown remains the source of truth and the database can be deleted and rebuilt at any time.

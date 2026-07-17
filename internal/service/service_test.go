@@ -1,0 +1,72 @@
+package service
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/markdown"
+	tpl "github.com/example/portfolio-cli/internal/template"
+)
+
+func TestCreateEpicUsesDefaultTemplate(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "templates", "epics"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "templates", "epics", "product.md"), []byte("# {{ .Title }}\n\n## Vision\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Storage.Root = root
+	svc := New(markdown.New(cfg), tpl.New(cfg))
+
+	item, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Platform roadmap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Template != "product" {
+		t.Fatalf("expected product template, got %q", item.Template)
+	}
+	if !strings.Contains(item.Description, "# Platform roadmap") {
+		t.Fatalf("template was not rendered: %q", item.Description)
+	}
+}
+
+func TestIssuesByEpicMatchesParentIDAndSlug(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Storage.Root = root
+	cfg.Templates.IssueDefault = ""
+	cfg.Templates.EpicDefault = ""
+	svc := New(markdown.New(cfg), tpl.New(cfg))
+
+	epic, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Platform roadmap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "By ID", Parent: epic.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "By slug", Parent: epic.Slug}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "Other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	foundEpic, issues, err := svc.IssuesByEpic("Platform roadmap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if foundEpic.ID != epic.ID {
+		t.Fatalf("expected epic %s, got %s", epic.ID, foundEpic.ID)
+	}
+	if len(issues) != 2 {
+		t.Fatalf("expected 2 issues, got %d", len(issues))
+	}
+}

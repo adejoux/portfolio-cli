@@ -1,0 +1,9 @@
+portfolio
+.portfolio/
+*.plan
+.env
+
+# Rebuildable local full-text search index
+.portfolio/search.db
+.portfolio/search.db-shm
+.portfolio/search.db-wal

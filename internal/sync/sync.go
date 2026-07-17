@@ -1,0 +1,214 @@
+package sync
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/example/portfolio-cli/internal/domain"
+)
+
+type Action string
+
+const (
+	ActionCreate Action = "create"
+	ActionUpdate Action = "update"
+	ActionClose  Action = "close"
+	ActionNoop   Action = "noop"
+)
+
+type Change struct {
+	Action   Action
+	Kind     domain.Kind
+	ID       string
+	Title    string
+	Remote   string
+	Fields   []string
+	Checksum string
+}
+
+type Plan struct {
+	GeneratedAt time.Time
+	Offline     bool
+	BaseTime    *time.Time
+	Changes     []Change
+}
+
+func (p Plan) HasChanges() bool {
+	for _, c := range p.Changes {
+		if c.Action != ActionNoop {
+			return true
+		}
+	}
+	return false
+}
+
+type SnapshotItem struct {
+	ID        string      `json:"id"`
+	Kind      domain.Kind `json:"kind"`
+	Title     string      `json:"title"`
+	State     string      `json:"state"`
+	Checksum  string      `json:"checksum"`
+	RemoteID  string      `json:"remote_id,omitempty"`
+	Reference string      `json:"reference,omitempty"`
+}
+
+type Snapshot struct {
+	Remote      string                  `json:"remote"`
+	RefreshedAt time.Time               `json:"refreshed_at"`
+	Items       map[string]SnapshotItem `json:"items"`
+}
+
+type Store struct {
+	dir string
+}
+
+func NewStore(root string) *Store {
+	return &Store{dir: filepath.Join(root, ".portfolio", "sync")}
+}
+
+func (s *Store) path(remote string) string {
+	return filepath.Join(s.dir, remote+".json")
+}
+
+func (s *Store) Load(remote string) (Snapshot, error) {
+	b, err := os.ReadFile(s.path(remote))
+	if errors.Is(err, os.ErrNotExist) {
+		return Snapshot{Remote: remote, Items: map[string]SnapshotItem{}}, nil
+	}
+	if err != nil {
+		return Snapshot{}, err
+	}
+	var snapshot Snapshot
+	if err := json.Unmarshal(b, &snapshot); err != nil {
+		return Snapshot{}, fmt.Errorf("decode sync snapshot: %w", err)
+	}
+	if snapshot.Items == nil {
+		snapshot.Items = map[string]SnapshotItem{}
+	}
+	return snapshot, nil
+}
+
+func (s *Store) Save(snapshot Snapshot) error {
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	if err := os.WriteFile(s.path(snapshot.Remote), b, 0o644); err != nil {
+		return fmt.Errorf("write sync snapshot: %w", err)
+	}
+	return nil
+}
+
+type Planner struct {
+	store *Store
+}
+
+func NewPlanner(store *Store) *Planner { return &Planner{store: store} }
+
+func (p *Planner) Plan(remote string, items []*domain.WorkItem) (Plan, error) {
+	snapshot, err := p.store.Load(remote)
+	if err != nil {
+		return Plan{}, err
+	}
+	plan := Plan{GeneratedAt: time.Now().UTC(), Offline: true}
+	if !snapshot.RefreshedAt.IsZero() {
+		t := snapshot.RefreshedAt
+		plan.BaseTime = &t
+	}
+
+	for _, item := range items {
+		checksum := Checksum(item)
+		previous, known := snapshot.Items[item.ID]
+		remoteRef, linked := item.Remotes[remote]
+
+		change := Change{Kind: item.Kind, ID: item.ID, Title: item.Title, Remote: remote, Checksum: checksum}
+		switch {
+		case !linked:
+			change.Action = ActionCreate
+		case !known:
+			change.Action = ActionUpdate
+			change.Fields = []string{"remote state unknown"}
+		case previous.Checksum != checksum:
+			if item.State == "closed" && previous.State != "closed" {
+				change.Action = ActionClose
+				change.Fields = []string{"state"}
+			} else {
+				change.Action = ActionUpdate
+				change.Fields = changedFields(previous, item)
+			}
+		default:
+			change.Action = ActionNoop
+		}
+		if linked && change.Remote == "" {
+			change.Remote = remoteRef.ID
+		}
+		plan.Changes = append(plan.Changes, change)
+	}
+
+	sort.Slice(plan.Changes, func(i, j int) bool {
+		if plan.Changes[i].Kind == plan.Changes[j].Kind {
+			return plan.Changes[i].Title < plan.Changes[j].Title
+		}
+		return plan.Changes[i].Kind < plan.Changes[j].Kind
+	})
+	return plan, nil
+}
+
+func changedFields(previous SnapshotItem, item *domain.WorkItem) []string {
+	fields := make([]string, 0, 3)
+	if previous.Title != item.Title {
+		fields = append(fields, "title")
+	}
+	if previous.State != item.State {
+		fields = append(fields, "state")
+	}
+	if len(fields) == 0 {
+		fields = append(fields, "description/metadata")
+	}
+	return fields
+}
+
+func Checksum(item *domain.WorkItem) string {
+	managed := struct {
+		Title       string
+		Description string
+		State       string
+		Parent      string
+		Labels      []string
+		Assignees   []string
+		DependsOn   []string
+	}{
+		Title: item.Title, Description: item.Description, State: item.State,
+		Parent: item.Parent, Labels: item.Labels, Assignees: item.Assignees,
+		DependsOn: item.DependsOn,
+	}
+	b, _ := json.Marshal(managed)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func SnapshotFromItems(remote string, items []*domain.WorkItem) Snapshot {
+	snapshot := Snapshot{Remote: remote, RefreshedAt: time.Now().UTC(), Items: map[string]SnapshotItem{}}
+	for _, item := range items {
+		ref, ok := item.Remotes[remote]
+		if !ok {
+			continue
+		}
+		snapshot.Items[item.ID] = SnapshotItem{
+			ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State,
+			Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference,
+		}
+	}
+	return snapshot
+}

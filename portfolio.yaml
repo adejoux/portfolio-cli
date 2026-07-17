@@ -1,0 +1,15 @@
+version: 1
+storage:
+  root: .
+  issues_dir: examples/portfolio/issues
+  epics_dir: examples/portfolio/epics
+templates:
+  issues_dir: examples/templates/issues
+  epics_dir: examples/templates/epics
+  issue_default: feature
+  epic_default: product
+remotes:
+  gitlab-main:
+    type: gitlab
+    url: https://gitlab.example.com
+    token_env: GITLAB_TOKEN
