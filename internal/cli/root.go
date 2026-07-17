@@ -19,6 +19,7 @@ import (
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/template"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 var configPath string
@@ -30,14 +31,164 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 		return nil, nil, cfg, err
 	}
 	repo := markdown.New(cfg)
-	return service.New(repo, template.New(cfg)), repo, cfg, nil
+	projects := markdown.NewProjectRepository(cfg)
+	return service.New(repo, projects, template.New(cfg)), repo, cfg, nil
 }
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
 	return root
 }
+func newProjectCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "project", Short: "Manage portfolio projects"}
+	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectDeleteCmd())
+	return cmd
+}
+
+func projectRepository() (*markdown.ProjectRepository, *markdown.Repository, config.Config, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, nil, cfg, err
+	}
+	return markdown.NewProjectRepository(cfg), markdown.New(cfg), cfg, nil
+}
+
+func newProjectCreateCmd() *cobra.Command {
+	var id, name, description, remote, gitlabPath, issueTemplate, epicTemplate string
+	var labels, owners, assignees []string
+	var edit bool
+	cmd := &cobra.Command{Use: "create", Short: "Create a project definition", RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("--name is required")
+		}
+		if id == "" {
+			id = service.Slug(name)
+		}
+		repo, _, _, err := projectRepository()
+		if err != nil {
+			return err
+		}
+		if _, err := repo.Find(id); err == nil {
+			return fmt.Errorf("project %q already exists", id)
+		}
+		now := time.Now().UTC()
+		project := &domain.Project{ID: id, Name: name, Description: description, GitLab: domain.ProjectGitLab{Remote: remote, Path: gitlabPath}, Defaults: domain.ProjectDefaults{IssueTemplate: issueTemplate, EpicTemplate: epicTemplate, Labels: labels, Assignees: assignees}, Owners: owners, CreatedAt: now, UpdatedAt: now}
+		if err := repo.Save(project); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Created project %s\nID: %s\nFile: %s\n", project.Name, project.ID, project.Path)
+		if edit {
+			return openEditor(project.Path)
+		}
+		return nil
+	}}
+	cmd.Flags().StringVar(&id, "id", "", "stable project id; defaults to a slug of the name")
+	cmd.Flags().StringVar(&name, "name", "", "display name")
+	cmd.Flags().StringVar(&description, "description", "", "short project description")
+	cmd.Flags().StringVar(&remote, "remote", "", "default remote name")
+	cmd.Flags().StringVar(&gitlabPath, "gitlab-path", "", "GitLab namespace/project path")
+	cmd.Flags().StringVar(&issueTemplate, "issue-template", "", "default issue template")
+	cmd.Flags().StringVar(&epicTemplate, "epic-template", "", "default epic template")
+	cmd.Flags().StringSliceVar(&labels, "label", nil, "default labels")
+	cmd.Flags().StringSliceVar(&owners, "owner", nil, "project owners")
+	cmd.Flags().StringSliceVar(&assignees, "assignee", nil, "default assignees")
+	cmd.Flags().BoolVarP(&edit, "edit", "e", false, "open the generated YAML file in $VISUAL or $EDITOR")
+	return cmd
+}
+
+func newProjectListCmd() *cobra.Command {
+	return &cobra.Command{Use: "list", Short: "List projects", RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, _, err := projectRepository()
+		if err != nil {
+			return err
+		}
+		projects, err := repo.List()
+		if err != nil {
+			return err
+		}
+		if len(projects) == 0 {
+			fmt.Fprintln(cmd.OutOrStdout(), "No projects found")
+			return nil
+		}
+		for _, p := range projects {
+			target := p.GitLab.Path
+			if target == "" {
+				target = "—"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%-24s %-32s %s\n", p.ID, p.Name, target)
+		}
+		return nil
+	}}
+}
+
+func newProjectShowCmd() *cobra.Command {
+	return &cobra.Command{Use: "show <id|name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, _, err := projectRepository()
+		if err != nil {
+			return err
+		}
+		p, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		data, err := yaml.Marshal(p)
+		if err != nil {
+			return err
+		}
+		_, err = cmd.OutOrStdout().Write(data)
+		return err
+	}}
+}
+
+func newProjectEditCmd() *cobra.Command {
+	return &cobra.Command{Use: "edit <id|name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, _, err := projectRepository()
+		if err != nil {
+			return err
+		}
+		p, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		return openEditor(p.Path)
+	}}
+}
+
+func newProjectDeleteCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{Use: "delete <id|name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		projects, items, _, err := projectRepository()
+		if err != nil {
+			return err
+		}
+		p, err := projects.Find(args[0])
+		if err != nil {
+			return err
+		}
+		if !force {
+			for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+				list, e := items.List(kind)
+				if e != nil {
+					return e
+				}
+				for _, item := range list {
+					if item.Project == p.ID {
+						return fmt.Errorf("project %s is referenced by %s %s; use --force to delete it", p.ID, item.Kind, item.ID)
+					}
+				}
+			}
+		}
+		if _, err := projects.Delete(p.ID); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Deleted project %s\n", p.Name)
+		return nil
+	}}
+	cmd.Flags().BoolVar(&force, "force", false, "delete even when work items reference the project")
+	return cmd
+}
+
 func newKindCmd(kind domain.Kind) *cobra.Command {
 	cmd := &cobra.Command{Use: string(kind), Short: "Manage " + string(kind) + "s locally"}
 	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind))
@@ -47,7 +198,7 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 	return cmd
 }
 func newCreateCmd(kind domain.Kind) *cobra.Command {
-	var title, project, group, parent, tmpl, desc string
+	var title, project, parent, tmpl, desc string
 	var labels []string
 	var edit bool
 	c := &cobra.Command{Use: "create", RunE: func(cmd *cobra.Command, args []string) error {
@@ -58,7 +209,7 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 		if title == "" {
 			return fmt.Errorf("--title is required")
 		}
-		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Group: group, Parent: parent, Template: tmpl, Description: desc, Labels: labels})
+		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Template: tmpl, Description: desc, Labels: labels})
 		if err != nil {
 			return err
 		}
@@ -70,7 +221,6 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 	}}
 	c.Flags().StringVar(&title, "title", "", "title")
 	c.Flags().StringVar(&project, "project", "", "project path")
-	c.Flags().StringVar(&group, "group", "", "group path")
 	c.Flags().StringVar(&parent, "parent", "", "local parent ID or slug")
 	c.Flags().StringVar(&tmpl, "template", "", "template name")
 	c.Flags().StringVar(&desc, "description", "", "description; when set, it replaces the template body")
@@ -269,7 +419,12 @@ func newSearchCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := index.Rebuild(cmd.Context(), items); err != nil {
+				projectRepo := markdown.NewProjectRepository(cfg)
+				projects, err := projectRepo.List()
+				if err != nil {
+					return err
+				}
+				if err := index.RebuildWithProjects(cmd.Context(), items, projects); err != nil {
 					return err
 				}
 			}
@@ -331,7 +486,12 @@ func newSearchCmd() *cobra.Command {
 				return err
 			}
 			index := portfoliosearch.New(cfg.Storage.Root)
-			if err := index.Rebuild(context.Background(), items); err != nil {
+			projectRepo := markdown.NewProjectRepository(cfg)
+			projects, err := projectRepo.List()
+			if err != nil {
+				return err
+			}
+			if err := index.RebuildWithProjects(context.Background(), items, projects); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Indexed %d work items in %s\n", len(items), index.Path())
@@ -343,7 +503,7 @@ func newSearchCmd() *cobra.Command {
 
 func newStatusCmd() *cobra.Command {
 	return &cobra.Command{Use: "status", RunE: func(cmd *cobra.Command, args []string) error {
-		svc, _, _, err := app()
+		svc, _, cfg, err := app()
 		if err != nil {
 			return err
 		}
@@ -355,15 +515,25 @@ func newStatusCmd() *cobra.Command {
 				pending++
 			}
 		}
-		fmt.Printf("Epics: %d\nIssues: %d\nNot synchronized: %d\nNetwork: not checked\n", len(epics), len(issues), pending)
+		projects, _ := markdown.NewProjectRepository(cfg).List()
+		fmt.Printf("Projects: %d\nEpics: %d\nIssues: %d\nNot synchronized: %d\nNetwork: not checked\n", len(projects), len(epics), len(issues), pending)
 		return nil
 	}}
 }
 func newValidateCmd() *cobra.Command {
 	return &cobra.Command{Use: "validate", RunE: func(cmd *cobra.Command, args []string) error {
-		svc, _, _, err := app()
+		svc, _, cfg, err := app()
 		if err != nil {
 			return err
+		}
+		projectRepo := markdown.NewProjectRepository(cfg)
+		projects, err := projectRepo.List()
+		if err != nil {
+			return err
+		}
+		projectIDs := map[string]bool{}
+		for _, project := range projects {
+			projectIDs[project.ID] = true
 		}
 		seen := map[string]string{}
 		for _, k := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
@@ -379,6 +549,9 @@ func newValidateCmd() *cobra.Command {
 					return fmt.Errorf("duplicate id %s in %s and %s", i.ID, p, i.Path)
 				}
 				seen[i.ID] = i.Path
+				if i.Project != "" && !projectIDs[i.Project] {
+					return fmt.Errorf("%s references unknown project %q", i.Path, i.Project)
+				}
 			}
 		}
 		fmt.Println("Portfolio is valid")
@@ -549,6 +722,7 @@ storage:
   root: .
   issues_dir: portfolio/issues
   epics_dir: portfolio/epics
+  projects_dir: portfolio/projects
 templates:
   issues_dir: templates/issues
   epics_dir: templates/epics
@@ -563,7 +737,7 @@ remotes:
 		if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
 			return err
 		}
-		for _, d := range []string{"portfolio/issues", "portfolio/epics", "templates/issues", "templates/epics", ".portfolio"} {
+		for _, d := range []string{"portfolio/issues", "portfolio/epics", "portfolio/projects", "templates/issues", "templates/epics", ".portfolio"} {
 			_ = os.MkdirAll(d, 0o755)
 		}
 		fmt.Printf("Initialized portfolio in %s\n", configPath)

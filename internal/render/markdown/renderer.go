@@ -87,9 +87,6 @@ func renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level int) {
 
 func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
 	fields := make([]string, 0, 4)
-	if item.Group != "" {
-		fields = append(fields, "**Group:** "+escape(item.Group))
-	}
 	if item.Project != "" {
 		fields = append(fields, "**Project:** "+escape(item.Project))
 	}

@@ -63,11 +63,59 @@ Supported template context fields are:
 
 - `.Title`
 - `.Project`
-- `.Group`
 - `.Parent`
 - `.Item` for access to the complete work item
 
 A non-empty `--description` deliberately replaces the template body.
+
+
+## Project management
+
+Projects are YAML definitions stored under `portfolio/projects`. Work items reference the stable project ID in their front matter:
+
+```yaml
+project: platform-api
+```
+
+Create and manage projects with the CLI:
+
+```bash
+portfolio project create \
+  --name "Platform API" \
+  --gitlab-path acme/platform/api \
+  --remote gitlab-main \
+  --issue-template feature \
+  --epic-template product \
+  --label platform \
+  --owner alain \
+  --edit
+
+portfolio project list
+portfolio project show platform-api
+portfolio project edit platform-api
+portfolio project delete platform-api
+```
+
+Deletion is refused while epics or issues reference the project. `--force` bypasses this protection. Creating an epic or issue with `--project` resolves the project by ID or exact name, stores the stable ID, and applies its default labels and templates.
+
+Example project definition:
+
+```yaml
+id: platform-api
+name: Platform API
+description: APIs and automation services for the internal platform.
+gitlab:
+  remote: gitlab-main
+  path: acme/platform/api
+defaults:
+  issue_template: feature
+  epic_template: product
+  labels: [platform]
+  assignees: [alain]
+owners: [alain]
+```
+
+The former `group` field and `--group` option have been removed. The GitLab namespace is now represented once by `project.gitlab.path`.
 
 ## Other commands
 
@@ -220,7 +268,7 @@ The CLI maintains a rebuildable SQLite FTS5 index under:
 .portfolio/search.db
 ```
 
-Search across titles, descriptions, projects, groups, parent references, templates, labels, assignees, slugs, and work-item metadata:
+Search across titles, descriptions, project identifiers and project metadata, parent references, templates, labels, assignees, slugs, and work-item metadata:
 
 ```bash
 portfolio search "Schematics provider"
@@ -237,7 +285,7 @@ Available filters:
 ```bash
 portfolio search platform --kind epic
 portfolio search terraform --kind issue --state open
-portfolio search provider --project platform/api
+portfolio search provider --project platform-api
 portfolio search migration --label backend
 portfolio search roadmap --limit 10
 ```

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
@@ -23,7 +24,7 @@ func TestCreateEpicUsesDefaultTemplate(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Storage.Root = root
-	svc := New(markdown.New(cfg), tpl.New(cfg))
+	svc := New(markdown.New(cfg), markdown.NewProjectRepository(cfg), tpl.New(cfg))
 
 	item, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Platform roadmap"})
 	if err != nil {
@@ -43,7 +44,7 @@ func TestIssuesByEpicMatchesParentIDAndSlug(t *testing.T) {
 	cfg.Storage.Root = root
 	cfg.Templates.IssueDefault = ""
 	cfg.Templates.EpicDefault = ""
-	svc := New(markdown.New(cfg), tpl.New(cfg))
+	svc := New(markdown.New(cfg), markdown.NewProjectRepository(cfg), tpl.New(cfg))
 
 	epic, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Platform roadmap"})
 	if err != nil {
@@ -68,5 +69,28 @@ func TestIssuesByEpicMatchesParentIDAndSlug(t *testing.T) {
 	}
 	if len(issues) != 2 {
 		t.Fatalf("expected 2 issues, got %d", len(issues))
+	}
+}
+
+func TestCreateUsesProjectDefaults(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Storage.Root = root
+	cfg.Templates.IssueDefault = ""
+	projects := markdown.NewProjectRepository(cfg)
+	now := time.Now().UTC()
+	if err := projects.Save(&domain.Project{ID: "platform-api", Name: "Platform API", Defaults: domain.ProjectDefaults{Labels: []string{"platform"}}, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(markdown.New(cfg), projects, tpl.New(cfg))
+	item, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "Build API", Project: "Platform API", Labels: []string{"backend"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Project != "platform-api" {
+		t.Fatalf("got project %q", item.Project)
+	}
+	if strings.Join(item.Labels, ",") != "platform,backend" {
+		t.Fatalf("got labels %#v", item.Labels)
 	}
 }

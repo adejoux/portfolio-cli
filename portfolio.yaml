@@ -3,6 +3,7 @@ storage:
   root: .
   issues_dir: examples/portfolio/issues
   epics_dir: examples/portfolio/epics
+  projects_dir: examples/portfolio/projects
 templates:
   issues_dir: examples/templates/issues
   epics_dir: examples/templates/epics

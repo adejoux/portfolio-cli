@@ -17,7 +17,6 @@ type Context struct {
 	Item    *domain.WorkItem
 	Title   string
 	Project string
-	Group   string
 	Parent  string
 }
 
@@ -57,7 +56,6 @@ func (r *Renderer) Render(item *domain.WorkItem) (string, error) {
 		Item:    item,
 		Title:   item.Title,
 		Project: item.Project,
-		Group:   item.Group,
 		Parent:  item.Parent,
 	}
 	var out bytes.Buffer

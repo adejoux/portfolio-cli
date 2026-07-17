@@ -21,7 +21,6 @@ type WorkItem struct {
 	Kind        Kind                 `yaml:"kind"`
 	Title       string               `yaml:"title"`
 	Project     string               `yaml:"project,omitempty"`
-	Group       string               `yaml:"group,omitempty"`
 	State       string               `yaml:"state"`
 	Parent      string               `yaml:"parent,omitempty"`
 	Template    string               `yaml:"template,omitempty"`

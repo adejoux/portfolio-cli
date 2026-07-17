@@ -15,11 +15,12 @@ import (
 
 type Service struct {
 	repo     *markdown.Repository
+	projects *markdown.ProjectRepository
 	renderer *template.Renderer
 }
 
-func New(repo *markdown.Repository, renderer *template.Renderer) *Service {
-	return &Service{repo: repo, renderer: renderer}
+func New(repo *markdown.Repository, projects *markdown.ProjectRepository, renderer *template.Renderer) *Service {
+	return &Service{repo: repo, projects: projects, renderer: renderer}
 }
 
 var slugRx = regexp.MustCompile(`[^a-z0-9]+`)
@@ -40,18 +41,33 @@ func newID(kind domain.Kind) string {
 }
 
 type CreateInput struct {
-	Kind                                                 domain.Kind
-	Title, Project, Group, Parent, Template, Description string
-	Labels                                               []string
+	Kind                                          domain.Kind
+	Title, Project, Parent, Template, Description string
+	Labels                                        []string
 }
 
 func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 	now := time.Now().UTC()
 	templateName := in.Template
+	if in.Project != "" {
+		project, err := s.projects.Find(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		in.Project = project.ID
+		if templateName == "" {
+			if in.Kind == domain.KindIssue {
+				templateName = project.Defaults.IssueTemplate
+			} else {
+				templateName = project.Defaults.EpicTemplate
+			}
+		}
+		in.Labels = mergeStrings(project.Defaults.Labels, in.Labels)
+	}
 	if templateName == "" {
 		templateName = s.renderer.DefaultTemplate(in.Kind)
 	}
-	item := &domain.WorkItem{ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title, Project: in.Project, Group: in.Group, Parent: in.Parent, Template: templateName, Labels: in.Labels, State: "open", CreatedAt: now, UpdatedAt: now, Description: in.Description}
+	item := &domain.WorkItem{ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title, Project: in.Project, Parent: in.Parent, Template: templateName, Labels: in.Labels, State: "open", CreatedAt: now, UpdatedAt: now, Description: in.Description}
 	if item.Description == "" && item.Template != "" {
 		d, err := s.renderer.Render(item)
 		if err != nil {
@@ -92,4 +108,18 @@ func (s *Service) IssuesByEpic(ref string) (*domain.WorkItem, []*domain.WorkItem
 		}
 	}
 	return epic, children, nil
+}
+
+func mergeStrings(defaults, explicit []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, values := range [][]string{defaults, explicit} {
+		for _, value := range values {
+			if value != "" && !seen[value] {
+				seen[value] = true
+				out = append(out, value)
+			}
+		}
+	}
+	return out
 }

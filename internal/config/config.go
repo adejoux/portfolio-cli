@@ -11,9 +11,10 @@ import (
 type Config struct {
 	Version int `yaml:"version"`
 	Storage struct {
-		Root      string `yaml:"root"`
-		IssuesDir string `yaml:"issues_dir"`
-		EpicsDir  string `yaml:"epics_dir"`
+		Root        string `yaml:"root"`
+		IssuesDir   string `yaml:"issues_dir"`
+		EpicsDir    string `yaml:"epics_dir"`
+		ProjectsDir string `yaml:"projects_dir"`
 	} `yaml:"storage"`
 	Templates struct {
 		IssuesDir    string `yaml:"issues_dir"`
@@ -34,6 +35,7 @@ func Default() Config {
 	c.Storage.Root = "."
 	c.Storage.IssuesDir = "portfolio/issues"
 	c.Storage.EpicsDir = "portfolio/epics"
+	c.Storage.ProjectsDir = "portfolio/projects"
 	c.Templates.IssuesDir = "templates/issues"
 	c.Templates.EpicsDir = "templates/epics"
 	c.Templates.IssueDefault = "feature"

@@ -14,7 +14,7 @@ func TestRebuildAndSearch(t *testing.T) {
 	items := []*domain.WorkItem{
 		{
 			ID: "epc_1", Slug: "platform-roadmap", Kind: domain.KindEpic,
-			Title: "Platform roadmap", State: "open", Group: "platform",
+			Title: "Platform roadmap", State: "open",
 			Description: "Modernize the internal developer platform.",
 			Labels:      []string{"strategy", "platform"},
 			Path:        filepath.Join(root, "portfolio/epics/platform-roadmap.md"),

@@ -65,6 +65,15 @@ func (i *Index) open() (*sql.DB, error) {
 }
 
 func createSchema(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("read search schema version: %w", err)
+	}
+	if version < 3 {
+		if _, err := db.Exec(`DROP TABLE IF EXISTS work_items_fts; PRAGMA user_version=3;`); err != nil {
+			return fmt.Errorf("migrate search schema: %w", err)
+		}
+	}
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS search_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS work_items_fts USING fts5(
@@ -74,8 +83,8 @@ func createSchema(db *sql.DB) error {
             state UNINDEXED,
             title,
             description,
+            project_id UNINDEXED,
             project,
-            group_name,
             parent,
             template,
             labels,
@@ -93,6 +102,10 @@ func createSchema(db *sql.DB) error {
 }
 
 func (i *Index) Rebuild(ctx context.Context, items []*domain.WorkItem) error {
+	return i.RebuildWithProjects(ctx, items, nil)
+}
+
+func (i *Index) RebuildWithProjects(ctx context.Context, items []*domain.WorkItem, projects []*domain.Project) error {
 	db, err := i.open()
 	if err != nil {
 		return err
@@ -109,7 +122,7 @@ func (i *Index) Rebuild(ctx context.Context, items []*domain.WorkItem) error {
 		return fmt.Errorf("clear search index: %w", err)
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO work_items_fts(
-        id, slug, kind, state, title, description, project, group_name,
+        id, slug, kind, state, title, description, project_id, project,
         parent, template, labels, assignees, path
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
@@ -117,8 +130,16 @@ func (i *Index) Rebuild(ctx context.Context, items []*domain.WorkItem) error {
 	}
 	defer stmt.Close()
 
+	projectText := map[string]string{}
+	for _, project := range projects {
+		projectText[project.ID] = strings.Join([]string{project.ID, project.Name, project.Description, project.GitLab.Path, strings.Join(project.Defaults.Labels, " "), strings.Join(project.Owners, " ")}, " ")
+	}
 	sort.Slice(items, func(a, b int) bool { return items[a].ID < items[b].ID })
 	for _, item := range items {
+		searchableProject := item.Project
+		if text := projectText[item.Project]; text != "" {
+			searchableProject = text
+		}
 		if _, err := stmt.ExecContext(ctx,
 			item.ID,
 			item.Slug,
@@ -127,7 +148,7 @@ func (i *Index) Rebuild(ctx context.Context, items []*domain.WorkItem) error {
 			item.Title,
 			item.Description,
 			item.Project,
-			item.Group,
+			searchableProject,
 			item.Parent,
 			item.Template,
 			strings.Join(item.Labels, " "),
@@ -162,7 +183,7 @@ func (i *Index) Search(ctx context.Context, query string, filters Filters) ([]Re
 		limit = 50
 	}
 
-	sqlQuery := `SELECT id, slug, kind, title, project, state, parent, path,
+	sqlQuery := `SELECT id, slug, kind, title, project_id, state, parent, path,
         snippet(work_items_fts, 5, '**', '**', ' … ', 18), bm25(work_items_fts, 4.0, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
         FROM work_items_fts WHERE work_items_fts MATCH ?`
 	args := []any{query}
@@ -175,7 +196,7 @@ func (i *Index) Search(ctx context.Context, query string, filters Filters) ([]Re
 		args = append(args, filters.State)
 	}
 	if filters.Project != "" {
-		sqlQuery += ` AND project = ?`
+		sqlQuery += ` AND project_id = ?`
 		args = append(args, filters.Project)
 	}
 	if filters.Label != "" {
