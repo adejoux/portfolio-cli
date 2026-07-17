@@ -258,6 +258,19 @@ Render complete metadata and descriptions for every epic and issue:
 portfolio render --full
 ```
 
+Description rendering modes are available with `--description`:
+
+```bash
+# Rebase Markdown headings beneath the epic or issue (default)
+portfolio render --full --description inline
+
+# Preserve the original Markdown inside a collapsible section
+portfolio render --full --description details
+
+# Show the original Markdown source in a fenced code block
+portfolio render --full --description code
+```
+
 Combine both options for a complete historical portfolio:
 
 ```bash
@@ -323,3 +336,84 @@ portfolio search provider --no-reindex
 ```
 
 The SQLite database is only a derived local index. Markdown remains the source of truth and the database can be deleted and rebuilt at any time.
+
+
+## Rename issues, epics, and projects
+
+Renaming preserves stable local IDs. Issue and epic filenames are moved to the
+new slug, while references using the previous slug are normalized to the stable
+ID.
+
+```bash
+portfolio issue rename old-issue-slug "New issue title"
+portfolio epic rename epc_0123456789abcdef "New epic title"
+portfolio project rename platform-api "Platform Services API"
+```
+
+Project IDs do not change when the display name is renamed, so work item
+`project:` references remain valid.
+
+## Import epics and issues
+
+Import a portable YAML or JSON export into local Markdown files:
+
+```bash
+portfolio import \
+  --file examples/import/gitlab-export.yaml \
+  --project platform-api \
+  --remote gitlab-main \
+  --dry-run
+```
+
+Apply the import by removing `--dry-run`:
+
+```bash
+portfolio import \
+  --file examples/import/gitlab-export.yaml \
+  --project platform-api \
+  --remote gitlab-main
+```
+
+Items already mapped to the same remote ID are skipped. Use `--update` to refresh their managed fields from the import document:
+
+```bash
+portfolio import --file export.yaml --remote gitlab-main --update
+```
+
+The accepted document is backend-neutral:
+
+```yaml
+version: 1
+
+epics:
+  - id: "100"
+    reference: "&100"
+    title: Platform roadmap
+    description: Main roadmap
+    state: open
+    parent_id: "50"       # optional remote ID of a parent epic
+    labels: [platform]
+    assignees: [alain]
+    url: https://gitlab.example.com/groups/acme/-/epics/100
+
+issues:
+  - id: "300"
+    reference: "#300"
+    title: Implement provider
+    description: Full Markdown description
+    state: open
+    parent_id: "100"      # remote ID of an epic in this import or already imported
+    labels: [terraform]
+```
+
+For each item, `id` is the identifier in the source system. The importer generates a separate stable local ID and stores the source mapping under front matter:
+
+```yaml
+remotes:
+  gitlab-main:
+    id: "300"
+    reference: "#300"
+    url: https://gitlab.example.com/acme/platform/api/-/issues/300
+```
+
+Parent references are rewritten to local epic IDs, so the imported hierarchy works immediately with `portfolio render`, `portfolio epic issues`, search, and synchronization planning. Both YAML and JSON are supported.

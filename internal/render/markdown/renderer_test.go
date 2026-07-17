@@ -61,3 +61,59 @@ func TestRenderFullMarkdown(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderInlineDescriptionRebasesHeadingsAndPreservesCode(t *testing.T) {
+	tree := &portfolio.Tree{TotalEpics: 1, Roots: []*portfolio.EpicNode{{
+		Epic: &domain.WorkItem{
+			Kind: domain.KindEpic, Title: "Platform", State: "open",
+			Description: "## Context\n\nText.\n\n### Details\n\n```markdown\n# Keep this heading\n```",
+		},
+	}}}
+	content, err := New(Options{Full: true, DescriptionMode: DescriptionInline, GeneratedAt: time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)}).Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(content)
+	for _, expected := range []string{"### Context", "#### Details", "```markdown\n# Keep this heading\n```"} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("missing %q in:\n%s", expected, text)
+		}
+	}
+}
+
+func TestRenderDetailsDescription(t *testing.T) {
+	tree := &portfolio.Tree{TotalEpics: 1, Roots: []*portfolio.EpicNode{{
+		Epic: &domain.WorkItem{Kind: domain.KindEpic, Title: "Platform", State: "open", Description: "## Context\n\nText."},
+	}}}
+	content, err := New(Options{Full: true, DescriptionMode: DescriptionDetails}).Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(content)
+	for _, expected := range []string{"<details open>", "<summary>Description</summary>", "## Context", "</details>"} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("missing %q in:\n%s", expected, text)
+		}
+	}
+}
+
+func TestRenderCodeDescriptionUsesSafeFence(t *testing.T) {
+	tree := &portfolio.Tree{TotalEpics: 1, Roots: []*portfolio.EpicNode{{
+		Epic: &domain.WorkItem{Kind: domain.KindEpic, Title: "Platform", State: "open", Description: "## Context\n\n```go\nfmt.Println(\"hello\")\n```"},
+	}}}
+	content, err := New(Options{Full: true, DescriptionMode: DescriptionCode}).Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(content)
+	if !strings.Contains(text, "````markdown\n## Context") || !strings.Contains(text, "```go\nfmt.Println") || !strings.Contains(text, "\n````") {
+		t.Fatalf("description was not safely fenced:\n%s", text)
+	}
+}
+
+func TestRenderRejectsInvalidDescriptionMode(t *testing.T) {
+	_, err := New(Options{DescriptionMode: "invalid"}).Render(&portfolio.Tree{})
+	if err == nil || !strings.Contains(err.Error(), "invalid description mode") {
+		t.Fatalf("expected invalid description mode error, got %v", err)
+	}
+}

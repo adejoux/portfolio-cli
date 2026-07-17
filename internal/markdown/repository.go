@@ -53,6 +53,28 @@ func (r *Repository) Save(item *domain.WorkItem) error {
 	return nil
 }
 
+// Rename saves an item under its new slug and removes the previous Markdown file.
+// The stable item ID is preserved.
+func (r *Repository) Rename(item *domain.WorkItem, oldPath string) error {
+	newPath := filepath.Join(r.dir(item.Kind), item.Slug+".md")
+	if oldPath != newPath {
+		if _, err := os.Stat(newPath); err == nil {
+			return fmt.Errorf("%s slug %q already exists", item.Kind, item.Slug)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := r.Save(item); err != nil {
+		return err
+	}
+	if oldPath != "" && oldPath != item.Path {
+		if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove previous file: %w", err)
+		}
+	}
+	return nil
+}
+
 func parse(path string) (*domain.WorkItem, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

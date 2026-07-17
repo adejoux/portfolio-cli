@@ -94,3 +94,9 @@ func TestCreateUsesProjectDefaults(t *testing.T) {
 		t.Fatalf("got labels %#v", item.Labels)
 	}
 }
+
+func TestSlugForRename(t *testing.T) {
+	if got := Slug("New API title"); got != "new-api-title" {
+		t.Fatalf("unexpected slug: %s", got)
+	}
+}

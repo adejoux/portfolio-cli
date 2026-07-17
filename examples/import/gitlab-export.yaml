@@ -1,0 +1,30 @@
+version: 1
+
+epics:
+  - id: "100"
+    reference: "&100"
+    title: Platform roadmap
+    description: |
+      Main platform delivery roadmap.
+    state: open
+    labels: [platform, roadmap]
+    url: https://gitlab.example.com/groups/acme/-/epics/100
+
+  - id: "110"
+    reference: "&110"
+    title: Provider ecosystem
+    parent_id: "100"
+    state: open
+    labels: [terraform]
+
+issues:
+  - id: "300"
+    reference: "#300"
+    title: Implement Schematics provider
+    description: |
+      Implement the provider and its acceptance tests.
+    state: open
+    parent_id: "110"
+    labels: [backend, terraform]
+    assignees: [alain]
+    url: https://gitlab.example.com/acme/platform/api/-/issues/300

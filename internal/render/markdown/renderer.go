@@ -12,10 +12,19 @@ import (
 	"github.com/example/portfolio-cli/internal/portfolio"
 )
 
+type DescriptionMode string
+
+const (
+	DescriptionInline  DescriptionMode = "inline"
+	DescriptionDetails DescriptionMode = "details"
+	DescriptionCode    DescriptionMode = "code"
+)
+
 type Options struct {
-	Title       string
-	GeneratedAt time.Time
-	Full        bool
+	Title           string
+	GeneratedAt     time.Time
+	Full            bool
+	DescriptionMode DescriptionMode
 }
 
 type Renderer struct{ opts Options }
@@ -27,12 +36,18 @@ func New(opts Options) *Renderer {
 	if opts.GeneratedAt.IsZero() {
 		opts.GeneratedAt = time.Now()
 	}
+	if opts.DescriptionMode == "" {
+		opts.DescriptionMode = DescriptionInline
+	}
 	return &Renderer{opts: opts}
 }
 
 func (r *Renderer) Render(tree *portfolio.Tree) ([]byte, error) {
 	if tree == nil {
 		return nil, fmt.Errorf("portfolio tree is nil")
+	}
+	if !validDescriptionMode(r.opts.DescriptionMode) {
+		return nil, fmt.Errorf("invalid description mode %q: expected inline, details, or code", r.opts.DescriptionMode)
 	}
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s\n\n", escape(r.opts.Title))
@@ -55,7 +70,7 @@ func (r *Renderer) renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level
 	epic := node.Epic
 	fmt.Fprintf(out, "%s %s %s\n\n", strings.Repeat("#", level), stateIcon(epic.State), escape(epic.Title))
 	if r.opts.Full {
-		writeFullItem(out, epic)
+		r.writeFullItem(out, epic, level)
 	} else {
 		writeMetadata(out, epic)
 	}
@@ -64,7 +79,7 @@ func (r *Renderer) renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level
 		fmt.Fprintf(out, "**Issues (%d)**\n\n", len(node.Issues))
 		if r.opts.Full {
 			for _, issue := range node.Issues {
-				renderFullIssue(out, issue, min(level+1, 6))
+				r.renderFullIssue(out, issue, min(level+1, 6))
 			}
 		} else {
 			out.WriteString("| Status | Issue | Assignees | Labels |\n|:---:|---|---|---|\n")
@@ -96,9 +111,9 @@ func (r *Renderer) renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level
 	}
 }
 
-func renderFullIssue(out *bytes.Buffer, item *domain.WorkItem, level int) {
+func (r *Renderer) renderFullIssue(out *bytes.Buffer, item *domain.WorkItem, level int) {
 	fmt.Fprintf(out, "%s %s %s\n\n", strings.Repeat("#", level), stateIcon(item.State), itemLink(item))
-	writeFullItem(out, item)
+	r.writeFullItem(out, item, level)
 }
 
 func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
@@ -118,7 +133,7 @@ func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
 	}
 }
 
-func writeFullItem(out *bytes.Buffer, item *domain.WorkItem) {
+func (r *Renderer) writeFullItem(out *bytes.Buffer, item *domain.WorkItem, itemLevel int) {
 	out.WriteString("| Field | Value |\n|---|---|\n")
 	writeRow(out, "Type", string(item.Kind))
 	writeRow(out, "State", valueOrDash(item.State))
@@ -154,9 +169,131 @@ func writeFullItem(out *bytes.Buffer, item *domain.WorkItem) {
 	description := strings.TrimSpace(item.Description)
 	if description != "" {
 		out.WriteString("**Description**\n\n")
-		out.WriteString(description)
+		r.writeDescription(out, description, itemLevel)
 		out.WriteString("\n\n")
 	}
+}
+
+func validDescriptionMode(mode DescriptionMode) bool {
+	switch mode {
+	case DescriptionInline, DescriptionDetails, DescriptionCode:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Renderer) writeDescription(out *bytes.Buffer, description string, itemLevel int) {
+	switch r.opts.DescriptionMode {
+	case DescriptionDetails:
+		out.WriteString("<details open>\n\n<summary>Description</summary>\n\n")
+		out.WriteString(description)
+		out.WriteString("\n\n</details>")
+	case DescriptionCode:
+		fence := codeFence(description)
+		fmt.Fprintf(out, "%smarkdown\n%s\n%s", fence, description, fence)
+	default:
+		out.WriteString(rebaseHeadings(description, min(itemLevel+1, 6)))
+	}
+}
+
+func rebaseHeadings(markdown string, targetLevel int) string {
+	lines := strings.Split(markdown, "\n")
+	minimum := 7
+	inFence := false
+	fenceChar := byte(0)
+	fenceLength := 0
+
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		if char, length, ok := fenceMarker(trimmed); ok {
+			if !inFence {
+				inFence, fenceChar, fenceLength = true, char, length
+			} else if char == fenceChar && length >= fenceLength {
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if level := headingLevel(line); level > 0 && level < minimum {
+			minimum = level
+		}
+	}
+	if minimum == 7 {
+		return markdown
+	}
+
+	delta := targetLevel - minimum
+	inFence, fenceChar, fenceLength = false, 0, 0
+	for index, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		if char, length, ok := fenceMarker(trimmed); ok {
+			if !inFence {
+				inFence, fenceChar, fenceLength = true, char, length
+			} else if char == fenceChar && length >= fenceLength {
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		level := headingLevel(line)
+		if level == 0 {
+			continue
+		}
+		newLevel := level + delta
+		if newLevel < 1 {
+			newLevel = 1
+		}
+		if newLevel > 6 {
+			newLevel = 6
+		}
+		prefixLength := len(line) - len(strings.TrimLeft(line, " \t"))
+		lines[index] = line[:prefixLength] + strings.Repeat("#", newLevel) + line[prefixLength+level:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func headingLevel(line string) int {
+	trimmed := strings.TrimLeft(line, " \t")
+	level := 0
+	for level < len(trimmed) && level < 6 && trimmed[level] == '#' {
+		level++
+	}
+	if level == 0 || level >= len(trimmed) || (trimmed[level] != ' ' && trimmed[level] != '\t') {
+		return 0
+	}
+	return level
+}
+
+func fenceMarker(line string) (byte, int, bool) {
+	if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
+		return 0, 0, false
+	}
+	char := line[0]
+	length := 0
+	for length < len(line) && line[length] == char {
+		length++
+	}
+	return char, length, length >= 3
+}
+
+func codeFence(content string) string {
+	longest := 2
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		count := 0
+		for count < len(trimmed) && trimmed[count] == '`' {
+			count++
+		}
+		if count > longest {
+			longest = count
+		}
+	}
+	return strings.Repeat("`", longest+1)
 }
 
 func writeRow(out *bytes.Buffer, field, value string) {

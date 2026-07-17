@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -122,4 +123,107 @@ func mergeStrings(defaults, explicit []string) []string {
 		}
 	}
 	return out
+}
+
+type RenameResult struct {
+	Item              *domain.WorkItem
+	PreviousTitle     string
+	PreviousSlug      string
+	UpdatedReferences int
+}
+
+// RenameWorkItem changes a work item's display title and slug while preserving
+// its stable local ID. References that still use the old slug are normalized to
+// the stable ID so the rename cannot break the hierarchy or dependencies.
+func (s *Service) RenameWorkItem(kind domain.Kind, ref, title string) (*RenameResult, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil, errors.New("new title is required")
+	}
+	item, err := s.repo.Find(kind, ref)
+	if err != nil {
+		return nil, err
+	}
+	newSlug := Slug(title)
+	if newSlug == "" {
+		return nil, errors.New("new title does not produce a valid slug")
+	}
+	if existing, findErr := s.repo.Find(kind, newSlug); findErr == nil && existing.ID != item.ID {
+		return nil, fmt.Errorf("%s slug %q already exists", kind, newSlug)
+	}
+
+	oldTitle, oldSlug, oldPath := item.Title, item.Slug, item.Path
+	item.Title = title
+	item.Slug = newSlug
+	item.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Rename(item, oldPath); err != nil {
+		return nil, err
+	}
+
+	updated, err := s.normalizeReferences(item.ID, oldSlug)
+	if err != nil {
+		return nil, err
+	}
+	return &RenameResult{Item: item, PreviousTitle: oldTitle, PreviousSlug: oldSlug, UpdatedReferences: updated}, nil
+}
+
+func (s *Service) normalizeReferences(stableID, oldSlug string) (int, error) {
+	if oldSlug == "" || oldSlug == stableID {
+		return 0, nil
+	}
+	updated := 0
+	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+		items, err := s.repo.List(kind)
+		if err != nil {
+			return updated, err
+		}
+		for _, candidate := range items {
+			changed := false
+			if candidate.Parent == oldSlug {
+				candidate.Parent = stableID
+				changed = true
+			}
+			for i, dep := range candidate.DependsOn {
+				if dep == oldSlug {
+					candidate.DependsOn[i] = stableID
+					changed = true
+				}
+			}
+			if changed {
+				candidate.UpdatedAt = time.Now().UTC()
+				if err := s.repo.Save(candidate); err != nil {
+					return updated, err
+				}
+				updated++
+			}
+		}
+	}
+	return updated, nil
+}
+
+func (s *Service) RenameProject(ref, name string) (*domain.Project, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, "", errors.New("new project name is required")
+	}
+	project, err := s.projects.Find(ref)
+	if err != nil {
+		return nil, "", err
+	}
+	projects, err := s.projects.List()
+	if err != nil {
+		return nil, "", err
+	}
+	for _, candidate := range projects {
+		if candidate.ID != project.ID && strings.EqualFold(candidate.Name, name) {
+			return nil, "", fmt.Errorf("project name %q already exists", name)
+		}
+	}
+	oldName := project.Name
+	project.Name = name
+	project.UpdatedAt = time.Now().UTC()
+	if err := s.projects.Save(project); err != nil {
+		return nil, "", err
+	}
+	return project, oldName, nil
 }

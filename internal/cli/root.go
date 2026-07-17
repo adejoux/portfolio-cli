@@ -11,6 +11,7 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/portfolio"
 	rendermarkdown "github.com/example/portfolio-cli/internal/render/markdown"
@@ -37,12 +38,12 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "project", Short: "Manage portfolio projects"}
-	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectDeleteCmd())
+	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectRenameCmd(), newProjectDeleteCmd())
 	return cmd
 }
 
@@ -155,6 +156,26 @@ func newProjectEditCmd() *cobra.Command {
 	}}
 }
 
+func newProjectRenameCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "rename <id|name> <new-name>",
+		Short: "Rename a project while preserving its stable ID",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, _, _, err := app()
+			if err != nil {
+				return err
+			}
+			project, oldName, err := svc.RenameProject(args[0], args[1])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Renamed project %q to %q\nID: %s\nFile: %s\n", oldName, project.Name, project.ID, project.Path)
+			return nil
+		},
+	}
+}
+
 func newProjectDeleteCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{Use: "delete <id|name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -191,7 +212,7 @@ func newProjectDeleteCmd() *cobra.Command {
 
 func newKindCmd(kind domain.Kind) *cobra.Command {
 	cmd := &cobra.Command{Use: string(kind), Short: "Manage " + string(kind) + "s locally"}
-	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind))
+	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind), newRenameCmd(kind))
 	if kind == domain.KindEpic {
 		cmd.AddCommand(newEpicIssuesCmd())
 	}
@@ -352,8 +373,96 @@ func newCloseCmd(kind domain.Kind) *cobra.Command {
 	}}
 }
 
+func newRenameCmd(kind domain.Kind) *cobra.Command {
+	return &cobra.Command{
+		Use:   "rename <id|slug|title> <new-title>",
+		Short: "Rename the item and its Markdown file while preserving its stable ID",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, _, _, err := app()
+			if err != nil {
+				return err
+			}
+			result, err := svc.RenameWorkItem(kind, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Renamed %s %q to %q\nID: %s\nSlug: %s -> %s\nFile: %s\n", kind, result.PreviousTitle, result.Item.Title, result.Item.ID, result.PreviousSlug, result.Item.Slug, result.Item.Path)
+			if result.UpdatedReferences > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "Updated references: %d\n", result.UpdatedReferences)
+			}
+			return nil
+		},
+	}
+}
+
+func newImportCmd() *cobra.Command {
+	var file, project, remote string
+	var update, dryRun bool
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import epics and issues from a YAML or JSON document",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(file) == "" {
+				return fmt.Errorf("--file is required")
+			}
+			_, repo, cfg, err := app()
+			if err != nil {
+				return err
+			}
+			if remote == "" {
+				remote, err = selectRemote(cfg, "")
+				if err != nil {
+					return fmt.Errorf("select import remote: %w", err)
+				}
+			}
+			if project != "" {
+				projects := markdown.NewProjectRepository(cfg)
+				p, err := projects.Find(project)
+				if err != nil {
+					return err
+				}
+				project = p.ID
+			}
+			doc, err := portfolioimport.Load(file)
+			if err != nil {
+				return err
+			}
+			results, err := portfolioimport.New(repo).Import(doc, portfolioimport.Options{
+				Remote: remote, DefaultProject: project, Update: update, DryRun: dryRun,
+			})
+			if err != nil {
+				return err
+			}
+			portfolioimport.SortResults(results)
+			for _, result := range results {
+				symbol := map[portfolioimport.Action]string{
+					portfolioimport.ActionCreate: "+",
+					portfolioimport.ActionUpdate: "~",
+					portfolioimport.ActionSkip:   "=",
+				}[result.Action]
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %-6s %-5s %s", symbol, result.Action, result.Kind, result.Title)
+				if result.LocalID != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), " [%s]", result.LocalID)
+				}
+				fmt.Fprintln(cmd.OutOrStdout())
+			}
+			if dryRun {
+				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: no files were written")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "YAML or JSON import document")
+	cmd.Flags().StringVar(&project, "project", "", "default project ID or exact project name")
+	cmd.Flags().StringVar(&remote, "remote", "", "remote name stored in imported work items")
+	cmd.Flags().BoolVar(&update, "update", false, "update items already imported from the same remote ID")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show the import plan without writing files")
+	return cmd
+}
+
 func newRenderCmd() *cobra.Command {
-	var output, title string
+	var output, title, descriptionMode string
 	var includeClosed, full bool
 	cmd := &cobra.Command{
 		Use:   "render",
@@ -375,7 +484,7 @@ func newRenderCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			content, err := rendermarkdown.New(rendermarkdown.Options{Title: title, Full: full}).Render(tree)
+			content, err := rendermarkdown.New(rendermarkdown.Options{Title: title, Full: full, DescriptionMode: rendermarkdown.DescriptionMode(descriptionMode)}).Render(tree)
 			if err != nil {
 				return err
 			}
@@ -397,6 +506,7 @@ func newRenderCmd() *cobra.Command {
 	cmd.Flags().StringVar(&title, "title", "Portfolio", "document title")
 	cmd.Flags().BoolVar(&includeClosed, "include-closed", false, "include closed epics and issues")
 	cmd.Flags().BoolVar(&full, "full", false, "include complete metadata and descriptions for every epic and issue")
+	cmd.Flags().StringVar(&descriptionMode, "description", "inline", "description rendering mode: inline, details, or code")
 	return cmd
 }
 
