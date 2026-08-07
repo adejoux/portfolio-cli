@@ -66,12 +66,12 @@ func TestImportSkipsThenUpdatesExistingRemoteItem(t *testing.T) {
 	cfg.Storage.Root = root
 	repo := markdown.New(cfg)
 	imp := New(repo)
-	first := Document{Version: 1, Issues: []ExternalItem{{ID: "1", Title: "Before"}}}
+	first := Document{Version: 1, Issues: []ExternalItem{{ID: "1", Title: "Before", Project: "platform-api"}}}
 	if _, err := imp.Import(first, Options{Remote: "gitlab"}); err != nil {
 		t.Fatal(err)
 	}
 
-	second := Document{Version: 1, Issues: []ExternalItem{{ID: "1", Title: "After"}}}
+	second := Document{Version: 1, Issues: []ExternalItem{{ID: "1", Title: "After", Project: "platform-api"}}}
 	results, err := imp.Import(second, Options{Remote: "gitlab"})
 	if err != nil {
 		t.Fatal(err)

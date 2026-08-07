@@ -9,7 +9,6 @@ type ProjectGitLab struct {
 
 type ProjectDefaults struct {
 	IssueTemplate string   `yaml:"issue_template,omitempty"`
-	EpicTemplate  string   `yaml:"epic_template,omitempty"`
 	Labels        []string `yaml:"labels,omitempty"`
 	Assignees     []string `yaml:"assignees,omitempty"`
 }

@@ -6,7 +6,6 @@ gitlab:
   path: acme/platform/api
 defaults:
   issue_template: feature
-  epic_template: product
   labels:
     - platform
   assignees:

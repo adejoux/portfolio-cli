@@ -14,3 +14,4 @@ remotes:
     type: gitlab
     url: https://gitlab.example.com
     token_env: GITLAB_TOKEN
+    group_path: acme/portfolio

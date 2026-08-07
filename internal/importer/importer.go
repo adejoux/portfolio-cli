@@ -180,9 +180,15 @@ func (i *Importer) importOne(kind domain.Kind, external ExternalItem, opts Optio
 	}
 
 	now := time.Now().UTC()
-	project := external.Project
-	if project == "" {
-		project = opts.DefaultProject
+	project := ""
+	if kind == domain.KindIssue {
+		project = external.Project
+		if project == "" {
+			project = opts.DefaultProject
+		}
+		if strings.TrimSpace(project) == "" {
+			return Result{}, nil, fmt.Errorf("issue %q requires a project", external.Title)
+		}
 	}
 	item.Title = external.Title
 	item.Slug = uniqueSlug(service.Slug(external.Title), kind, item.ID)

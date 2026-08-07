@@ -56,7 +56,7 @@ func projectRepository() (*markdown.ProjectRepository, *markdown.Repository, con
 }
 
 func newProjectCreateCmd() *cobra.Command {
-	var id, name, description, remote, gitlabPath, issueTemplate, epicTemplate string
+	var id, name, description, remote, gitlabPath, issueTemplate string
 	var labels, owners, assignees []string
 	var edit bool
 	cmd := &cobra.Command{Use: "create", Short: "Create a project definition", RunE: func(cmd *cobra.Command, args []string) error {
@@ -74,7 +74,7 @@ func newProjectCreateCmd() *cobra.Command {
 			return fmt.Errorf("project %q already exists", id)
 		}
 		now := time.Now().UTC()
-		project := &domain.Project{ID: id, Name: name, Description: description, GitLab: domain.ProjectGitLab{Remote: remote, Path: gitlabPath}, Defaults: domain.ProjectDefaults{IssueTemplate: issueTemplate, EpicTemplate: epicTemplate, Labels: labels, Assignees: assignees}, Owners: owners, CreatedAt: now, UpdatedAt: now}
+		project := &domain.Project{ID: id, Name: name, Description: description, GitLab: domain.ProjectGitLab{Remote: remote, Path: gitlabPath}, Defaults: domain.ProjectDefaults{IssueTemplate: issueTemplate, Labels: labels, Assignees: assignees}, Owners: owners, CreatedAt: now, UpdatedAt: now}
 		if err := repo.Save(project); err != nil {
 			return err
 		}
@@ -90,7 +90,6 @@ func newProjectCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&remote, "remote", "", "default remote name")
 	cmd.Flags().StringVar(&gitlabPath, "gitlab-path", "", "GitLab namespace/project path")
 	cmd.Flags().StringVar(&issueTemplate, "issue-template", "", "default issue template")
-	cmd.Flags().StringVar(&epicTemplate, "epic-template", "", "default epic template")
 	cmd.Flags().StringSliceVar(&labels, "label", nil, "default labels")
 	cmd.Flags().StringSliceVar(&owners, "owner", nil, "project owners")
 	cmd.Flags().StringSliceVar(&assignees, "assignee", nil, "default assignees")
@@ -241,7 +240,7 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 		return nil
 	}}
 	c.Flags().StringVar(&title, "title", "", "title")
-	c.Flags().StringVar(&project, "project", "", "project path")
+	c.Flags().StringVar(&project, "project", "", "project ID or name (required for issues; not allowed for epics)")
 	c.Flags().StringVar(&parent, "parent", "", "local parent ID or slug")
 	c.Flags().StringVar(&tmpl, "template", "", "template name")
 	c.Flags().StringVar(&desc, "description", "", "description; when set, it replaces the template body")
@@ -643,8 +642,10 @@ func newValidateCmd() *cobra.Command {
 			return err
 		}
 		projectIDs := map[string]bool{}
+		projectByID := map[string]*domain.Project{}
 		for _, project := range projects {
 			projectIDs[project.ID] = true
+			projectByID[project.ID] = project
 		}
 		seen := map[string]string{}
 		for _, k := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
@@ -660,8 +661,42 @@ func newValidateCmd() *cobra.Command {
 					return fmt.Errorf("duplicate id %s in %s and %s", i.ID, p, i.Path)
 				}
 				seen[i.ID] = i.Path
+				if i.Kind == domain.KindEpic && i.Project != "" {
+					return fmt.Errorf("%s: epics are global and must not reference project %q", i.Path, i.Project)
+				}
+				if i.Kind == domain.KindIssue && i.Project == "" {
+					return fmt.Errorf("%s: issues require a project", i.Path)
+				}
 				if i.Project != "" && !projectIDs[i.Project] {
 					return fmt.Errorf("%s references unknown project %q", i.Path, i.Project)
+				}
+				if i.Kind == domain.KindIssue {
+					project := projectByID[i.Project]
+					if project.GitLab.Path == "" {
+						return fmt.Errorf("project %q has no gitlab.path for issue %s", project.ID, i.ID)
+					}
+					remoteName := project.GitLab.Remote
+					if remoteName == "" && len(cfg.Remotes) == 1 {
+						for name := range cfg.Remotes {
+							remoteName = name
+						}
+					}
+					if remoteName != "" {
+						if _, ok := cfg.Remotes[remoteName]; !ok {
+							return fmt.Errorf("project %q references unknown remote %q", project.ID, remoteName)
+						}
+					}
+				}
+			}
+		}
+		epics, err := svc.List(domain.KindEpic)
+		if err != nil {
+			return err
+		}
+		if len(epics) > 0 {
+			for name, remote := range cfg.Remotes {
+				if remote.Type == "gitlab" && strings.TrimSpace(remote.GroupPath) == "" {
+					return fmt.Errorf("remote %q requires group_path because the portfolio contains epics", name)
 				}
 			}
 		}
@@ -723,6 +758,36 @@ func newSyncCmd() *cobra.Command {
 		},
 	})
 
+	var forceApply bool
+	applyCmd := &cobra.Command{
+		Use:   "apply",
+		Short: "Apply the local synchronization plan to GitLab",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, repo, cfg, err := app()
+			if err != nil {
+				return err
+			}
+			remoteName, err := selectRemote(cfg, remote)
+			if err != nil {
+				return err
+			}
+			items, err := allItems(svc)
+			if err != nil {
+				return err
+			}
+			projectRepo := markdown.NewProjectRepository(cfg)
+			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, portfoliosync.NewStore(cfg.Storage.Root))
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nClosed: %d\nUnchanged: %d\n", remoteName, result.Created, result.Updated, result.Closed, result.Skipped)
+			return nil
+		},
+	}
+	applyCmd.Flags().BoolVar(&forceApply, "force", false, "overwrite GitLab items even when their remote state changed after the sync baseline")
+	c.AddCommand(applyCmd)
+
 	c.AddCommand(&cobra.Command{
 		Use:   "status",
 		Short: "Show local synchronization state",
@@ -767,7 +832,7 @@ func newSyncCmd() *cobra.Command {
 
 	c.AddCommand(&cobra.Command{
 		Use:   "snapshot",
-		Short: "Record linked local items as the synchronization baseline",
+		Short: "Record linked local items and GitLab timestamps as the synchronization baseline",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, _, cfg, err := app()
 			if err != nil {
@@ -781,7 +846,10 @@ func newSyncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			snapshot := portfoliosync.SnapshotFromItems(remoteName, items)
+			snapshot, err := portfoliosync.RemoteSnapshot(cmd.Context(), cfg, remoteName, items)
+			if err != nil {
+				return err
+			}
 			if err := portfoliosync.NewStore(cfg.Storage.Root).Save(snapshot); err != nil {
 				return err
 			}
@@ -844,6 +912,7 @@ remotes:
     type: gitlab
     url: https://gitlab.example.com
     token_env: GITLAB_TOKEN
+    group_path: portfolio/roadmap
 `
 		if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
 			return err

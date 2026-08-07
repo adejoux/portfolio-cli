@@ -44,19 +44,24 @@ func TestIssuesByEpicMatchesParentIDAndSlug(t *testing.T) {
 	cfg.Storage.Root = root
 	cfg.Templates.IssueDefault = ""
 	cfg.Templates.EpicDefault = ""
-	svc := New(markdown.New(cfg), markdown.NewProjectRepository(cfg), tpl.New(cfg))
+	projects := markdown.NewProjectRepository(cfg)
+	now := time.Now().UTC()
+	if err := projects.Save(&domain.Project{ID: "platform-api", Name: "Platform API", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(markdown.New(cfg), projects, tpl.New(cfg))
 
 	epic, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Platform roadmap"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "By ID", Parent: epic.ID}); err != nil {
+	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "By ID", Project: "platform-api", Parent: epic.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "By slug", Parent: epic.Slug}); err != nil {
+	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "By slug", Project: "platform-api", Parent: epic.Slug}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "Other"}); err != nil {
+	if _, err := svc.Create(CreateInput{Kind: domain.KindIssue, Title: "Other", Project: "platform-api"}); err != nil {
 		t.Fatal(err)
 	}
 

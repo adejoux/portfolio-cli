@@ -11,6 +11,7 @@ const (
 
 type RemoteRef struct {
 	ID        string `yaml:"id,omitempty"`
+	IID       string `yaml:"iid,omitempty"`
 	Reference string `yaml:"reference,omitempty"`
 	URL       string `yaml:"url,omitempty"`
 }

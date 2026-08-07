@@ -50,13 +50,14 @@ func (p Plan) HasChanges() bool {
 }
 
 type SnapshotItem struct {
-	ID        string      `json:"id"`
-	Kind      domain.Kind `json:"kind"`
-	Title     string      `json:"title"`
-	State     string      `json:"state"`
-	Checksum  string      `json:"checksum"`
-	RemoteID  string      `json:"remote_id,omitempty"`
-	Reference string      `json:"reference,omitempty"`
+	ID              string      `json:"id"`
+	Kind            domain.Kind `json:"kind"`
+	Title           string      `json:"title"`
+	State           string      `json:"state"`
+	Checksum        string      `json:"checksum"`
+	RemoteID        string      `json:"remote_id,omitempty"`
+	Reference       string      `json:"reference,omitempty"`
+	RemoteUpdatedAt time.Time   `json:"remote_updated_at,omitempty"`
 }
 
 type Snapshot struct {

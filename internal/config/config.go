@@ -8,6 +8,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+type Remote struct {
+	Type      string `yaml:"type"`
+	URL       string `yaml:"url"`
+	TokenEnv  string `yaml:"token_env"`
+	GroupPath string `yaml:"group_path"`
+}
+
 type Config struct {
 	Version int `yaml:"version"`
 	Storage struct {
@@ -22,11 +29,7 @@ type Config struct {
 		IssueDefault string `yaml:"issue_default"`
 		EpicDefault  string `yaml:"epic_default"`
 	} `yaml:"templates"`
-	Remotes map[string]struct {
-		Type     string `yaml:"type"`
-		URL      string `yaml:"url"`
-		TokenEnv string `yaml:"token_env"`
-	} `yaml:"remotes"`
+	Remotes map[string]Remote `yaml:"remotes"`
 }
 
 func Default() Config {

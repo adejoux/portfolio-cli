@@ -85,7 +85,6 @@ portfolio project create \
   --gitlab-path acme/platform/api \
   --remote gitlab-main \
   --issue-template feature \
-  --epic-template product \
   --label platform \
   --owner alain \
   --edit
@@ -109,13 +108,17 @@ gitlab:
   path: acme/platform/api
 defaults:
   issue_template: feature
-  epic_template: product
   labels: [platform]
   assignees: [alain]
 owners: [alain]
 ```
 
-The former `group` field and `--group` option have been removed. The GitLab namespace is now represented once by `project.gitlab.path`.
+The former work-item `group` field and `--group` option remain removed. GitLab scope is split deliberately:
+
+- `remotes.<name>.group_path` is the group where **all epics** are created.
+- `project.gitlab.path` is the project where that project's **issues** are created.
+
+Epics are global portfolio items and therefore do not carry a `project` field. Issues must carry a project ID. An issue may reference a global epic through its stable local `parent` ID.
 
 ## Other commands
 
@@ -193,6 +196,35 @@ Set a default to an empty string to create that kind without a template unless `
 
 Synchronization logic lives in `internal/sync`. Normal issue and epic commands remain fully offline.
 
+GitLab targets are resolved by work-item kind:
+
+```yaml
+remotes:
+  gitlab-main:
+    type: gitlab
+    url: https://gitlab.example.com
+    token_env: GITLAB_TOKEN
+    group_path: acme/portfolio
+```
+
+```yaml
+# portfolio/projects/platform-api.yaml
+id: platform-api
+name: Platform API
+gitlab:
+  remote: gitlab-main
+  path: acme/platform/api
+```
+
+The resulting mapping is:
+
+```text
+Epic  -> group   acme/portfolio
+Issue -> project acme/platform/api
+```
+
+This lets issues from several GitLab projects reference epics that live in one central portfolio group. The local `parent` relation stays based on Portfolio IDs; the GitLab adapter translates that relation to the remote work-item IDs during synchronization.
+
 Inspect the synchronization state:
 
 ```bash
@@ -218,7 +250,7 @@ The plan uses these actions:
 - `- close`: the local item was closed after the last snapshot.
 - no output for items with no managed changes.
 
-After importing items or after a successful remote synchronization, record the local linked items as the baseline:
+After importing existing GitLab work items, record the local state together with their current GitLab `updatedAt` timestamps as the baseline:
 
 ```bash
 portfolio sync snapshot --remote gitlab-main
@@ -230,7 +262,7 @@ Snapshots are stored under:
 .portfolio/sync/<remote>.json
 ```
 
-The current implementation provides the offline planner and snapshot store. It does not yet contact GitLab or implement `sync apply`; those operations belong in a GitLab remote adapter and should update the snapshot only after successful remote mutations.
+`sync plan` remains offline. `sync snapshot` and `sync apply` contact GitLab. `sync apply` persists the remote mapping and snapshot after every successful mutation, and refuses to overwrite linked work items that changed after the recorded baseline unless `--force` is used.
 
 ## Render the portfolio as Markdown
 
@@ -417,3 +449,23 @@ remotes:
 ```
 
 Parent references are rewritten to local epic IDs, so the imported hierarchy works immediately with `portfolio render`, `portfolio epic issues`, search, and synchronization planning. Both YAML and JSON are supported.
+
+## GitLab sync apply
+
+`portfolio sync apply` executes the offline plan against a GitLab remote using the Work Items GraphQL API.
+
+```bash
+export GITLAB_TOKEN=glpat-...
+portfolio sync plan --remote gitlab-main
+portfolio sync apply --remote gitlab-main
+```
+
+Epics are created in `remotes.<name>.group_path`. Issues are created in the GitLab project configured by `project.gitlab.path`. Parent relationships are applied with the Work Item hierarchy widget, so an issue in a project can reference a global group epic.
+
+For already-linked Markdown imported from GitLab or snapshots created by an older version, establish the initial remote timestamp baseline explicitly:
+
+```bash
+portfolio sync apply --remote gitlab-main --force
+```
+
+After every successful item mutation, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. This makes a partially failed apply resumable. Subsequent applies refuse to overwrite a GitLab work item whose `updatedAt` is newer than the recorded baseline unless `--force` is supplied.

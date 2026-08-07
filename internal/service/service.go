@@ -50,20 +50,25 @@ type CreateInput struct {
 func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 	now := time.Now().UTC()
 	templateName := in.Template
-	if in.Project != "" {
+
+	switch in.Kind {
+	case domain.KindIssue:
+		if strings.TrimSpace(in.Project) == "" {
+			return nil, errors.New("issues require a project")
+		}
 		project, err := s.projects.Find(in.Project)
 		if err != nil {
 			return nil, err
 		}
 		in.Project = project.ID
 		if templateName == "" {
-			if in.Kind == domain.KindIssue {
-				templateName = project.Defaults.IssueTemplate
-			} else {
-				templateName = project.Defaults.EpicTemplate
-			}
+			templateName = project.Defaults.IssueTemplate
 		}
 		in.Labels = mergeStrings(project.Defaults.Labels, in.Labels)
+	case domain.KindEpic:
+		if strings.TrimSpace(in.Project) != "" {
+			return nil, errors.New("epics are global and cannot reference a project")
+		}
 	}
 	if templateName == "" {
 		templateName = s.renderer.DefaultTemplate(in.Kind)
