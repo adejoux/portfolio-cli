@@ -215,10 +215,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.selectedID != "" {
-			m.status = fmt.Sprintf("Applied %s: %d created, %d updated, %d pulled, %d closed", msg.selectedID, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed)
+			m.status = fmt.Sprintf("Applied %s: %d created, %d updated, %d pulled, %d closed, %d blocked", msg.selectedID, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked)
 			delete(m.resolutions, msg.selectedID)
 		} else {
-			m.status = fmt.Sprintf("Sync applied: %d created, %d updated, %d pulled, %d closed", msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed)
+			m.status = fmt.Sprintf("Sync applied: %d created, %d updated, %d pulled, %d closed, %d blocked", msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked)
 			m.resolutions = map[string]portfoliosync.ConflictPolicy{}
 		}
 		m.err = nil
@@ -396,9 +396,28 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.status = "Resolve this conflict with l (local) or r (GitLab) before applying it"
 				return m, nil
 			}
+			if r.Action == portfoliosync.ActionBlocked {
+				m.status = "This item is blocked by an invalid dependency; press m or e to change its milestone"
+				return m, nil
+			}
 			m.busy = true
 			m.status = "Applying selected item " + r.ID + "…"
 			return m, m.syncApplySelectedCmd(r.ID)
+		}
+	case "m":
+		if m.page == PageSync {
+			if r, ok := m.selected(); ok && r.Action == portfoliosync.ActionBlocked {
+				form, err := m.newContextualEditForm()
+				if err != nil {
+					m.err = err
+					m.status = "Cannot resolve milestone here"
+					return m, nil
+				}
+				m.err = nil
+				m.createForm = form
+				m.status = "Resolve milestone dependency"
+				return m, nil
+			}
 		}
 	case "n":
 		form, err := m.newContextualCreateForm()
@@ -551,8 +570,10 @@ func (m Model) renderRows(width, height int) string {
 	}
 	end := min(len(m.rows), start+height)
 	lines := make([]string, 0, end-start)
+
 	for i := start; i < end; i++ {
 		r := m.rows[i]
+
 		indent := strings.Repeat("  ", r.Depth)
 		branch := "  "
 		if r.Expandable {
@@ -564,19 +585,63 @@ func (m Model) renderRows(width, height int) string {
 		} else if r.Depth > 0 {
 			branch = "└─"
 		}
-		icon := m.kindSymbol(r)
-		line := indent + branch + " " + icon + " " + r.Title
+
+		prefix := indent + branch + " " + m.kindSymbol(r) + " "
+
+		status := ""
 		if r.State != "" {
-			line += "  " + m.stateBadge(r.State)
+			if width < 50 {
+				status = m.compactStateBadge(r.State)
+			} else {
+				status = m.stateBadge(r.State)
+			}
 		}
-		line = truncateANSI(line, width)
+
+		reserved := 0
+		if status != "" {
+			reserved = lipgloss.Width(status) + 2
+		}
+
+		titleWidth := width - lipgloss.Width(prefix) - reserved
+		if titleWidth < 1 {
+			titleWidth = 1
+		}
+
+		title := truncateANSI(r.Title, titleWidth)
+		line := prefix + title
+
+		if status != "" {
+			gap := width - lipgloss.Width(line) - lipgloss.Width(status)
+			if gap < 1 {
+				gap = 1
+			}
+			line += strings.Repeat(" ", gap) + status
+		}
+
+		// Absolute safety: list rows must never wrap.
+		if lipgloss.Width(line) > width {
+			line = truncateANSI(line, width)
+		}
+
 		if i == m.cursor {
-			plainPad := max(0, width-lipgloss.Width(line)-2)
-			line = m.styles.Selected.Width(width).Render("▌ " + line + strings.Repeat(" ", plainPad))
+			pad := max(0, width-lipgloss.Width(line)-2)
+			line = m.styles.Selected.Width(width).Render("▌ " + line + strings.Repeat(" ", pad))
 		}
+
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) compactStateBadge(state string) string {
+	switch strings.ToLower(state) {
+	case "open", "opened", "active":
+		return m.styles.Open.Render("●")
+	case "closed":
+		return m.styles.Closed.Render("●")
+	default:
+		return m.styles.Muted.Render("●")
+	}
 }
 
 func (m Model) renderDetails(width, height int) string {
@@ -586,6 +651,9 @@ func (m Model) renderDetails(width, height int) string {
 	}
 	if r.Action == portfoliosync.ActionConflict {
 		return m.renderConflictDetails(r, width, height)
+	}
+	if r.Action == portfoliosync.ActionBlocked {
+		return m.renderBlockedDetails(r, width, height)
 	}
 	var lines []string
 	lines = append(lines, m.styles.Title.Render(r.Title), strings.Repeat("─", max(4, min(width, 44))))
@@ -638,6 +706,30 @@ func (m Model) renderDetails(width, height int) string {
 	if r.Description != "" {
 		description := m.markdownRenderer.Render(r.ID, r.Description, max(20, width-2), m.theme.Name, m.markdownMode)
 		lines = append(lines, "", m.styles.Heading.Render("Description"), description)
+	}
+	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+}
+
+func (m Model) renderBlockedDetails(r row, width, height int) string {
+	reason := "invalid dependency"
+	for _, c := range m.syncChanges {
+		if c.ID == r.ID && c.BlockedReason != "" {
+			reason = c.BlockedReason
+			break
+		}
+	}
+	lines := []string{
+		m.styles.Conflict.Render("⚠ BLOCKED"),
+		m.styles.Title.Render(r.Title),
+		strings.Repeat("─", max(4, min(width, 44))),
+		"",
+		m.styles.Heading.Render("Milestone dependency"),
+		reason,
+		"",
+		m.styles.Muted.Render("This item will be skipped; independent sync items can still be applied."),
+		"",
+		m.styles.FooterKey.Render("m") + " choose/remove milestone   " +
+			m.styles.FooterKey.Render("e") + " edit fields",
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }
@@ -1073,8 +1165,10 @@ func countNonNoop(changes []portfoliosync.Change) int {
 
 func syncRank(a portfoliosync.Action) int {
 	switch a {
-	case portfoliosync.ActionConflict:
+	case portfoliosync.ActionBlocked:
 		return 0
+	case portfoliosync.ActionConflict:
+		return 1
 	case portfoliosync.ActionPull:
 		return 1
 	case portfoliosync.ActionCreate:
@@ -1089,6 +1183,8 @@ func syncRank(a portfoliosync.Action) int {
 func (m Model) kindSymbol(r row) string {
 	if r.Action != "" {
 		switch r.Action {
+		case portfoliosync.ActionBlocked:
+			return m.styles.Conflict.Render("⚠")
 		case portfoliosync.ActionConflict:
 			return m.styles.Conflict.Render("!")
 		case portfoliosync.ActionPull:
@@ -1130,6 +1226,8 @@ func syncBadge(s Styles, a portfoliosync.Action) string {
 	switch a {
 	case portfoliosync.ActionConflict:
 		return s.Conflict.Render("! CONFLICT")
+	case portfoliosync.ActionBlocked:
+		return s.Conflict.Render("⚠ BLOCKED")
 	case portfoliosync.ActionPull:
 		return s.Pull.Render("↓ PULL")
 	case portfoliosync.ActionCreate:

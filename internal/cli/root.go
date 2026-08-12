@@ -969,7 +969,7 @@ func newSyncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped)
+			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\nBlocked: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped, result.Blocked)
 			return nil
 		},
 	}

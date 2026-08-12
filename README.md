@@ -705,3 +705,33 @@ portfolio sync apply --remote gitlab-main --id epc_01XYZ --conflict=local
 
 The TUI diff view shows structured fields side by side and renders the Markdown description as a unified line diff (`-` local, `+` GitLab).
 
+
+
+### Blocked sync items and missing milestones
+
+`sync plan` now reports an invalid milestone dependency as `BLOCKED` instead of
+aborting the complete synchronization. Independent items can still be applied.
+
+In the TUI:
+
+- `⚠ BLOCKED` identifies an issue/epic with an invalid milestone dependency.
+- `m` on a blocked work item opens its structured editor so the milestone can be
+  removed or replaced with an existing local milestone.
+- `e` provides the same structured edit form.
+- `a` refuses to apply a blocked item until its dependency is fixed.
+- `S` applies the rest of the plan and skips blocked work items.
+
+If a local group milestone still exists but was deleted from GitLab, a normal
+global `sync apply` recreates the group milestone before dependent work items.
+A per-item apply remains strictly isolated and reports the work item as blocked
+instead of implicitly recreating dependencies.
+
+The CLI summary now includes a `Blocked` count.
+
+
+### Single-line list rows
+
+Issue and epic rows now reserve a fixed right-hand area for their state badge.
+Long titles are truncated with an ellipsis instead of wrapping the state onto a
+second terminal line. On very narrow terminals (`< 50` columns), the textual
+`OPEN` / `CLOSED` badge is replaced by a colored status dot to preserve space.

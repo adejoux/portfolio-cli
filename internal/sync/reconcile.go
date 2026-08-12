@@ -114,6 +114,36 @@ func resolveLocalMilestoneTitle(milestones []*domain.Milestone, ref string) stri
 	return ref
 }
 
+func findMilestoneByRef(milestones []*domain.Milestone, ref string) *domain.Milestone {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil
+	}
+	for _, m := range milestones {
+		if m.ID == ref || m.Slug == ref || strings.EqualFold(m.Title, ref) {
+			return m
+		}
+	}
+	return nil
+}
+
+func milestoneBlockReason(item *domain.WorkItem, milestones []*domain.Milestone, remoteName string) string {
+	if strings.TrimSpace(item.Milestone) == "" {
+		return ""
+	}
+	m := findMilestoneByRef(milestones, item.Milestone)
+	if m == nil {
+		return fmt.Sprintf("references unknown local milestone %q", item.Milestone)
+	}
+	ref, ok := m.Remotes[remoteName]
+	if !ok || strings.TrimSpace(ref.ID) == "" {
+		// A global apply can create it first. It is only a hard dependency for
+		// per-item apply, which is checked by the applier.
+		return ""
+	}
+	return ""
+}
+
 func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 	labels := append([]string(nil), item.Labels...)
 	assignees := append([]string(nil), item.Assignees...)
@@ -217,6 +247,14 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		if item == nil {
 			continue
 		}
+		if reason := milestoneBlockReason(item, milestones, remoteName); reason != "" {
+			c.Action = ActionBlocked
+			c.BlockedReason = reason
+			c.Fields = []string{"milestone"}
+			localState := ItemState{Title: item.Title, Description: item.Description, State: strings.ToLower(item.State), Project: item.Project, Parent: resolveLocalItemTitle(items, item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
+			c.Local = &localState
+			continue
+		}
 		ref, linked := item.Remotes[remoteName]
 		if !linked || ref.ID == "" {
 			continue
@@ -275,6 +313,12 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 		}
 		rm, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID)
 		if err != nil {
+			if isGitLabNotFound(err) {
+				c.Action = ActionCreate
+				c.Fields = []string{"milestone missing on GitLab"}
+				c.BlockedReason = "milestone was deleted on GitLab and will be recreated before dependent work items"
+				continue
+			}
 			return nil, fmt.Errorf("plan remote milestone %s: %w", m.ID, err)
 		}
 		localState, remoteState := milestoneStates(m, rm)

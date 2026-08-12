@@ -33,28 +33,19 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, repo *mar
 		if ref, linked := m.Remotes[remoteName]; linked && ref.ID != "" {
 			remoteMilestone, err = client.GetGroupMilestone(ctx, groupPath, ref.ID)
 			if err != nil {
-				return result, byRef, fmt.Errorf("read milestone %s from GitLab: %w", m.ID, err)
-			}
-			prev, known := snapshot.Items[m.ID]
-			if !known {
-				switch opts.conflictPolicyFor(m.ID) {
-				case ConflictRemote:
-					if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
-						return result, byRef, err
-					}
-					result.Pulled++
-					continue
-				case ConflictLocal:
-					// Continue below and overwrite GitLab from the local milestone.
-				default:
-					return result, byRef, fmt.Errorf("conflict on milestone %s: GitLab link exists but no sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
+				if isGitLabNotFound(err) {
+					// The local milestone still exists but its GitLab counterpart was
+					// deleted. Recreate it during a normal/global apply instead of
+					// failing every dependent work item.
+					delete(m.Remotes, remoteName)
+					delete(snapshot.Items, m.ID)
+					change.Action = ActionCreate
+				} else {
+					return result, byRef, fmt.Errorf("read milestone %s from GitLab: %w", m.ID, err)
 				}
 			} else {
-				localChanged := prev.Checksum != ChecksumMilestone(m)
-				updatedAt, _ := time.Parse(time.RFC3339, remoteMilestone.UpdatedAt)
-				remoteHasChanged := remoteChanged(prev, RemoteMilestoneChecksum(remoteMilestone), updatedAt)
-				switch {
-				case localChanged && remoteHasChanged:
+				prev, known := snapshot.Items[m.ID]
+				if !known {
 					switch opts.conflictPolicyFor(m.ID) {
 					case ConflictRemote:
 						if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
@@ -65,17 +56,36 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, repo *mar
 					case ConflictLocal:
 						// Continue below and overwrite GitLab from the local milestone.
 					default:
-						return result, byRef, fmt.Errorf("conflict on milestone %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
+						return result, byRef, fmt.Errorf("conflict on milestone %s: GitLab link exists but no sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
 					}
-				case remoteHasChanged && !localChanged:
-					if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
-						return result, byRef, err
+				} else {
+					localChanged := prev.Checksum != ChecksumMilestone(m)
+					updatedAt, _ := time.Parse(time.RFC3339, remoteMilestone.UpdatedAt)
+					remoteHasChanged := remoteChanged(prev, RemoteMilestoneChecksum(remoteMilestone), updatedAt)
+					switch {
+					case localChanged && remoteHasChanged:
+						switch opts.conflictPolicyFor(m.ID) {
+						case ConflictRemote:
+							if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
+								return result, byRef, err
+							}
+							result.Pulled++
+							continue
+						case ConflictLocal:
+							// Continue below and overwrite GitLab from the local milestone.
+						default:
+							return result, byRef, fmt.Errorf("conflict on milestone %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
+						}
+					case remoteHasChanged && !localChanged:
+						if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
+							return result, byRef, err
+						}
+						result.Pulled++
+						continue
+					case !remoteHasChanged && !localChanged:
+						result.Skipped++
+						continue
 					}
-					result.Pulled++
-					continue
-				case !remoteHasChanged && !localChanged:
-					result.Skipped++
-					continue
 				}
 			}
 		}
@@ -173,6 +183,22 @@ func saveMilestoneProgress(store *Store, remote string, snapshot *Snapshot, m *d
 	snapshot.RefreshedAt = time.Now().UTC()
 	snapshot.Items[m.ID] = SnapshotItem{ID: m.ID, Kind: domain.KindMilestone, Title: m.Title, State: m.State, Checksum: ChecksumMilestone(m), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: t, RemoteChecksum: RemoteMilestoneChecksum(remoteMilestone)}
 	return store.Save(*snapshot)
+}
+
+func isGitLabNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 404") || strings.Contains(msg, "404 not found")
+}
+
+func resolveMilestoneRef(byRef map[string]*domain.Milestone, ref string) *domain.Milestone {
+	if strings.TrimSpace(ref) == "" {
+		return nil
+	}
+	m := resolveMilestoneRef(byRef, ref)
+	return m
 }
 
 func resolveMilestone(byRef map[string]*domain.Milestone, ref, remote string) (string, error) {

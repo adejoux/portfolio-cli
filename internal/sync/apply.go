@@ -69,6 +69,7 @@ type ApplyResult struct {
 	Pulled  int
 	Closed  int
 	Skipped int
+	Blocked int
 }
 
 type Applier struct {
@@ -145,6 +146,14 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		if !opts.selected(item.ID) {
 			continue
 		}
+		if strings.TrimSpace(item.Milestone) != "" && resolveMilestoneRef(milestoneByRef, item.Milestone) == nil {
+			c := changes[item.ID]
+			c.Action = ActionBlocked
+			c.Fields = []string{"milestone"}
+			c.BlockedReason = fmt.Sprintf("references unknown local milestone %q", item.Milestone)
+			changes[item.ID] = c
+			continue
+		}
 		ref, linked := item.Remotes[remoteName]
 		if !linked || ref.ID == "" {
 			continue
@@ -178,6 +187,40 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		changes[item.ID] = c
 	}
 
+	// Preflight dependency validation. Invalid milestone references block only
+	// the affected work item; independent items continue to synchronize.
+	blocked := map[string]string{}
+	for _, item := range items {
+		if !opts.selected(item.ID) {
+			continue
+		}
+		if strings.TrimSpace(item.Milestone) == "" {
+			continue
+		}
+		m := resolveMilestoneRef(milestoneByRef, item.Milestone)
+		if m == nil {
+			blocked[item.ID] = fmt.Sprintf("references unknown local milestone %q", item.Milestone)
+			continue
+		}
+		ref := m.Remotes[remoteName]
+		if strings.TrimSpace(ref.ID) == "" {
+			blocked[item.ID] = fmt.Sprintf("milestone %s is not synchronized to %s", m.ID, remoteName)
+			continue
+		}
+		// For a per-item apply the milestone phase is intentionally not run.
+		// Verify that the referenced group milestone still exists remotely so
+		// an issue/epic cannot fail the whole mutation with a stale milestone ID.
+		if len(opts.ItemIDs) > 0 {
+			if _, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID); err != nil {
+				if isGitLabNotFound(err) {
+					blocked[item.ID] = fmt.Sprintf("milestone %s no longer exists on GitLab", m.ID)
+					continue
+				}
+				return milestoneResult, fmt.Errorf("verify milestone %s for %s %s: %w", m.ID, item.Kind, item.ID, err)
+			}
+		}
+	}
+
 	order, err := topologicalApplyOrder(items, opts)
 	if err != nil {
 		return ApplyResult{}, err
@@ -186,6 +229,10 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	result := milestoneResult
 	for _, item := range order {
 		if !opts.selected(item.ID) {
+			continue
+		}
+		if _, isBlocked := blocked[item.ID]; isBlocked {
+			result.Blocked++
 			continue
 		}
 		change := changes[item.ID]

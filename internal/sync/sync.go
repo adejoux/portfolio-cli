@@ -21,6 +21,7 @@ const (
 	ActionUpdate   Action = "update"
 	ActionPull     Action = "pull"
 	ActionConflict Action = "conflict"
+	ActionBlocked  Action = "blocked"
 	ActionClose    Action = "close"
 	ActionNoop     Action = "noop"
 )
@@ -45,16 +46,17 @@ type FieldDiff struct {
 }
 
 type Change struct {
-	Action      Action
-	Kind        domain.Kind
-	ID          string
-	Title       string
-	Remote      string
-	Fields      []string
-	Checksum    string
-	Local       *ItemState
-	RemoteState *ItemState
-	Diffs       []FieldDiff
+	Action        Action
+	Kind          domain.Kind
+	ID            string
+	Title         string
+	Remote        string
+	Fields        []string
+	Checksum      string
+	Local         *ItemState
+	RemoteState   *ItemState
+	Diffs         []FieldDiff
+	BlockedReason string
 }
 
 type Plan struct {
