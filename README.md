@@ -175,7 +175,7 @@ parent: platform-roadmap
 - `github.com/spf13/cobra` for the CLI command tree
 - `gopkg.in/yaml.v3` for configuration and Markdown front matter
 
-The module targets Go 1.23 or newer.
+The module targets Go 1.26 or newer.
 
 
 ## Default templates
@@ -548,3 +548,70 @@ portfolio sync apply --remote gitlab-main --debug-graphql 2> graphql-debug.log
 ```
 
 The variables may contain work-item descriptions or other portfolio data, so treat the debug log as potentially sensitive.
+
+### Resolving sync conflicts
+
+`sync apply` is conservative by default and stops when both the local Markdown and GitLab changed since the last baseline:
+
+```bash
+portfolio sync apply --remote gitlab-main --conflict=fail
+```
+
+Choose which side wins explicitly:
+
+```bash
+# Keep local Markdown and overwrite GitLab
+portfolio sync apply --remote gitlab-main --conflict=local
+
+# Keep GitLab and pull the remote state into Markdown
+portfolio sync apply --remote gitlab-main --conflict=remote
+```
+
+`--force` remains available as a deprecated compatibility alias for `--conflict=local`.
+
+## Interactive TUI
+
+Launch the Bubble Tea interface with:
+
+```bash
+portfolio tui
+```
+
+When several remotes are configured, select one explicitly:
+
+```bash
+portfolio tui --remote gitlab-main
+```
+
+The TUI provides four views:
+
+- `1` Portfolio: expandable epic/issue hierarchy, including unparented issues.
+- `2` Milestones: global milestones with the epics/issues assigned to them.
+- `3` Projects: projects with their issues.
+- `4` Sync: GitLab synchronization changes and conflicts.
+
+Main shortcuts:
+
+```text
+j/k or arrows   move selection
+h/l             collapse / expand
+/               live search/filter
+esc             clear search
+ctrl+d / ctrl+u scroll the detail pane
+e               open the selected Markdown/YAML file in $VISUAL/$EDITOR
+R               reload local files
+s               build the remote GitLab sync plan
+S               apply synchronization
+q               quit
+?               show shortcut summary
+```
+
+In the Sync view, conflicts are resolved per item before applying:
+
+```text
+l   local Markdown wins for the selected conflict
+r   GitLab wins for the selected conflict
+S   apply the sync plan
+```
+
+Unresolved conflicts remain blocking. The TUI uses the same `internal/sync` engine as the CLI; it does not implement a separate synchronization path.

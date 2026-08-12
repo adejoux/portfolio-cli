@@ -20,6 +20,7 @@ import (
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/template"
+	portfoliotui "github.com/example/portfolio-cli/internal/tui"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -39,7 +40,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newTUICmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {
@@ -935,6 +936,7 @@ func newSyncCmd() *cobra.Command {
 	c.AddCommand(planCmd)
 
 	var forceApply bool
+	var conflictPolicy string
 	applyCmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply the local synchronization plan to GitLab",
@@ -951,9 +953,18 @@ func newSyncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			policy := portfoliosync.ConflictPolicy(strings.ToLower(strings.TrimSpace(conflictPolicy)))
+			switch policy {
+			case portfoliosync.ConflictFail, portfoliosync.ConflictLocal, portfoliosync.ConflictRemote:
+			default:
+				return fmt.Errorf("invalid --conflict value %q: expected fail, local, or remote", conflictPolicy)
+			}
+			if forceApply && policy != portfoliosync.ConflictFail && policy != portfoliosync.ConflictLocal {
+				return fmt.Errorf("--force cannot be combined with --conflict=%s; use --conflict=local instead", policy)
+			}
 			projectRepo := markdown.NewProjectRepository(cfg)
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, portfoliosync.NewStore(cfg.Storage.Root))
-			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
 			if err != nil {
 				return err
 			}
@@ -961,7 +972,8 @@ func newSyncCmd() *cobra.Command {
 			return nil
 		},
 	}
-	applyCmd.Flags().BoolVar(&forceApply, "force", false, "overwrite GitLab items even when their remote state changed after the sync baseline")
+	applyCmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy: fail, local (local wins), or remote (GitLab wins and is pulled locally)")
+	applyCmd.Flags().BoolVar(&forceApply, "force", false, "deprecated alias for --conflict=local")
 	c.AddCommand(applyCmd)
 
 	c.AddCommand(&cobra.Command{
@@ -1077,6 +1089,19 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 	return "", fmt.Errorf("no remote configured in portfolio.yaml")
 }
 
+func newTUICmd() *cobra.Command {
+	var remote string
+	cmd := &cobra.Command{
+		Use:   "tui",
+		Short: "Explore and synchronize the portfolio interactively",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return portfoliotui.Run(portfoliotui.Options{ConfigPath: configPath, Remote: remote})
+		},
+	}
+	cmd.Flags().StringVar(&remote, "remote", "", "remote name used by the sync view")
+	return cmd
+}
+
 func newInitCmd() *cobra.Command {
 	return &cobra.Command{Use: "init", RunE: func(cmd *cobra.Command, args []string) error {
 		if _, err := os.Stat(configPath); err == nil {
@@ -1088,6 +1113,7 @@ storage:
   issues_dir: portfolio/issues
   epics_dir: portfolio/epics
   projects_dir: portfolio/projects
+  milestones_dir: portfolio/milestones
 templates:
   issues_dir: templates/issues
   epics_dir: templates/epics
@@ -1103,7 +1129,7 @@ remotes:
 		if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
 			return err
 		}
-		for _, d := range []string{"portfolio/issues", "portfolio/epics", "portfolio/projects", "templates/issues", "templates/epics", ".portfolio"} {
+		for _, d := range []string{"portfolio/issues", "portfolio/epics", "portfolio/projects", "portfolio/milestones", "templates/issues", "templates/epics", ".portfolio"} {
 			_ = os.MkdirAll(d, 0o755)
 		}
 		fmt.Printf("Initialized portfolio in %s\n", configPath)

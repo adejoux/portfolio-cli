@@ -14,10 +14,40 @@ import (
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
 
+type ConflictPolicy string
+
+const (
+	ConflictFail   ConflictPolicy = "fail"
+	ConflictLocal  ConflictPolicy = "local"
+	ConflictRemote ConflictPolicy = "remote"
+)
+
 type ApplyOptions struct {
-	Force        bool
-	DebugGraphQL bool
-	DebugOut     io.Writer
+	Force             bool // Deprecated compatibility alias for ConflictLocal.
+	ConflictPolicy    ConflictPolicy
+	ConflictOverrides map[string]ConflictPolicy
+	DebugGraphQL      bool
+	DebugOut          io.Writer
+}
+
+func (o ApplyOptions) conflictPolicy() ConflictPolicy {
+	if o.Force {
+		return ConflictLocal
+	}
+	if o.ConflictPolicy == "" {
+		return ConflictFail
+	}
+	return o.ConflictPolicy
+}
+
+func (o ApplyOptions) conflictPolicyFor(id string) ConflictPolicy {
+	if policy, ok := o.ConflictOverrides[id]; ok {
+		switch policy {
+		case ConflictLocal, ConflictRemote, ConflictFail:
+			return policy
+		}
+	}
+	return o.conflictPolicy()
 }
 
 type ApplyResult struct {
@@ -111,14 +141,17 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		prev, known := snapshot.Items[item.ID]
 		action := reconcileAction(item, prev, known, remoteItem)
 		if action == ActionConflict {
-			if !opts.Force {
-				return ApplyResult{}, fmt.Errorf("conflict on %s %s: local and GitLab changed since the last sync baseline", item.Kind, item.ID)
-			}
-			// --force preserves the historical behavior: local wins.
-			if item.State == "closed" && known && prev.State != "closed" {
-				action = ActionClose
-			} else {
-				action = ActionUpdate
+			switch opts.conflictPolicyFor(item.ID) {
+			case ConflictRemote:
+				action = ActionPull
+			case ConflictLocal:
+				if item.State == "closed" && known && prev.State != "closed" {
+					action = ActionClose
+				} else {
+					action = ActionUpdate
+				}
+			default:
+				return ApplyResult{}, fmt.Errorf("conflict on %s %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", item.Kind, item.ID)
 			}
 		}
 		c := changes[item.ID]

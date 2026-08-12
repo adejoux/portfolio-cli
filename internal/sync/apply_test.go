@@ -36,3 +36,22 @@ func TestLabelDiff(t *testing.T) {
 		t.Fatalf("add=%v remove=%v", add, remove)
 	}
 }
+
+func TestApplyOptionsConflictPolicyForUsesPerItemOverride(t *testing.T) {
+	opts := ApplyOptions{
+		ConflictPolicy: ConflictFail,
+		ConflictOverrides: map[string]ConflictPolicy{
+			"iss_1": ConflictRemote,
+			"epc_1": ConflictLocal,
+		},
+	}
+	if got := opts.conflictPolicyFor("iss_1"); got != ConflictRemote {
+		t.Fatalf("iss_1 policy = %q, want %q", got, ConflictRemote)
+	}
+	if got := opts.conflictPolicyFor("epc_1"); got != ConflictLocal {
+		t.Fatalf("epc_1 policy = %q, want %q", got, ConflictLocal)
+	}
+	if got := opts.conflictPolicyFor("iss_other"); got != ConflictFail {
+		t.Fatalf("fallback policy = %q, want %q", got, ConflictFail)
+	}
+}
