@@ -26,19 +26,19 @@ func workItemStates(item *domain.WorkItem, remote gitlabremote.WorkItem, items [
 		remoteMilestone = remote.MilestoneID
 	}
 	local := ItemState{
-		Title: item.Title, Description: item.Description, State: strings.ToLower(item.State), Project: item.Project,
+		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Project: item.Project,
 		Parent: localParent, Milestone: localMilestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees),
 	}
 	remoteState := ItemState{
-		Title: remote.Title, Description: remote.Description, State: strings.ToLower(remote.State), Project: remote.NamespacePath,
+		Title: remote.Title, Description: normalizeManagedDescription(remote.Description), State: strings.ToLower(remote.State), Project: remote.NamespacePath,
 		Parent: remoteParent, Milestone: remoteMilestone, Labels: sortedCopy(remote.Labels), Assignees: sortedCopy(remote.Assignees),
 	}
 	return local, remoteState
 }
 
 func milestoneStates(localMilestone *domain.Milestone, remote gitlabremote.Milestone) (ItemState, ItemState) {
-	local := ItemState{Title: localMilestone.Title, Description: localMilestone.Description, State: strings.ToLower(localMilestone.State), StartDate: localMilestone.StartDate, DueDate: localMilestone.DueDate}
-	remoteState := ItemState{Title: remote.Title, Description: remote.Description, State: strings.ToLower(remote.State), StartDate: remote.StartDate, DueDate: remote.DueDate}
+	local := ItemState{Title: localMilestone.Title, Description: normalizeManagedDescription(localMilestone.Description), State: strings.ToLower(localMilestone.State), StartDate: localMilestone.StartDate, DueDate: localMilestone.DueDate}
+	remoteState := ItemState{Title: remote.Title, Description: normalizeManagedDescription(remote.Description), State: strings.ToLower(remote.State), StartDate: remote.StartDate, DueDate: remote.DueDate}
 	return local, remoteState
 }
 
@@ -159,7 +159,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 		Assignees   []string
 	}{
 		Title:       item.Title,
-		Description: item.Description,
+		Description: normalizeManagedDescription(item.Description),
 		State:       strings.ToLower(item.State),
 		ParentID:    item.ParentID,
 		MilestoneID: item.MilestoneID,
@@ -174,7 +174,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 func RemoteMilestoneChecksum(item gitlabremote.Milestone) string {
 	managed := struct {
 		Title, Description, State, StartDate, DueDate string
-	}{item.Title, item.Description, strings.ToLower(item.State), item.StartDate, item.DueDate}
+	}{item.Title, normalizeManagedDescription(item.Description), strings.ToLower(item.State), item.StartDate, item.DueDate}
 	b, _ := json.Marshal(managed)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -251,7 +251,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.Fields = []string{"milestone"}
-			localState := ItemState{Title: item.Title, Description: item.Description, State: strings.ToLower(item.State), Project: item.Project, Parent: resolveLocalItemTitle(items, item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
+			localState := ItemState{Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Project: item.Project, Parent: resolveLocalItemTitle(items, item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
 			c.Local = &localState
 			continue
 		}

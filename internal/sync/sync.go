@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/domain"
@@ -207,6 +208,12 @@ func changedFields(previous SnapshotItem, item *domain.WorkItem) []string {
 	return fields
 }
 
+func normalizeManagedDescription(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return strings.TrimRight(s, "\n")
+}
+
 func Checksum(item *domain.WorkItem) string {
 	managed := struct {
 		Title       string
@@ -218,7 +225,7 @@ func Checksum(item *domain.WorkItem) string {
 		Assignees   []string
 		DependsOn   []string
 	}{
-		Title: item.Title, Description: item.Description, State: item.State,
+		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: item.State,
 		Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, Assignees: item.Assignees,
 		DependsOn: item.DependsOn,
 	}
@@ -245,7 +252,7 @@ func SnapshotFromItems(remote string, items []*domain.WorkItem) Snapshot {
 func ChecksumMilestone(m *domain.Milestone) string {
 	managed := struct {
 		Title, Description, State, StartDate, DueDate string
-	}{m.Title, m.Description, m.State, m.StartDate, m.DueDate}
+	}{m.Title, normalizeManagedDescription(m.Description), m.State, m.StartDate, m.DueDate}
 	b, _ := json.Marshal(managed)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

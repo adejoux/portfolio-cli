@@ -771,3 +771,11 @@ Use `--dry-run` to preview the import without writing a local Markdown file.
 In the TUI, open the **Milestones** view (`2`) and press `i`. The selector only
 shows GitLab milestones that are not already linked locally. Use `j/k` to move,
 `/` to filter, `Enter` to import, and `Esc` to cancel.
+
+
+### Description normalization during sync
+
+Managed Markdown descriptions are normalized before diffing and checksumming.
+`LF`/`CRLF` differences and trailing newline characters no longer create false
+GitLab sync differences. This is especially important for imported milestones,
+because the local Markdown repository always writes a final newline.
