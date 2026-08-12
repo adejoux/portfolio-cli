@@ -17,10 +17,12 @@ import (
 type Action string
 
 const (
-	ActionCreate Action = "create"
-	ActionUpdate Action = "update"
-	ActionClose  Action = "close"
-	ActionNoop   Action = "noop"
+	ActionCreate   Action = "create"
+	ActionUpdate   Action = "update"
+	ActionPull     Action = "pull"
+	ActionConflict Action = "conflict"
+	ActionClose    Action = "close"
+	ActionNoop     Action = "noop"
 )
 
 type Change struct {
@@ -58,6 +60,7 @@ type SnapshotItem struct {
 	RemoteID        string      `json:"remote_id,omitempty"`
 	Reference       string      `json:"reference,omitempty"`
 	RemoteUpdatedAt time.Time   `json:"remote_updated_at,omitempty"`
+	RemoteChecksum  string      `json:"remote_checksum,omitempty"`
 }
 
 type Snapshot struct {
@@ -186,12 +189,13 @@ func Checksum(item *domain.WorkItem) string {
 		Description string
 		State       string
 		Parent      string
+		Milestone   string
 		Labels      []string
 		Assignees   []string
 		DependsOn   []string
 	}{
 		Title: item.Title, Description: item.Description, State: item.State,
-		Parent: item.Parent, Labels: item.Labels, Assignees: item.Assignees,
+		Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, Assignees: item.Assignees,
 		DependsOn: item.DependsOn,
 	}
 	b, _ := json.Marshal(managed)
@@ -212,4 +216,40 @@ func SnapshotFromItems(remote string, items []*domain.WorkItem) Snapshot {
 		}
 	}
 	return snapshot
+}
+
+func ChecksumMilestone(m *domain.Milestone) string {
+	managed := struct {
+		Title, Description, State, StartDate, DueDate string
+	}{m.Title, m.Description, m.State, m.StartDate, m.DueDate}
+	b, _ := json.Marshal(managed)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func PlanMilestones(remote string, milestones []*domain.Milestone, snapshot Snapshot) []Change {
+	changes := make([]Change, 0, len(milestones))
+	for _, m := range milestones {
+		checksum := ChecksumMilestone(m)
+		previous, known := snapshot.Items[m.ID]
+		_, linked := m.Remotes[remote]
+		c := Change{Kind: domain.KindMilestone, ID: m.ID, Title: m.Title, Remote: remote, Checksum: checksum}
+		switch {
+		case !linked:
+			c.Action = ActionCreate
+		case !known || previous.Checksum != checksum:
+			if m.State == "closed" && known && previous.State != "closed" {
+				c.Action = ActionClose
+				c.Fields = []string{"state"}
+			} else {
+				c.Action = ActionUpdate
+				c.Fields = []string{"title/description/dates/state"}
+			}
+		default:
+			c.Action = ActionNoop
+		}
+		changes = append(changes, c)
+	}
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Title < changes[j].Title })
+	return changes
 }

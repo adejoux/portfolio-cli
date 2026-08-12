@@ -262,7 +262,7 @@ Snapshots are stored under:
 .portfolio/sync/<remote>.json
 ```
 
-`sync plan` remains offline. `sync snapshot` and `sync apply` contact GitLab. `sync apply` persists the remote mapping and snapshot after every successful mutation, and refuses to overwrite linked work items that changed after the recorded baseline unless `--force` is used.
+`sync plan` now contacts GitLab by default and performs a three-way comparison between the last baseline, local Markdown, and the current remote state. Use `sync plan --offline` for the previous local-only behavior. `sync apply` pulls remote-only changes into Markdown, pushes local-only changes to GitLab, and stops on true conflicts. `--force` resolves conflicts in favor of the local Markdown state.
 
 ## Render the portfolio as Markdown
 
@@ -450,9 +450,27 @@ remotes:
 
 Parent references are rewritten to local epic IDs, so the imported hierarchy works immediately with `portfolio render`, `portfolio epic issues`, search, and synchronization planning. Both YAML and JSON are supported.
 
+### Import directly from GitLab
+
+Import one global epic by its GitLab IID from the configured `group_path`:
+
+```bash
+portfolio import gitlab --remote gitlab-main --epic 42
+```
+
+Import one issue by IID from the GitLab project mapped by a local project definition:
+
+```bash
+portfolio import gitlab --remote gitlab-main --project platform-api --issue 153
+```
+
+Use `--dry-run` to preview and `--update` to refresh an item already linked to the same GitLab Work Item. `--debug-graphql` prints the GraphQL request and response without printing the authentication token.
+
+When importing an issue or a child epic, missing parent epics are imported automatically so that the local `parent:` field points to a stable Portfolio ID. Importing an epic recursively imports its child epics and child issues by default (`--children=false` disables this). Child issues must belong to a GitLab project already mapped by a local project `gitlab.path`. Hierarchy pagination is followed until all direct children have been read. A referenced global group milestone is also imported or linked automatically. Remote mappings keep the GitLab Global ID, IID, reference and URL.
+
 ## GitLab sync apply
 
-`portfolio sync apply` executes the offline plan against a GitLab remote using the Work Items GraphQL API.
+`portfolio sync apply` performs a bidirectional three-way reconciliation against a GitLab remote using the Work Items GraphQL API.
 
 ```bash
 export GITLAB_TOKEN=glpat-...
@@ -468,4 +486,65 @@ For already-linked Markdown imported from GitLab or snapshots created by an olde
 portfolio sync apply --remote gitlab-main --force
 ```
 
-After every successful item mutation, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. This makes a partially failed apply resumable. Subsequent applies refuse to overwrite a GitLab work item whose `updatedAt` is newer than the recorded baseline unless `--force` is supplied.
+After every successful push or pull, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. The baseline stores both the local checksum and the normalized GitLab checksum. If only GitLab changed, the change is pulled into Markdown. If only Markdown changed, it is pushed. If both sides changed, apply stops with a conflict unless `--force` is supplied, in which case local wins.
+
+## Global milestones
+
+Milestones are global Portfolio objects stored in `storage.milestones_dir`. Like epics, they synchronize to the GitLab `group_path`; issues remain scoped to their configured GitLab project.
+
+```yaml
+storage:
+  milestones_dir: portfolio/milestones
+
+remotes:
+  gitlab-main:
+    type: gitlab
+    url: https://gitlab.example.com
+    token_env: GITLAB_TOKEN
+    group_path: acme/portfolio
+```
+
+Create and manage milestones:
+
+```bash
+portfolio milestone create --title "2026 Q3" --start-date 2026-07-01 --due-date 2026-09-30
+portfolio milestone list
+portfolio milestone edit 2026-q3
+portfolio milestone rename 2026-q3 "Q3 2026"
+portfolio milestone close 2026-q3
+portfolio milestone reopen 2026-q3
+```
+
+Assign the same global milestone to an epic or issue:
+
+```yaml
+milestone: mil_0123456789abcdef
+```
+
+or at creation time:
+
+```bash
+portfolio issue create --title "Implement tracing" --project platform-api --milestone 2026-q3
+portfolio epic create --title "Observability" --milestone 2026-q3
+```
+
+`portfolio sync apply` creates/updates group milestones first, then epics and issues, and assigns the GitLab milestone through the Work Item milestone widget. A project using a global milestone must be under the configured `group_path`, matching GitLab group-milestone visibility rules.
+
+## Debug GitLab GraphQL
+
+To inspect the exact GraphQL operations sent by synchronization without exposing the GitLab token:
+
+```bash
+portfolio sync plan --remote gitlab-main --debug-graphql
+portfolio sync apply --remote gitlab-main --debug-graphql
+```
+
+The trace is written to stderr and includes the GraphQL query, variables, HTTP status and response body. Authentication headers and the token are never printed.
+
+To capture only the GraphQL trace:
+
+```bash
+portfolio sync apply --remote gitlab-main --debug-graphql 2> graphql-debug.log
+```
+
+The variables may contain work-item descriptions or other portfolio data, so treat the debug log as potentially sensitive.

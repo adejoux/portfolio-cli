@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,19 +18,31 @@ import (
 )
 
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	baseURL  string
+	token    string
+	http     *http.Client
+	debug    bool
+	debugOut io.Writer
 }
 
 type WorkItem struct {
-	ID        string
-	IID       string
-	Title     string
-	State     string
-	UpdatedAt time.Time
-	WebURL    string
-	LabelIDs  []string
+	ID             string
+	IID            string
+	Kind           domain.Kind
+	Title          string
+	Description    string
+	State          string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	WebURL         string
+	LabelIDs       []string
+	Labels         []string
+	Assignees      []string
+	ParentID       string
+	MilestoneID    string
+	MilestoneTitle string
+	NamespacePath  string
+	ChildrenIDs    []string
 }
 
 func New(remote config.Remote) (*Client, error) {
@@ -54,7 +67,16 @@ func NewWithHTTP(baseURL, token string, hc *http.Client) (*Client, error) {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	return &Client{baseURL: baseURL, token: token, http: hc}, nil
+	return &Client{baseURL: baseURL, token: token, http: hc, debugOut: os.Stderr}, nil
+}
+
+// SetGraphQLDebug enables GraphQL request/response logging. Authentication
+// headers are never included in the debug output.
+func (c *Client) SetGraphQLDebug(enabled bool, out io.Writer) {
+	c.debug = enabled
+	if out != nil {
+		c.debugOut = out
+	}
 }
 
 type gqlRequest struct {
@@ -74,6 +96,9 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 	if err != nil {
 		return err
 	}
+	if c.debug {
+		c.debugGraphQLRequest(query, variables)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/graphql", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -88,6 +113,9 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
+	}
+	if c.debug {
+		c.debugGraphQLResponse(resp.StatusCode, raw)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("gitlab graphql: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
@@ -109,6 +137,37 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 		}
 	}
 	return nil
+}
+
+func (c *Client) debugGraphQLRequest(query string, variables any) {
+	out := c.debugOut
+	if out == nil {
+		out = os.Stderr
+	}
+	fmt.Fprintln(out, "\n--- GitLab GraphQL request ---")
+	fmt.Fprintln(out, strings.TrimSpace(query))
+	if variables != nil {
+		if raw, err := json.MarshalIndent(variables, "", "  "); err == nil {
+			fmt.Fprintln(out, "Variables:")
+			fmt.Fprintln(out, string(raw))
+		}
+	}
+	fmt.Fprintln(out, "--- end GraphQL request ---")
+}
+
+func (c *Client) debugGraphQLResponse(status int, raw []byte) {
+	out := c.debugOut
+	if out == nil {
+		out = os.Stderr
+	}
+	fmt.Fprintf(out, "--- GitLab GraphQL response (HTTP %d) ---\n", status)
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, raw, "", "  ") == nil {
+		fmt.Fprintln(out, pretty.String())
+	} else {
+		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+	}
+	fmt.Fprintln(out, "--- end GraphQL response ---")
 }
 
 func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind domain.Kind) (string, error) {
@@ -141,21 +200,20 @@ func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind 
 func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
 	const q = `query WorkItem($id: WorkItemID!) {
       workItem(id: $id) {
-        id iid title state updatedAt
-        widgets { ... on WorkItemWidgetLabels { labels { nodes { id } } } }
+        id iid title state createdAt updatedAt webUrl
+        namespace { fullPath }
+        workItemType { name }
+        widgets {
+          ... on WorkItemWidgetDescription { description }
+          ... on WorkItemWidgetLabels { labels { nodes { id title } } }
+          ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
+          ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
+          ... on WorkItemWidgetMilestone { milestone { id title } }
+        }
       }
     }`
 	var data struct {
-		WorkItem *struct {
-			ID, IID, Title, State, UpdatedAt string
-			Widgets                          []struct {
-				Labels *struct {
-					Nodes []struct {
-						ID string `json:"id"`
-					} `json:"nodes"`
-				} `json:"labels"`
-			} `json:"widgets"`
-		} `json:"workItem"`
+		WorkItem *gqlWorkItem `json:"workItem"`
 	}
 	if err := c.graphql(ctx, q, map[string]any{"id": id}, &data); err != nil {
 		return WorkItem{}, err
@@ -163,16 +221,177 @@ func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
 	if data.WorkItem == nil {
 		return WorkItem{}, fmt.Errorf("gitlab work item %q not found", id)
 	}
-	t, _ := time.Parse(time.RFC3339, data.WorkItem.UpdatedAt)
-	wi := WorkItem{ID: data.WorkItem.ID, IID: data.WorkItem.IID, Title: data.WorkItem.Title, State: data.WorkItem.State, UpdatedAt: t}
-	for _, w := range data.WorkItem.Widgets {
+	return convertWorkItem(data.WorkItem), nil
+}
+
+// GetByIID loads a work item from a namespace by its IID. For epics the
+// namespace is the configured group_path; for issues it is the GitLab project
+// full path.
+func (c *Client) GetByIID(ctx context.Context, namespacePath, iid string) (WorkItem, error) {
+	const q = `query WorkItemByIID($path: ID!, $iid: String!) {
+      namespace(fullPath: $path) {
+        workItem(iid: $iid) {
+          id iid title state createdAt updatedAt webUrl
+          workItemType { name }
+          widgets {
+            ... on WorkItemWidgetDescription { description }
+            ... on WorkItemWidgetLabels { labels { nodes { id title } } }
+            ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
+            ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
+            ... on WorkItemWidgetMilestone { milestone { id title } }
+          }
+        }
+      }
+    }`
+	var data struct {
+		Namespace *struct {
+			WorkItem *gqlWorkItem `json:"workItem"`
+		} `json:"namespace"`
+	}
+	if err := c.graphql(ctx, q, map[string]any{"path": namespacePath, "iid": iid}, &data); err != nil {
+		return WorkItem{}, err
+	}
+	if data.Namespace == nil {
+		return WorkItem{}, fmt.Errorf("gitlab namespace %q not found", namespacePath)
+	}
+	if data.Namespace.WorkItem == nil {
+		return WorkItem{}, fmt.Errorf("gitlab work item !%s not found in namespace %q", iid, namespacePath)
+	}
+	return convertWorkItem(data.Namespace.WorkItem), nil
+}
+
+type gqlWorkItem struct {
+	ID, IID, Title, State, CreatedAt, UpdatedAt, WebURL string
+	Namespace                                           struct {
+		FullPath string `json:"fullPath"`
+	} `json:"namespace"`
+	WorkItemType struct {
+		Name string `json:"name"`
+	} `json:"workItemType"`
+	Widgets []struct {
+		Description *string `json:"description"`
+		Labels      *struct {
+			Nodes []struct{ ID, Title string } `json:"nodes"`
+		} `json:"labels"`
+		Assignees *struct {
+			Nodes []struct {
+				Username string `json:"username"`
+			} `json:"nodes"`
+		} `json:"assignees"`
+		Parent *struct {
+			ID string `json:"id"`
+		} `json:"parent"`
+		Children *struct {
+			Nodes []struct {
+				ID string `json:"id"`
+			} `json:"nodes"`
+		} `json:"children"`
+		Milestone *struct{ ID, Title string } `json:"milestone"`
+	} `json:"widgets"`
+}
+
+func convertWorkItem(raw *gqlWorkItem) WorkItem {
+	created, _ := time.Parse(time.RFC3339, raw.CreatedAt)
+	updated, _ := time.Parse(time.RFC3339, raw.UpdatedAt)
+	kind := domain.KindIssue
+	if strings.EqualFold(raw.WorkItemType.Name, "Epic") {
+		kind = domain.KindEpic
+	}
+	wi := WorkItem{
+		ID: raw.ID, IID: raw.IID, Kind: kind, Title: raw.Title,
+		State: raw.State, CreatedAt: created, UpdatedAt: updated, WebURL: raw.WebURL, NamespacePath: raw.Namespace.FullPath,
+	}
+	for _, w := range raw.Widgets {
+		if w.Description != nil {
+			wi.Description = *w.Description
+		}
 		if w.Labels != nil {
 			for _, n := range w.Labels.Nodes {
 				wi.LabelIDs = append(wi.LabelIDs, n.ID)
+				wi.Labels = append(wi.Labels, n.Title)
 			}
 		}
+		if w.Assignees != nil {
+			for _, n := range w.Assignees.Nodes {
+				wi.Assignees = append(wi.Assignees, n.Username)
+			}
+		}
+		if w.Parent != nil {
+			wi.ParentID = w.Parent.ID
+		}
+		if w.Children != nil {
+			for _, child := range w.Children.Nodes {
+				wi.ChildrenIDs = append(wi.ChildrenIDs, child.ID)
+			}
+		}
+		if w.Milestone != nil {
+			wi.MilestoneID = w.Milestone.ID
+			wi.MilestoneTitle = w.Milestone.Title
+		}
 	}
-	return wi, nil
+	sort.Strings(wi.Labels)
+	sort.Strings(wi.Assignees)
+	return wi
+}
+
+// Children returns all direct child work item IDs, following the GraphQL
+// connection pagination used by the hierarchy widget.
+func (c *Client) Children(ctx context.Context, id string) ([]string, error) {
+	const q = `query WorkItemChildren($id: WorkItemID!, $after: String) {
+      workItem(id: $id) {
+        widgets {
+          ... on WorkItemWidgetHierarchy {
+            children(first: 100, after: $after) {
+              nodes { id }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+      }
+    }`
+	var out []string
+	var after any
+	for {
+		var data struct {
+			WorkItem *struct {
+				Widgets []struct {
+					Children *struct {
+						Nodes    []struct{ ID string } `json:"nodes"`
+						PageInfo struct {
+							HasNextPage bool    `json:"hasNextPage"`
+							EndCursor   *string `json:"endCursor"`
+						} `json:"pageInfo"`
+					} `json:"children"`
+				} `json:"widgets"`
+			} `json:"workItem"`
+		}
+		if err := c.graphql(ctx, q, map[string]any{"id": id, "after": after}, &data); err != nil {
+			return nil, err
+		}
+		if data.WorkItem == nil {
+			return nil, fmt.Errorf("gitlab work item %q not found", id)
+		}
+		hasNext := false
+		var endCursor *string
+		for _, widget := range data.WorkItem.Widgets {
+			if widget.Children == nil {
+				continue
+			}
+			for _, child := range widget.Children.Nodes {
+				out = append(out, child.ID)
+			}
+			hasNext = widget.Children.PageInfo.HasNextPage
+			endCursor = widget.Children.PageInfo.EndCursor
+		}
+		if !hasNext {
+			break
+		}
+		if endCursor == nil || *endCursor == "" {
+			return nil, fmt.Errorf("GitLab hierarchy pagination returned hasNextPage without endCursor for %s", id)
+		}
+		after = *endCursor
+	}
+	return out, nil
 }
 
 type CreateInput struct {
@@ -182,6 +401,7 @@ type CreateInput struct {
 	ParentID      string
 	LabelIDs      []string
 	AssigneeIDs   []string
+	MilestoneID   string
 }
 
 func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
@@ -201,6 +421,9 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 	}
 	if len(in.AssigneeIDs) > 0 {
 		input["assigneesWidget"] = map[string]any{"assigneeIds": in.AssigneeIDs}
+	}
+	if in.MilestoneID != "" {
+		input["milestoneWidget"] = map[string]any{"milestoneId": in.MilestoneID}
 	}
 	var data struct {
 		WorkItemCreate struct {
@@ -230,6 +453,7 @@ type UpdateInput struct {
 	AssigneeIDs    []string
 	SetAssignees   bool
 	StateEvent     string
+	MilestoneID    *string
 }
 
 func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
@@ -254,6 +478,13 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 	}
 	if in.SetAssignees {
 		input["assigneesWidget"] = map[string]any{"assigneeIds": in.AssigneeIDs}
+	}
+	if in.MilestoneID != nil {
+		if *in.MilestoneID == "" {
+			input["milestoneWidget"] = map[string]any{"milestoneId": nil}
+		} else {
+			input["milestoneWidget"] = map[string]any{"milestoneId": *in.MilestoneID}
+		}
 	}
 	var data struct {
 		WorkItemUpdate struct {
@@ -371,6 +602,9 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	if err != nil {
 		return err
 	}
+	if c.debug {
+		c.debugGraphQLResponse(resp.StatusCode, raw)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("gitlab REST: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -378,4 +612,67 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 		return json.Unmarshal(raw, out)
 	}
 	return nil
+}
+
+type Milestone struct {
+	ID          int    `json:"id"`
+	IID         int    `json:"iid"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	State       string `json:"state"`
+	StartDate   string `json:"start_date"`
+	DueDate     string `json:"due_date"`
+	WebURL      string `json:"web_url"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+type MilestoneInput struct {
+	Title, Description, StartDate, DueDate, StateEvent string
+}
+
+func (c *Client) CreateGroupMilestone(ctx context.Context, groupPath string, in MilestoneInput) (Milestone, error) {
+	var out Milestone
+	path := fmt.Sprintf("/api/v4/groups/%s/milestones", url.PathEscape(groupPath))
+	body := map[string]any{"title": in.Title}
+	if in.Description != "" {
+		body["description"] = in.Description
+	}
+	if in.StartDate != "" {
+		body["start_date"] = in.StartDate
+	}
+	if in.DueDate != "" {
+		body["due_date"] = in.DueDate
+	}
+	if err := c.restJSON(ctx, http.MethodPost, path, body, &out); err != nil {
+		return Milestone{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) UpdateGroupMilestone(ctx context.Context, groupPath, milestoneID string, in MilestoneInput) (Milestone, error) {
+	var out Milestone
+	path := fmt.Sprintf("/api/v4/groups/%s/milestones/%s", url.PathEscape(groupPath), url.PathEscape(milestoneID))
+	body := map[string]any{"title": in.Title, "description": in.Description}
+	if in.StartDate != "" {
+		body["start_date"] = in.StartDate
+	}
+	if in.DueDate != "" {
+		body["due_date"] = in.DueDate
+	}
+	if in.StateEvent != "" {
+		body["state_event"] = in.StateEvent
+	}
+	if err := c.restJSON(ctx, http.MethodPut, path, body, &out); err != nil {
+		return Milestone{}, err
+	}
+	return out, nil
+}
+
+func (c *Client) GetGroupMilestone(ctx context.Context, groupPath, milestoneID string) (Milestone, error) {
+	var out Milestone
+	path := fmt.Sprintf("/api/v4/groups/%s/milestones/%s", url.PathEscape(groupPath), url.PathEscape(milestoneID))
+	if err := c.restJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return Milestone{}, err
+	}
+	return out, nil
 }

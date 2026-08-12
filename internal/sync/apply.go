@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -14,25 +15,29 @@ import (
 )
 
 type ApplyOptions struct {
-	Force bool
+	Force        bool
+	DebugGraphQL bool
+	DebugOut     io.Writer
 }
 
 type ApplyResult struct {
 	Created int
 	Updated int
+	Pulled  int
 	Closed  int
 	Skipped int
 }
 
 type Applier struct {
-	cfg      config.Config
-	repo     *markdown.Repository
-	projects *markdown.ProjectRepository
-	store    *Store
+	cfg        config.Config
+	repo       *markdown.Repository
+	projects   *markdown.ProjectRepository
+	milestones *markdown.MilestoneRepository
+	store      *Store
 }
 
 func NewApplier(cfg config.Config, repo *markdown.Repository, projects *markdown.ProjectRepository, store *Store) *Applier {
-	return &Applier{cfg: cfg, repo: repo, projects: projects, store: store}
+	return &Applier{cfg: cfg, repo: repo, projects: projects, milestones: markdown.NewMilestoneRepository(cfg), store: store}
 }
 
 func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.WorkItem, opts ApplyOptions) (ApplyResult, error) {
@@ -47,10 +52,18 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	client.SetGraphQLDebug(opts.DebugGraphQL, opts.DebugOut)
 
 	snapshot, err := a.store.Load(remoteName)
 	if err != nil {
 		return ApplyResult{}, err
+	}
+	if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+		return ApplyResult{}, fmt.Errorf("remote %q requires group_path for global epics and milestones", remoteName)
+	}
+	milestoneResult, milestoneByRef, err := applyMilestones(ctx, client, a.milestones, a.store, remoteName, remoteCfg.GroupPath, &snapshot, opts)
+	if err != nil {
+		return milestoneResult, err
 	}
 	planner := NewPlanner(a.store)
 	plan, err := planner.Plan(remoteName, items)
@@ -59,8 +72,12 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	}
 
 	byID := map[string]*domain.WorkItem{}
+	byRemoteID := map[string]*domain.WorkItem{}
 	for _, item := range items {
 		byID[item.ID] = item
+		if ref, ok := item.Remotes[remoteName]; ok && ref.ID != "" {
+			byRemoteID[ref.ID] = item
+		}
 	}
 
 	projectByID := map[string]*domain.Project{}
@@ -77,34 +94,39 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		changes[c.ID] = c
 	}
 
-	// Remote preflight: only items that will be mutated need an optimistic-lock check.
-	remoteTimes := map[string]time.Time{}
+	// Reconcile linked work items against the actual GitLab state.
+	// This turns the previously push-only apply into a three-way sync:
+	// baseline vs local vs remote.
+	remoteItems := map[string]gitlabremote.WorkItem{}
 	for _, item := range items {
-		if changes[item.ID].Action == ActionNoop {
-			continue
-		}
 		ref, linked := item.Remotes[remoteName]
 		if !linked || ref.ID == "" {
 			continue
 		}
 		remoteItem, err := client.Get(ctx, ref.ID)
 		if err != nil {
-			return ApplyResult{}, fmt.Errorf("preflight %s %s: %w", item.Kind, item.ID, err)
+			return ApplyResult{}, fmt.Errorf("read remote %s %s: %w", item.Kind, item.ID, err)
 		}
-		remoteTimes[item.ID] = remoteItem.UpdatedAt
+		remoteItems[item.ID] = remoteItem
 		prev, known := snapshot.Items[item.ID]
-		if !known {
+		action := reconcileAction(item, prev, known, remoteItem)
+		if action == ActionConflict {
 			if !opts.Force {
-				return ApplyResult{}, fmt.Errorf("%s %s has a GitLab link but no sync baseline; run sync snapshot or use --force", item.Kind, item.ID)
+				return ApplyResult{}, fmt.Errorf("conflict on %s %s: local and GitLab changed since the last sync baseline", item.Kind, item.ID)
 			}
-			continue
+			// --force preserves the historical behavior: local wins.
+			if item.State == "closed" && known && prev.State != "closed" {
+				action = ActionClose
+			} else {
+				action = ActionUpdate
+			}
 		}
-		if prev.RemoteUpdatedAt.IsZero() && !opts.Force {
-			return ApplyResult{}, fmt.Errorf("%s %s has no remote timestamp in the sync baseline; use --force once to establish a GitLab baseline", item.Kind, item.ID)
+		c := changes[item.ID]
+		c.Action = action
+		if action == ActionPull {
+			c.Fields = []string{"GitLab -> local"}
 		}
-		if remoteItem.UpdatedAt.After(prev.RemoteUpdatedAt.Add(time.Second)) && !opts.Force {
-			return ApplyResult{}, fmt.Errorf("remote %s %s changed in GitLab at %s after baseline %s; refusing to overwrite (use --force to override)", item.Kind, item.ID, remoteItem.UpdatedAt.Format(time.RFC3339), prev.RemoteUpdatedAt.Format(time.RFC3339))
-		}
+		changes[item.ID] = c
 	}
 
 	order, err := topologicalOrder(items)
@@ -112,11 +134,25 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		return ApplyResult{}, err
 	}
 
-	result := ApplyResult{}
+	result := milestoneResult
 	for _, item := range order {
 		change := changes[item.ID]
 		if change.Action == ActionNoop {
 			result.Skipped++
+			continue
+		}
+		if change.Action == ActionPull {
+			remoteItem := remoteItems[item.ID]
+			if err := pullWorkItem(item, remoteItem, remoteName, byRemoteID, milestoneByRef); err != nil {
+				return result, fmt.Errorf("pull %s %s: %w", item.Kind, item.ID, err)
+			}
+			if err := a.repo.Save(item); err != nil {
+				return result, err
+			}
+			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+				return result, err
+			}
+			result.Pulled++
 			continue
 		}
 
@@ -142,6 +178,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			parentID = pref.ID
 		}
 
+		milestoneID, err := resolveMilestone(milestoneByRef, item.Milestone, remoteName)
+		if err != nil {
+			return result, fmt.Errorf("resolve milestone for %s %s: %w", item.Kind, item.ID, err)
+		}
+
 		labelIDs, err := client.ResolveLabels(ctx, string(target.Scope), target.Path, item.Labels)
 		if err != nil {
 			return result, fmt.Errorf("resolve labels for %s %s: %w", item.Kind, item.ID, err)
@@ -157,7 +198,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err != nil {
 				return result, fmt.Errorf("resolve work item type for %s %s: %w", item.Kind, item.ID, err)
 			}
-			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{NamespacePath: target.Path, TypeID: typeID, Item: item, ParentID: parentID, LabelIDs: labelIDs, AssigneeIDs: assigneeIDs})
+			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{NamespacePath: target.Path, TypeID: typeID, Item: item, ParentID: parentID, LabelIDs: labelIDs, AssigneeIDs: assigneeIDs, MilestoneID: milestoneID})
 			if err != nil {
 				return result, fmt.Errorf("create %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -170,13 +211,16 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			if item.State == "closed" {
 				parent := parentID
-				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AssigneeIDs: assigneeIDs, SetAssignees: true, StateEvent: "CLOSE"})
+				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AssigneeIDs: assigneeIDs, SetAssignees: true, StateEvent: "CLOSE", MilestoneID: &milestoneID})
 				if err != nil {
 					return result, fmt.Errorf("close newly created %s %s: %w", item.Kind, item.ID, err)
 				}
 			}
-			remoteTimes[item.ID] = remoteItem.UpdatedAt
-			if err := saveProgress(a.store, remoteName, &snapshot, item, remoteTimes[item.ID]); err != nil {
+			freshRemote, err := client.Get(ctx, remoteItem.ID)
+			if err != nil {
+				return result, fmt.Errorf("refresh created %s %s: %w", item.Kind, item.ID, err)
+			}
+			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, freshRemote); err != nil {
 				return result, err
 			}
 			result.Created++
@@ -196,7 +240,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if item.State != "closed" && strings.EqualFold(current.State, "closed") {
 				stateEvent = "REOPEN"
 			}
-			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: true, StateEvent: stateEvent})
+			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: true, StateEvent: stateEvent, MilestoneID: &milestoneID})
 			if err != nil {
 				return result, fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -209,8 +253,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err := a.repo.Save(item); err != nil {
 				return result, err
 			}
-			remoteTimes[item.ID] = remoteItem.UpdatedAt
-			if err := saveProgress(a.store, remoteName, &snapshot, item, remoteTimes[item.ID]); err != nil {
+			freshRemote, err := client.Get(ctx, ref.ID)
+			if err != nil {
+				return result, fmt.Errorf("refresh updated %s %s: %w", item.Kind, item.ID, err)
+			}
+			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, freshRemote); err != nil {
 				return result, err
 			}
 			if change.Action == ActionClose {
@@ -239,6 +286,67 @@ func saveProgress(store *Store, remote string, snapshot *Snapshot, item *domain.
 	snapshot.RefreshedAt = time.Now().UTC()
 	snapshot.Items[item.ID] = SnapshotItem{ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State, Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: remoteUpdatedAt}
 	return store.Save(*snapshot)
+}
+
+func saveProgressWithRemote(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
+	if snapshot.Items == nil {
+		snapshot.Items = map[string]SnapshotItem{}
+	}
+	ref := item.Remotes[remote]
+	snapshot.Remote = remote
+	snapshot.RefreshedAt = time.Now().UTC()
+	snapshot.Items[item.ID] = SnapshotItem{
+		ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State,
+		Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference,
+		RemoteUpdatedAt: remoteItem.UpdatedAt, RemoteChecksum: RemoteWorkItemChecksum(remoteItem),
+	}
+	return store.Save(*snapshot)
+}
+
+func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remoteName string, byRemoteID map[string]*domain.WorkItem, milestoneByRef map[string]*domain.Milestone) error {
+	item.Title = remoteItem.Title
+	item.Description = remoteItem.Description
+	item.State = strings.ToLower(remoteItem.State)
+	item.Labels = append([]string(nil), remoteItem.Labels...)
+	item.Assignees = append([]string(nil), remoteItem.Assignees...)
+	item.UpdatedAt = time.Now().UTC()
+
+	if remoteItem.ParentID == "" {
+		item.Parent = ""
+	} else if parent := byRemoteID[remoteItem.ParentID]; parent != nil {
+		item.Parent = parent.ID
+	} else {
+		return fmt.Errorf("GitLab parent %s is not mapped locally", remoteItem.ParentID)
+	}
+
+	item.Milestone = ""
+	if remoteItem.MilestoneID != "" {
+		for _, m := range milestoneByRef {
+			ref, ok := m.Remotes[remoteName]
+			if !ok || ref.ID == "" {
+				continue
+			}
+			gid := "gid://gitlab/Milestone/" + ref.ID
+			if remoteItem.MilestoneID == gid || remoteItem.MilestoneID == ref.ID {
+				item.Milestone = m.ID
+				break
+			}
+		}
+		if item.Milestone == "" {
+			return fmt.Errorf("GitLab milestone %s is not mapped locally", remoteItem.MilestoneID)
+		}
+	}
+
+	ref := item.Remotes[remoteName]
+	if remoteItem.IID != "" {
+		ref.IID = remoteItem.IID
+		ref.Reference = remoteReference(item.Kind, remoteItem.IID)
+	}
+	if remoteItem.WebURL != "" {
+		ref.URL = remoteItem.WebURL
+	}
+	item.Remotes[remoteName] = ref
+	return nil
 }
 
 func remoteReference(kind domain.Kind, iid string) string {
@@ -358,7 +466,37 @@ func RemoteSnapshot(ctx context.Context, cfg config.Config, remoteName string, i
 		}
 		entry := snapshot.Items[item.ID]
 		entry.RemoteUpdatedAt = remoteItem.UpdatedAt
+		entry.RemoteChecksum = RemoteWorkItemChecksum(remoteItem)
 		snapshot.Items[item.ID] = entry
+	}
+	return snapshot, nil
+}
+
+// RemoteSnapshotWithMilestones builds a baseline for work items and global group milestones.
+func RemoteSnapshotWithMilestones(ctx context.Context, cfg config.Config, remoteName string, items []*domain.WorkItem, milestones []*domain.Milestone) (Snapshot, error) {
+	snapshot, err := RemoteSnapshot(ctx, cfg, remoteName, items)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	remoteCfg := cfg.Remotes[remoteName]
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	for _, m := range milestones {
+		ref, ok := m.Remotes[remoteName]
+		if !ok || ref.ID == "" {
+			continue
+		}
+		rm, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID)
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("snapshot milestone %s: %w", m.ID, err)
+		}
+		var t time.Time
+		if rm.UpdatedAt != "" {
+			t, _ = time.Parse(time.RFC3339, rm.UpdatedAt)
+		}
+		snapshot.Items[m.ID] = SnapshotItem{ID: m.ID, Kind: domain.KindMilestone, Title: m.Title, State: m.State, Checksum: ChecksumMilestone(m), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: t, RemoteChecksum: RemoteMilestoneChecksum(rm)}
 	}
 	return snapshot, nil
 }

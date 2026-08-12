@@ -14,6 +14,7 @@ import (
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/portfolio"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	rendermarkdown "github.com/example/portfolio-cli/internal/render/markdown"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
 	"github.com/example/portfolio-cli/internal/service"
@@ -38,7 +39,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {
@@ -218,7 +219,7 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 	return cmd
 }
 func newCreateCmd(kind domain.Kind) *cobra.Command {
-	var title, project, parent, tmpl, desc string
+	var title, project, parent, milestone, tmpl, desc string
 	var labels []string
 	var edit bool
 	c := &cobra.Command{Use: "create", RunE: func(cmd *cobra.Command, args []string) error {
@@ -229,7 +230,7 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 		if title == "" {
 			return fmt.Errorf("--title is required")
 		}
-		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Template: tmpl, Description: desc, Labels: labels})
+		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Milestone: milestone, Template: tmpl, Description: desc, Labels: labels})
 		if err != nil {
 			return err
 		}
@@ -242,6 +243,7 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 	c.Flags().StringVar(&title, "title", "", "title")
 	c.Flags().StringVar(&project, "project", "", "project ID or name (required for issues; not allowed for epics)")
 	c.Flags().StringVar(&parent, "parent", "", "local parent ID or slug")
+	c.Flags().StringVar(&milestone, "milestone", "", "global milestone ID, slug, or exact title")
 	c.Flags().StringVar(&tmpl, "template", "", "template name")
 	c.Flags().StringVar(&desc, "description", "", "description; when set, it replaces the template body")
 	c.Flags().StringSliceVar(&labels, "label", nil, "labels")
@@ -457,6 +459,102 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&remote, "remote", "", "remote name stored in imported work items")
 	cmd.Flags().BoolVar(&update, "update", false, "update items already imported from the same remote ID")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show the import plan without writing files")
+	cmd.AddCommand(newImportGitLabCmd())
+	return cmd
+}
+
+func newImportGitLabCmd() *cobra.Command {
+	var epicIID, issueIID, project, remote string
+	var update, dryRun, debugGraphQL, withChildren bool
+	cmd := &cobra.Command{
+		Use:   "gitlab",
+		Short: "Import an epic or issue directly from GitLab",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if (strings.TrimSpace(epicIID) == "") == (strings.TrimSpace(issueIID) == "") {
+				return fmt.Errorf("select exactly one of --epic or --issue")
+			}
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			remoteName, err := selectRemote(cfg, remote)
+			if err != nil {
+				return err
+			}
+			remoteCfg := cfg.Remotes[remoteName]
+			if remoteCfg.Type != "" && !strings.EqualFold(remoteCfg.Type, "gitlab") {
+				return fmt.Errorf("remote %q is type %q, expected gitlab", remoteName, remoteCfg.Type)
+			}
+			client, err := gitlabremote.New(remoteCfg)
+			if err != nil {
+				return err
+			}
+			if debugGraphQL {
+				client.SetGraphQLDebug(true, cmd.ErrOrStderr())
+			}
+
+			items := markdown.New(cfg)
+			milestones := markdown.NewMilestoneRepository(cfg)
+			projectRepo := markdown.NewProjectRepository(cfg)
+			imp := portfolioimport.NewGitLab(client, items, projectRepo, milestones)
+			opts := portfolioimport.GitLabOptions{
+				RemoteName:   remoteName,
+				GroupPath:    remoteCfg.GroupPath,
+				Update:       update,
+				DryRun:       dryRun,
+				WithChildren: withChildren,
+			}
+
+			var results []portfolioimport.Result
+			if epicIID != "" {
+				results, err = imp.ImportEpic(cmd.Context(), epicIID, opts)
+			} else {
+				if strings.TrimSpace(project) == "" {
+					return fmt.Errorf("--project is required when importing an issue")
+				}
+				p, findErr := projectRepo.Find(project)
+				if findErr != nil {
+					return findErr
+				}
+				if strings.TrimSpace(p.GitLab.Path) == "" {
+					return fmt.Errorf("project %s has no gitlab.path", p.ID)
+				}
+				if p.GitLab.Remote != "" && p.GitLab.Remote != remoteName {
+					return fmt.Errorf("project %s uses remote %q, not %q", p.ID, p.GitLab.Remote, remoteName)
+				}
+				opts.ProjectID = p.ID
+				opts.ProjectPath = p.GitLab.Path
+				results, err = imp.ImportIssue(cmd.Context(), issueIID, opts)
+			}
+			if err != nil {
+				return err
+			}
+			for _, result := range results {
+				symbol := map[portfolioimport.Action]string{
+					portfolioimport.ActionCreate: "+",
+					portfolioimport.ActionUpdate: "~",
+					portfolioimport.ActionSkip:   "=",
+				}[result.Action]
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %-6s %-5s %s", symbol, result.Action, result.Kind, result.Title)
+				if result.LocalID != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), " [%s]", result.LocalID)
+				}
+				fmt.Fprintln(cmd.OutOrStdout())
+			}
+			if dryRun {
+				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: no files were written")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&epicIID, "epic", "", "GitLab epic IID in the configured group_path")
+	cmd.Flags().StringVar(&issueIID, "issue", "", "GitLab issue/work-item IID in the selected project")
+	cmd.Flags().StringVar(&project, "project", "", "local project ID or exact name (required for --issue)")
+	cmd.Flags().StringVar(&remote, "remote", "", "configured GitLab remote")
+	cmd.Flags().BoolVar(&update, "update", false, "update local items already linked to the same GitLab work item")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
+	cmd.Flags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL requests, variables and responses to stderr")
+	cmd.Flags().BoolVar(&withChildren, "children", true, "when importing an epic, recursively import child epics and mapped child issues")
 	return cmd
 }
 
@@ -467,7 +565,7 @@ func newRenderCmd() *cobra.Command {
 		Use:   "render",
 		Short: "Render the portfolio hierarchy as friendly Markdown",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, _, _, err := app()
+			svc, _, cfg, err := app()
 			if err != nil {
 				return err
 			}
@@ -483,7 +581,11 @@ func newRenderCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			content, err := rendermarkdown.New(rendermarkdown.Options{Title: title, Full: full, DescriptionMode: rendermarkdown.DescriptionMode(descriptionMode)}).Render(tree)
+			milestones, err := markdown.NewMilestoneRepository(cfg).List()
+			if err != nil {
+				return err
+			}
+			content, err := rendermarkdown.New(rendermarkdown.Options{Title: title, Full: full, Milestones: milestones, DescriptionMode: rendermarkdown.DescriptionMode(descriptionMode)}).Render(tree)
 			if err != nil {
 				return err
 			}
@@ -626,7 +728,13 @@ func newStatusCmd() *cobra.Command {
 			}
 		}
 		projects, _ := markdown.NewProjectRepository(cfg).List()
-		fmt.Printf("Projects: %d\nEpics: %d\nIssues: %d\nNot synchronized: %d\nNetwork: not checked\n", len(projects), len(epics), len(issues), pending)
+		milestones, _ := markdown.NewMilestoneRepository(cfg).List()
+		for _, m := range milestones {
+			if len(m.Remotes) == 0 {
+				pending++
+			}
+		}
+		fmt.Printf("Projects: %d\nMilestones: %d\nEpics: %d\nIssues: %d\nNot synchronized: %d\nNetwork: not checked\n", len(projects), len(milestones), len(epics), len(issues), pending)
 		return nil
 	}}
 }
@@ -646,6 +754,20 @@ func newValidateCmd() *cobra.Command {
 		for _, project := range projects {
 			projectIDs[project.ID] = true
 			projectByID[project.ID] = project
+		}
+		milestoneRepo := markdown.NewMilestoneRepository(cfg)
+		milestones, err := milestoneRepo.List()
+		if err != nil {
+			return err
+		}
+		milestoneIDs := map[string]bool{}
+		for _, m := range milestones {
+			if m.ID == "" || m.Title == "" || m.Slug == "" {
+				return fmt.Errorf("invalid milestone in %s", m.Path)
+			}
+			milestoneIDs[m.ID] = true
+			milestoneIDs[m.Slug] = true
+			milestoneIDs[strings.ToLower(m.Title)] = true
 		}
 		seen := map[string]string{}
 		for _, k := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
@@ -670,6 +792,9 @@ func newValidateCmd() *cobra.Command {
 				if i.Project != "" && !projectIDs[i.Project] {
 					return fmt.Errorf("%s references unknown project %q", i.Path, i.Project)
 				}
+				if i.Milestone != "" && !milestoneIDs[i.Milestone] && !milestoneIDs[strings.ToLower(i.Milestone)] {
+					return fmt.Errorf("%s references unknown milestone %q", i.Path, i.Milestone)
+				}
 				if i.Kind == domain.KindIssue {
 					project := projectByID[i.Project]
 					if project.GitLab.Path == "" {
@@ -682,8 +807,12 @@ func newValidateCmd() *cobra.Command {
 						}
 					}
 					if remoteName != "" {
-						if _, ok := cfg.Remotes[remoteName]; !ok {
+						remoteCfg, ok := cfg.Remotes[remoteName]
+						if !ok {
 							return fmt.Errorf("project %q references unknown remote %q", project.ID, remoteName)
+						}
+						if i.Milestone != "" && remoteCfg.GroupPath != "" && project.GitLab.Path != remoteCfg.GroupPath && !strings.HasPrefix(project.GitLab.Path, strings.TrimRight(remoteCfg.GroupPath, "/")+"/") {
+							return fmt.Errorf("%s: project %q must be inside group_path %q to use global group milestone %q", i.Path, project.GitLab.Path, remoteCfg.GroupPath, i.Milestone)
 						}
 					}
 				}
@@ -693,10 +822,10 @@ func newValidateCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if len(epics) > 0 {
+		if len(epics) > 0 || len(milestones) > 0 {
 			for name, remote := range cfg.Remotes {
 				if remote.Type == "gitlab" && strings.TrimSpace(remote.GroupPath) == "" {
-					return fmt.Errorf("remote %q requires group_path because the portfolio contains epics", name)
+					return fmt.Errorf("remote %q requires group_path because the portfolio contains global epics or milestones", name)
 				}
 			}
 		}
@@ -706,12 +835,15 @@ func newValidateCmd() *cobra.Command {
 }
 func newSyncCmd() *cobra.Command {
 	var remote string
+	var debugGraphQL bool
 	c := &cobra.Command{Use: "sync", Short: "Plan and inspect remote synchronization"}
 	c.PersistentFlags().StringVar(&remote, "remote", "", "remote name from portfolio.yaml")
+	c.PersistentFlags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL queries, variables and responses (token is never printed)")
 
-	c.AddCommand(&cobra.Command{
+	var offlinePlan bool
+	planCmd := &cobra.Command{
 		Use:   "plan",
-		Short: "Build an offline plan from local items and the last remote snapshot",
+		Short: "Build a three-way synchronization plan against GitLab",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, _, cfg, err := app()
 			if err != nil {
@@ -725,25 +857,60 @@ func newSyncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			planner := portfoliosync.NewPlanner(portfoliosync.NewStore(cfg.Storage.Root))
-			plan, err := planner.Plan(remoteName, items)
+			store := portfoliosync.NewStore(cfg.Storage.Root)
+			var plan portfoliosync.Plan
+			if offlinePlan {
+				plan, err = portfoliosync.NewPlanner(store).Plan(remoteName, items)
+			} else {
+				plan, err = portfoliosync.RemotePlan(cmd.Context(), cfg, remoteName, items, store, debugGraphQL, cmd.ErrOrStderr())
+			}
 			if err != nil {
 				return err
 			}
-			fmt.Printf("OFFLINE PLAN for %s\n", remoteName)
+			snapshot, err := store.Load(remoteName)
+			if err != nil {
+				return err
+			}
+			milestones, err := markdown.NewMilestoneRepository(cfg).List()
+			if err != nil {
+				return err
+			}
+			var milestoneChanges []portfoliosync.Change
+			if offlinePlan {
+				milestoneChanges = portfoliosync.PlanMilestones(remoteName, milestones, snapshot)
+			} else {
+				milestoneChanges, err = portfoliosync.RemoteMilestonePlan(cmd.Context(), cfg, remoteName, milestones, store, debugGraphQL, cmd.ErrOrStderr())
+				if err != nil {
+					return err
+				}
+			}
+			if offlinePlan {
+				fmt.Printf("OFFLINE PLAN for %s\n", remoteName)
+			} else {
+				fmt.Printf("SYNC PLAN for %s\n", remoteName)
+			}
 			if plan.BaseTime == nil {
 				fmt.Println("Base snapshot: none")
 			} else {
 				fmt.Printf("Base snapshot: %s\n", plan.BaseTime.Format(time.RFC3339))
+			}
+			for _, change := range milestoneChanges {
+				if change.Action == portfoliosync.ActionNoop {
+					continue
+				}
+				symbol := map[portfoliosync.Action]string{portfoliosync.ActionCreate: "+", portfoliosync.ActionUpdate: "~", portfoliosync.ActionPull: "<", portfoliosync.ActionConflict: "!", portfoliosync.ActionClose: "-"}[change.Action]
+				fmt.Printf("%s %-6s %-9s %s\n", symbol, change.Action, change.Kind, change.Title)
 			}
 			for _, change := range plan.Changes {
 				if change.Action == portfoliosync.ActionNoop {
 					continue
 				}
 				symbol := map[portfoliosync.Action]string{
-					portfoliosync.ActionCreate: "+",
-					portfoliosync.ActionUpdate: "~",
-					portfoliosync.ActionClose:  "-",
+					portfoliosync.ActionCreate:   "+",
+					portfoliosync.ActionUpdate:   "~",
+					portfoliosync.ActionPull:     "<",
+					portfoliosync.ActionConflict: "!",
+					portfoliosync.ActionClose:    "-",
 				}[change.Action]
 				fmt.Printf("%s %-6s %-5s %s", symbol, change.Action, change.Kind, change.Title)
 				if len(change.Fields) > 0 {
@@ -751,12 +918,21 @@ func newSyncCmd() *cobra.Command {
 				}
 				fmt.Println()
 			}
-			if !plan.HasChanges() {
+			milestoneHasChanges := false
+			for _, change := range milestoneChanges {
+				if change.Action != portfoliosync.ActionNoop {
+					milestoneHasChanges = true
+					break
+				}
+			}
+			if !plan.HasChanges() && !milestoneHasChanges {
 				fmt.Println("No changes")
 			}
 			return nil
 		},
-	})
+	}
+	planCmd.Flags().BoolVar(&offlinePlan, "offline", false, "do not contact GitLab; compare only local files with the last snapshot")
+	c.AddCommand(planCmd)
 
 	var forceApply bool
 	applyCmd := &cobra.Command{
@@ -777,11 +953,11 @@ func newSyncCmd() *cobra.Command {
 			}
 			projectRepo := markdown.NewProjectRepository(cfg)
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, portfoliosync.NewStore(cfg.Storage.Root))
-			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply})
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nClosed: %d\nUnchanged: %d\n", remoteName, result.Created, result.Updated, result.Closed, result.Skipped)
+			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped)
 			return nil
 		},
 	}
@@ -816,9 +992,15 @@ func newSyncCmd() *cobra.Command {
 				}
 			}
 			fmt.Printf("Remote: %s\n", remoteName)
-			fmt.Printf("Local items: %d\n", len(items))
+			milestones, _ := markdown.NewMilestoneRepository(cfg).List()
+			fmt.Printf("Local items: %d\n", len(items)+len(milestones))
+			for _, m := range milestones {
+				if _, ok := m.Remotes[remoteName]; ok {
+					linked++
+				}
+			}
 			fmt.Printf("Linked items: %d\n", linked)
-			fmt.Printf("Unlinked items: %d\n", len(items)-linked)
+			fmt.Printf("Unlinked items: %d\n", len(items)+len(milestones)-linked)
 			fmt.Printf("Snapshot items: %d\n", len(snapshot.Items))
 			if snapshot.RefreshedAt.IsZero() {
 				fmt.Println("Last snapshot: never")
@@ -846,7 +1028,11 @@ func newSyncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			snapshot, err := portfoliosync.RemoteSnapshot(cmd.Context(), cfg, remoteName, items)
+			milestones, err := markdown.NewMilestoneRepository(cfg).List()
+			if err != nil {
+				return err
+			}
+			snapshot, err := portfoliosync.RemoteSnapshotWithMilestones(cmd.Context(), cfg, remoteName, items, milestones)
 			if err != nil {
 				return err
 			}
@@ -923,4 +1109,190 @@ remotes:
 		fmt.Printf("Initialized portfolio in %s\n", configPath)
 		return nil
 	}}
+}
+
+func newMilestoneCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "milestone", Short: "Manage global portfolio milestones"}
+	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd())
+	return cmd
+}
+
+func milestoneRepository() (*markdown.MilestoneRepository, config.Config, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, cfg, err
+	}
+	return markdown.NewMilestoneRepository(cfg), cfg, nil
+}
+
+func newMilestoneCreateCmd() *cobra.Command {
+	var title, startDate, dueDate, description string
+	var edit bool
+	cmd := &cobra.Command{Use: "create", Short: "Create a global milestone", RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(title) == "" {
+			return fmt.Errorf("--title is required")
+		}
+		if startDate != "" {
+			if _, err := time.Parse("2006-01-02", startDate); err != nil {
+				return fmt.Errorf("invalid --start-date: %w", err)
+			}
+		}
+		if dueDate != "" {
+			if _, err := time.Parse("2006-01-02", dueDate); err != nil {
+				return fmt.Errorf("invalid --due-date: %w", err)
+			}
+		}
+		repo, _, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		slug := service.Slug(title)
+		if _, err := repo.Find(slug); err == nil {
+			return fmt.Errorf("milestone %q already exists", slug)
+		}
+		now := time.Now().UTC()
+		m := &domain.Milestone{ID: service.NewMilestoneID(), Slug: slug, Title: title, State: "active", StartDate: startDate, DueDate: dueDate, Description: description, CreatedAt: now, UpdatedAt: now}
+		if err := repo.Save(m); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Created milestone %s\nID: %s\nFile: %s\n", m.Title, m.ID, m.Path)
+		if edit {
+			return openEditor(m.Path)
+		}
+		return nil
+	}}
+	cmd.Flags().StringVar(&title, "title", "", "milestone title")
+	cmd.Flags().StringVar(&startDate, "start-date", "", "start date YYYY-MM-DD")
+	cmd.Flags().StringVar(&dueDate, "due-date", "", "due date YYYY-MM-DD")
+	cmd.Flags().StringVar(&description, "description", "", "description")
+	cmd.Flags().BoolVarP(&edit, "edit", "e", false, "open the Markdown file in $VISUAL or $EDITOR")
+	return cmd
+}
+func newMilestoneListCmd() *cobra.Command {
+	return &cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		ms, err := repo.List()
+		if err != nil {
+			return err
+		}
+		for _, m := range ms {
+			fmt.Fprintf(cmd.OutOrStdout(), "%-22s %-8s %-12s %-12s %s\n", m.Slug, m.State, m.StartDate, m.DueDate, m.Title)
+		}
+		return nil
+	}}
+}
+func newMilestoneShowCmd() *cobra.Command {
+	return &cobra.Command{Use: "show <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		m, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		b, err := yaml.Marshal(m)
+		if err != nil {
+			return err
+		}
+		fmt.Fprint(cmd.OutOrStdout(), string(b))
+		if m.Description != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "\n%s\n", m.Description)
+		}
+		return nil
+	}}
+}
+func newMilestoneEditCmd() *cobra.Command {
+	return &cobra.Command{Use: "edit <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		m, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		return openEditor(m.Path)
+	}}
+}
+func newMilestoneRenameCmd() *cobra.Command {
+	return &cobra.Command{Use: "rename <id|slug|title> <new-title>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		m, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		oldPath, oldTitle := m.Path, m.Title
+		m.Title = strings.TrimSpace(args[1])
+		m.Slug = service.Slug(m.Title)
+		m.UpdatedAt = time.Now().UTC()
+		if err := repo.Rename(m, oldPath); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Renamed milestone %q to %q\nID: %s\n", oldTitle, m.Title, m.ID)
+		return nil
+	}}
+}
+func newMilestoneStateCmd(action string) *cobra.Command {
+	return &cobra.Command{Use: action + " <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, _, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		m, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		if action == "close" {
+			m.State = "closed"
+		} else {
+			m.State = "active"
+		}
+		m.UpdatedAt = time.Now().UTC()
+		if err := repo.Save(m); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\n", strings.Title(action), m.Title)
+		return nil
+	}}
+}
+func newMilestoneDeleteCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{Use: "delete <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		repo, cfg, err := milestoneRepository()
+		if err != nil {
+			return err
+		}
+		m, err := repo.Find(args[0])
+		if err != nil {
+			return err
+		}
+		if !force {
+			items := markdown.New(cfg)
+			for _, k := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+				xs, e := items.List(k)
+				if e != nil {
+					return e
+				}
+				for _, x := range xs {
+					if x.Milestone == m.ID || x.Milestone == m.Slug || strings.EqualFold(x.Milestone, m.Title) {
+						return fmt.Errorf("milestone %s is referenced by %s %s; use --force to delete", m.ID, x.Kind, x.ID)
+					}
+				}
+			}
+		}
+		_, err = repo.Delete(m.ID)
+		if err == nil {
+			fmt.Fprintf(cmd.OutOrStdout(), "Deleted milestone %s\n", m.Title)
+		}
+		return err
+	}}
+	cmd.Flags().BoolVar(&force, "force", false, "delete even when work items reference the milestone")
+	return cmd
 }

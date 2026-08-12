@@ -22,6 +22,7 @@ const (
 
 type Options struct {
 	Title           string
+	Milestones      []*domain.Milestone
 	GeneratedAt     time.Time
 	Full            bool
 	DescriptionMode DescriptionMode
@@ -54,7 +55,10 @@ func (r *Renderer) Render(tree *portfolio.Tree) ([]byte, error) {
 	fmt.Fprintf(&out, "_Generated on %s_\n\n", r.opts.GeneratedAt.Format("2006-01-02 15:04 MST"))
 	fmt.Fprintf(&out, "| Metric | Count |\n|---|---:|\n")
 	fmt.Fprintf(&out, "| Open epics | %d |\n", tree.TotalEpics)
-	fmt.Fprintf(&out, "| Open issues | %d |\n\n", tree.TotalIssues)
+	fmt.Fprintf(&out, "| Open issues | %d |\n", tree.TotalIssues)
+	fmt.Fprintf(&out, "| Milestones | %d |\n\n", len(r.opts.Milestones))
+
+	r.renderMilestones(&out)
 
 	if len(tree.Roots) == 0 {
 		out.WriteString("_No open epics._\n")
@@ -64,6 +68,48 @@ func (r *Renderer) Render(tree *portfolio.Tree) ([]byte, error) {
 		r.renderEpic(&out, root, 2)
 	}
 	return out.Bytes(), nil
+}
+
+func (r *Renderer) renderMilestones(out *bytes.Buffer) {
+	if len(r.opts.Milestones) == 0 {
+		return
+	}
+	out.WriteString("## Milestones\n\n")
+	for _, m := range r.opts.Milestones {
+		if !r.opts.Full {
+			fmt.Fprintf(out, "- %s **%s**", stateIcon(m.State), escape(m.Title))
+			if m.StartDate != "" || m.DueDate != "" {
+				fmt.Fprintf(out, " — %s → %s", valueOrDash(m.StartDate), valueOrDash(m.DueDate))
+			}
+			out.WriteByte('\n')
+			continue
+		}
+		fmt.Fprintf(out, "### %s %s\n\n", stateIcon(m.State), escape(m.Title))
+		out.WriteString("| Field | Value |\n|---|---|\n")
+		writeRow(out, "ID", m.ID)
+		writeRow(out, "Slug", m.Slug)
+		writeRow(out, "State", m.State)
+		writeRow(out, "Start", valueOrDash(m.StartDate))
+		writeRow(out, "Due", valueOrDash(m.DueDate))
+		if m.Path != "" {
+			writeRow(out, "Local file", fmt.Sprintf("[%s](%s)", escape(filepath.Base(m.Path)), filepath.ToSlash(m.Path)))
+		}
+		for _, name := range sortedMapKeys(m.Remotes) {
+			ref := m.Remotes[name]
+			value := firstNonEmpty(ref.URL, ref.Reference, ref.ID, "—")
+			if ref.URL != "" {
+				value = fmt.Sprintf("[%s](%s)", escape(firstNonEmpty(ref.Reference, ref.ID, name)), ref.URL)
+			}
+			writeRow(out, "Remote "+name, value)
+		}
+		out.WriteByte('\n')
+		if d := strings.TrimSpace(m.Description); d != "" {
+			out.WriteString("**Description**\n\n")
+			r.writeDescription(out, d, 3)
+			out.WriteString("\n\n")
+		}
+	}
+	out.WriteByte('\n')
 }
 
 func (r *Renderer) renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level int) {
@@ -121,6 +167,9 @@ func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
 	if item.Project != "" {
 		fields = append(fields, "**Project:** "+escape(item.Project))
 	}
+	if item.Milestone != "" {
+		fields = append(fields, "**Milestone:** "+escape(item.Milestone))
+	}
 	if len(item.Labels) > 0 {
 		fields = append(fields, "**Labels:** "+strings.Join(sorted(item.Labels), ", "))
 	}
@@ -141,6 +190,7 @@ func (r *Renderer) writeFullItem(out *bytes.Buffer, item *domain.WorkItem, itemL
 	writeRow(out, "Slug", valueOrDash(item.Slug))
 	writeRow(out, "Project", valueOrDash(item.Project))
 	writeRow(out, "Parent", valueOrDash(item.Parent))
+	writeRow(out, "Milestone", valueOrDash(item.Milestone))
 	writeRow(out, "Template", valueOrDash(item.Template))
 	writeRow(out, "Labels", joinOrDash(item.Labels))
 	writeRow(out, "Assignees", joinOrDash(item.Assignees))

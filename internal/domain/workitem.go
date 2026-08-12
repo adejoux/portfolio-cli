@@ -5,8 +5,9 @@ import "time"
 type Kind string
 
 const (
-	KindIssue Kind = "issue"
-	KindEpic  Kind = "epic"
+	KindIssue     Kind = "issue"
+	KindEpic      Kind = "epic"
+	KindMilestone Kind = "milestone"
 )
 
 type RemoteRef struct {
@@ -24,6 +25,7 @@ type WorkItem struct {
 	Project     string               `yaml:"project,omitempty"`
 	State       string               `yaml:"state"`
 	Parent      string               `yaml:"parent,omitempty"`
+	Milestone   string               `yaml:"milestone,omitempty"`
 	Template    string               `yaml:"template,omitempty"`
 	Labels      []string             `yaml:"labels,omitempty"`
 	Assignees   []string             `yaml:"assignees,omitempty"`
