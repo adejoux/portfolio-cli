@@ -7,52 +7,55 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 )
 
-func TestRenderRowsKeepsStatusOnSingleLine(t *testing.T) {
+func testListModel(rows []row) Model {
 	m := Model{
-		width:  48,
+		width:  80,
 		height: 20,
 		theme:  themeByName("dark"),
-		rows: []row{
-			{
-				ID:    "iss_1",
-				Kind:  domain.KindIssue,
-				Title: strings.Repeat("very-long-title-", 10),
-				State: "open",
-			},
-		},
+		rows:   rows,
 	}
 	m.styles = stylesFor(m.theme)
+	return m
+}
 
-	out := m.renderRows(48, 5)
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("expected one rendered row, got %q", out)
+func TestStatusVisibilityIsGlobalForList(t *testing.T) {
+	m := testListModel([]row{
+		{ID: "epc_1", Kind: domain.KindEpic, Title: "Short epic", State: "open"},
+		{ID: "iss_1", Kind: domain.KindIssue, Title: "Issue", State: "closed", Depth: 8},
+	})
+
+	if m.canShowStatusForAllRows(50) {
+		t.Fatal("expected statuses to be hidden globally when one row cannot reserve enough title space")
 	}
-	if !strings.Contains(out, "OPEN") {
-		t.Fatalf("expected OPEN badge in wide layout, got %q", out)
+
+	out := m.renderRows(50, 10)
+	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
+		t.Fatalf("expected no textual statuses anywhere in list, got %q", out)
 	}
 }
 
-func TestRenderRowsUsesCompactStatusOnNarrowTerminal(t *testing.T) {
-	m := Model{
-		width:  40,
-		height: 20,
-		theme:  themeByName("dark"),
-		rows: []row{
-			{
-				ID:    "iss_1",
-				Kind:  domain.KindIssue,
-				Title: strings.Repeat("x", 100),
-				State: "open",
-			},
-		},
-	}
-	m.styles = stylesFor(m.theme)
+func TestStatusShownForEntireListWhenThereIsRoom(t *testing.T) {
+	m := testListModel([]row{
+		{ID: "epc_1", Kind: domain.KindEpic, Title: "Short epic", State: "open"},
+		{ID: "iss_1", Kind: domain.KindIssue, Title: "Issue", State: "closed", Depth: 1},
+	})
 
-	out := m.renderRows(40, 5)
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("expected one rendered row, got %q", out)
+	if !m.canShowStatusForAllRows(80) {
+		t.Fatal("expected statuses to be shown globally")
 	}
-	if strings.Contains(out, "OPEN") {
-		t.Fatalf("expected compact state badge in narrow layout, got %q", out)
+
+	out := m.renderRows(80, 10)
+	if !strings.Contains(out, "OPEN") || !strings.Contains(out, "CLOSED") {
+		t.Fatalf("expected all textual statuses, got %q", out)
+	}
+}
+
+func TestLongTitleNeverCreatesSecondPhysicalRow(t *testing.T) {
+	m := testListModel([]row{
+		{ID: "iss_1", Kind: domain.KindIssue, Title: strings.Repeat("long-title-", 20), State: "open"},
+	})
+	out := m.renderRows(48, 10)
+	if strings.Count(out, "\n") != 0 {
+		t.Fatalf("expected exactly one physical row, got %q", out)
 	}
 }

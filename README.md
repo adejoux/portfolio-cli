@@ -735,3 +735,39 @@ Issue and epic rows now reserve a fixed right-hand area for their state badge.
 Long titles are truncated with an ellipsis instead of wrapping the state onto a
 second terminal line. On very narrow terminals (`< 50` columns), the textual
 `OPEN` / `CLOSED` badge is replaced by a colored status dot to preserve space.
+
+
+### Global list status layout
+
+`OPEN` / `CLOSED` visibility is now decided once for the complete current list.
+If every row can reserve the status column while retaining at least 24 columns
+for its title, statuses are shown and aligned on the right. If any row cannot,
+the status column is removed for every row. The decision uses the actual list
+panel width and is stable while scrolling.
+
+
+### Importing GitLab group milestones
+
+List the group milestones available on the configured GitLab remote:
+
+```bash
+portfolio milestone import --remote gitlab-main --list
+```
+
+Import one by its GitLab IID:
+
+```bash
+portfolio milestone import --remote gitlab-main --iid 12
+```
+
+Refresh an already linked milestone from GitLab:
+
+```bash
+portfolio milestone import --remote gitlab-main --iid 12 --update
+```
+
+Use `--dry-run` to preview the import without writing a local Markdown file.
+
+In the TUI, open the **Milestones** view (`2`) and press `i`. The selector only
+shows GitLab milestones that are not already linked locally. Use `j/k` to move,
+`/` to filter, `Enter` to import, and `Esc` to cancel.

@@ -640,6 +640,26 @@ type MilestoneInput struct {
 	Title, Description, StartDate, DueDate, StateEvent string
 }
 
+func (c *Client) ListGroupMilestones(ctx context.Context, groupPath string) ([]Milestone, error) {
+	const perPage = 100
+	var all []Milestone
+	for page := 1; ; page++ {
+		var batch []Milestone
+		path := fmt.Sprintf(
+			"/api/v4/groups/%s/milestones?state=all&per_page=%d&page=%d",
+			url.PathEscape(groupPath), perPage, page,
+		)
+		if err := c.restJSON(ctx, http.MethodGet, path, nil, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
+}
+
 func (c *Client) CreateGroupMilestone(ctx context.Context, groupPath string, in MilestoneInput) (Milestone, error) {
 	var out Milestone
 	path := fmt.Sprintf("/api/v4/groups/%s/milestones", url.PathEscape(groupPath))

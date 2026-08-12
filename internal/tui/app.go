@@ -16,8 +16,10 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/portfolio"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/template"
@@ -83,6 +85,8 @@ type Model struct {
 	createForm      *createForm
 	justCreated     *createdItem
 	selectAfterLoad string
+
+	milestoneImport *milestoneImportModel
 }
 
 type row struct {
@@ -107,6 +111,25 @@ type row struct {
 	Local       *portfoliosync.ItemState
 	RemoteState *portfoliosync.ItemState
 	Synthetic   bool
+}
+
+type milestoneImportModel struct {
+	Items     []gitlabremote.Milestone
+	Visible   []int
+	Cursor    int
+	Query     string
+	Searching bool
+}
+
+type milestoneImportListMsg struct {
+	items []gitlabremote.Milestone
+	err   error
+}
+
+type milestoneImportedMsg struct {
+	id    string
+	title string
+	err   error
 }
 
 type loadedMsg struct {
@@ -255,6 +278,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selectAfterLoad = msg.ID
 		m.status = fmt.Sprintf("Updated %s %s", msg.Kind, msg.Title)
 		return m, m.loadCmd()
+	case milestoneImportListMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "Milestone import list failed"
+			return m, nil
+		}
+		m.milestoneImport = &milestoneImportModel{Items: msg.items}
+		m.milestoneImport.rebuild()
+		m.err = nil
+		m.status = fmt.Sprintf("%d GitLab milestone(s) available to import", len(msg.items))
+		return m, nil
+	case milestoneImportedMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "Milestone import failed"
+			return m, nil
+		}
+		m.milestoneImport = nil
+		m.selectAfterLoad = msg.id
+		m.status = "Imported milestone " + msg.title
+		m.err = nil
+		return m, m.loadCmd()
 	case editorFinishedMsg:
 		if msg.err != nil {
 			m.err = msg.err
@@ -270,6 +317,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.milestoneImport != nil {
+		return m.handleMilestoneImportKey(msg)
+	}
 	if m.justCreated != nil {
 		return m.handleCreatedKey(msg)
 	}
@@ -419,6 +469,19 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+	case "i":
+		if m.page != PageMilestones {
+			m.status = "Milestone import is available from the Milestones view"
+			return m, nil
+		}
+		if m.remote == "" {
+			m.err = fmt.Errorf("no remote configured")
+			m.status = "Cannot import milestones"
+			return m, nil
+		}
+		m.busy = true
+		m.status = "Loading GitLab milestones…"
+		return m, m.listImportableMilestonesCmd()
 	case "n":
 		form, err := m.newContextualCreateForm()
 		if err != nil {
@@ -460,9 +523,190 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Applying sync…"
 		return m, m.syncApplyCmd()
 	case "?":
-		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · j/k move · h/l collapse/expand · ctrl+d/u details · / search · n new · e edit fields · E description · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · j/k move · h/l collapse/expand · ctrl+d/u details · / search · n new · i import milestone · e edit fields · E description · s plan · S apply · q quit"
 	}
 	return m, nil
+}
+
+func (m *milestoneImportModel) rebuild() {
+	m.Visible = m.Visible[:0]
+	q := strings.ToLower(strings.TrimSpace(m.Query))
+	for idx, item := range m.Items {
+		if q == "" || strings.Contains(strings.ToLower(item.Title), q) || strings.Contains(fmt.Sprint(item.IID), q) {
+			m.Visible = append(m.Visible, idx)
+		}
+	}
+	if m.Cursor >= len(m.Visible) {
+		m.Cursor = max(0, len(m.Visible)-1)
+	}
+}
+
+func (m Model) handleMilestoneImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	im := m.milestoneImport
+	key := msg.String()
+
+	if im.Searching {
+		switch key {
+		case "esc":
+			im.Searching = false
+		case "enter":
+			im.Searching = false
+		case "backspace":
+			if len(im.Query) > 0 {
+				_, size := utf8.DecodeLastRuneInString(im.Query)
+				im.Query = im.Query[:len(im.Query)-size]
+				im.rebuild()
+			}
+		default:
+			text := msg.Key().Text
+			if text != "" {
+				im.Query += text
+				im.rebuild()
+			}
+		}
+		return m, nil
+	}
+
+	switch key {
+	case "esc":
+		m.milestoneImport = nil
+		m.status = "Milestone import cancelled"
+	case "j", "down":
+		if im.Cursor < len(im.Visible)-1 {
+			im.Cursor++
+		}
+	case "k", "up":
+		if im.Cursor > 0 {
+			im.Cursor--
+		}
+	case "/":
+		im.Searching = true
+	case "enter":
+		if len(im.Visible) == 0 {
+			m.status = "No milestone selected"
+			return m, nil
+		}
+		rm := im.Items[im.Visible[im.Cursor]]
+		m.busy = true
+		m.status = fmt.Sprintf("Importing GitLab milestone %%%d…", rm.IID)
+		return m, m.importMilestoneCmd(rm)
+	}
+	return m, nil
+}
+
+func (m Model) renderMilestoneImport(width, height int) string {
+	im := m.milestoneImport
+	if im == nil {
+		return ""
+	}
+	lines := []string{
+		m.styles.Title.Render("Import GitLab milestone"),
+		m.styles.Muted.Render("Only milestones not already linked locally are shown."),
+		"",
+	}
+	if im.Searching {
+		lines = append(lines, m.styles.Search.Render("Search: "+im.Query+"_"))
+	} else if im.Query != "" {
+		lines = append(lines, m.styles.Muted.Render("Filter: "+im.Query+"  [/ search]"))
+	} else {
+		lines = append(lines, m.styles.Muted.Render("/ search"))
+	}
+
+	listHeight := max(1, height-len(lines)-2)
+	if len(im.Visible) == 0 {
+		lines = append(lines, "", m.styles.Muted.Render("No importable GitLab milestones"))
+	} else {
+		start := 0
+		if im.Cursor >= listHeight {
+			start = im.Cursor - listHeight + 1
+		}
+		end := min(len(im.Visible), start+listHeight)
+		for pos := start; pos < end; pos++ {
+			rm := im.Items[im.Visible[pos]]
+			line := fmt.Sprintf("%%%d  %-8s  %s", rm.IID, rm.State, rm.Title)
+			line = truncate(line, max(10, width-2))
+			if pos == im.Cursor {
+				line = m.styles.Selected.Width(width).Render("▌ " + line)
+			}
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, "", m.styles.FooterKey.Render("Enter")+" import   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("Esc")+" cancel")
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) listImportableMilestonesCmd() tea.Cmd {
+	cfg, remoteName := m.cfg, m.remote
+	local := append([]*domain.Milestone{}, m.milestones...)
+	return func() tea.Msg {
+		remoteCfg, ok := cfg.Remotes[remoteName]
+		if !ok {
+			return milestoneImportListMsg{err: fmt.Errorf("remote %q is not configured", remoteName)}
+		}
+		if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+			return milestoneImportListMsg{err: fmt.Errorf("remote %q has no group_path configured", remoteName)}
+		}
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return milestoneImportListMsg{err: err}
+		}
+		imp := portfolioimport.NewMilestoneGitLab(client, markdown.NewMilestoneRepository(cfg))
+		items, err := imp.List(context.Background(), remoteCfg.GroupPath)
+		if err != nil {
+			return milestoneImportListMsg{err: err}
+		}
+		linked := map[string]bool{}
+		for _, m := range local {
+			if ref, ok := m.Remotes[remoteName]; ok {
+				if ref.ID != "" {
+					linked[ref.ID] = true
+				}
+				if ref.IID != "" {
+					linked["iid:"+ref.IID] = true
+				}
+			}
+		}
+		filtered := make([]gitlabremote.Milestone, 0, len(items))
+		for _, rm := range items {
+			if linked[fmt.Sprint(rm.ID)] || linked["iid:"+fmt.Sprint(rm.IID)] {
+				continue
+			}
+			filtered = append(filtered, rm)
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			if filtered[i].DueDate == filtered[j].DueDate {
+				return filtered[i].Title < filtered[j].Title
+			}
+			if filtered[i].DueDate == "" {
+				return false
+			}
+			if filtered[j].DueDate == "" {
+				return true
+			}
+			return filtered[i].DueDate < filtered[j].DueDate
+		})
+		return milestoneImportListMsg{items: filtered}
+	}
+}
+
+func (m Model) importMilestoneCmd(rm gitlabremote.Milestone) tea.Cmd {
+	cfg, remoteName := m.cfg, m.remote
+	return func() tea.Msg {
+		remoteCfg, ok := cfg.Remotes[remoteName]
+		if !ok {
+			return milestoneImportedMsg{err: fmt.Errorf("remote %q is not configured", remoteName)}
+		}
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return milestoneImportedMsg{err: err}
+		}
+		imp := portfolioimport.NewMilestoneGitLab(client, markdown.NewMilestoneRepository(cfg))
+		local, _, err := imp.ImportRemote(remoteName, rm, false, false)
+		if err != nil {
+			return milestoneImportedMsg{err: err}
+		}
+		return milestoneImportedMsg{id: local.ID, title: local.Title}
+	}
 }
 
 func (m Model) View() tea.View {
@@ -485,7 +729,9 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if m.createForm != nil {
+	if m.milestoneImport != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderMilestoneImport(max(18, w-6), bodyH-2))
+	} else if m.createForm != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderCreateForm(max(18, w-6), bodyH-2))
 	} else if m.justCreated != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderCreatedPrompt(max(18, w-6), bodyH-2))
@@ -571,6 +817,11 @@ func (m Model) renderRows(width, height int) string {
 	end := min(len(m.rows), start+height)
 	lines := make([]string, 0, end-start)
 
+	// Status visibility is a property of the complete list, not of an
+	// individual row or viewport. This prevents OPEN/CLOSED from appearing
+	// and disappearing while scrolling.
+	showStatus := m.canShowStatusForAllRows(width)
+
 	for i := start; i < end; i++ {
 		r := m.rows[i]
 
@@ -589,12 +840,8 @@ func (m Model) renderRows(width, height int) string {
 		prefix := indent + branch + " " + m.kindSymbol(r) + " "
 
 		status := ""
-		if r.State != "" {
-			if width < 50 {
-				status = m.compactStateBadge(r.State)
-			} else {
-				status = m.stateBadge(r.State)
-			}
+		if showStatus && r.State != "" {
+			status = m.stateBadge(r.State)
 		}
 
 		reserved := 0
@@ -606,7 +853,6 @@ func (m Model) renderRows(width, height int) string {
 		if titleWidth < 1 {
 			titleWidth = 1
 		}
-
 		title := truncateANSI(r.Title, titleWidth)
 		line := prefix + title
 
@@ -618,7 +864,6 @@ func (m Model) renderRows(width, height int) string {
 			line += strings.Repeat(" ", gap) + status
 		}
 
-		// Absolute safety: list rows must never wrap.
 		if lipgloss.Width(line) > width {
 			line = truncateANSI(line, width)
 		}
@@ -633,15 +878,25 @@ func (m Model) renderRows(width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m Model) compactStateBadge(state string) string {
-	switch strings.ToLower(state) {
-	case "open", "opened", "active":
-		return m.styles.Open.Render("●")
-	case "closed":
-		return m.styles.Closed.Render("●")
-	default:
-		return m.styles.Muted.Render("●")
+func (m Model) canShowStatusForAllRows(width int) bool {
+	const minTitleWidth = 24
+	const statusSpacing = 2
+
+	for _, r := range m.rows {
+		if r.State == "" {
+			continue
+		}
+
+		indentWidth := r.Depth * 2
+		// branch + separating space + kind symbol + separating space.
+		prefixWidth := indentWidth + 2 + 1 + 1 + 1
+		statusWidth := lipgloss.Width(m.stateBadge(r.State))
+
+		if width-prefixWidth-statusSpacing-statusWidth < minTitleWidth {
+			return false
+		}
 	}
+	return true
 }
 
 func (m Model) renderDetails(width, height int) string {

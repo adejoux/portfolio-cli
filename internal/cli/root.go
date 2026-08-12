@@ -1155,7 +1155,7 @@ remotes:
 
 func newMilestoneCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "milestone", Short: "Manage global portfolio milestones"}
-	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd())
+	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneImportCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd())
 	return cmd
 }
 
@@ -1165,6 +1165,101 @@ func milestoneRepository() (*markdown.MilestoneRepository, config.Config, error)
 		return nil, cfg, err
 	}
 	return markdown.NewMilestoneRepository(cfg), cfg, nil
+}
+
+func newMilestoneImportCmd() *cobra.Command {
+	var remoteName string
+	var iid int
+	var listOnly bool
+	var update bool
+	var dryRun bool
+
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import a global milestone from GitLab",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			repo, cfg, err := milestoneRepository()
+			if err != nil {
+				return err
+			}
+			remoteName, err = selectRemote(cfg, remoteName)
+			if err != nil {
+				return err
+			}
+			remoteCfg := cfg.Remotes[remoteName]
+			if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+				return fmt.Errorf("remote %q has no group_path configured", remoteName)
+			}
+
+			client, err := gitlabremote.New(remoteCfg)
+			if err != nil {
+				return err
+			}
+			imp := portfolioimport.NewMilestoneGitLab(client, repo)
+
+			if listOnly {
+				remoteMilestones, err := imp.List(cmd.Context(), remoteCfg.GroupPath)
+				if err != nil {
+					return err
+				}
+				local, err := repo.List()
+				if err != nil {
+					return err
+				}
+				linked := map[string]bool{}
+				for _, m := range local {
+					if ref, ok := m.Remotes[remoteName]; ok {
+						if ref.ID != "" {
+							linked[ref.ID] = true
+						}
+						if ref.IID != "" {
+							linked["iid:"+ref.IID] = true
+						}
+					}
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "IID      STATE     IMPORTED  TITLE")
+				for _, rm := range remoteMilestones {
+					imported := "no"
+					if linked[fmt.Sprint(rm.ID)] || linked["iid:"+fmt.Sprint(rm.IID)] {
+						imported = "yes"
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "%%-7d  %-8s  %-8s  %s\n", rm.IID, rm.State, imported, rm.Title)
+				}
+				return nil
+			}
+
+			if iid <= 0 {
+				return fmt.Errorf("--iid is required unless --list is used")
+			}
+			m, created, err := imp.ImportByIID(cmd.Context(), remoteName, remoteCfg.GroupPath, iid, update, dryRun)
+			if err != nil {
+				return err
+			}
+			action := "Updated"
+			if created {
+				action = "Imported"
+			} else if !update {
+				action = "Already imported"
+			}
+			if dryRun {
+				action = "Would import"
+				if !created {
+					action = "Would update"
+				}
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\nID: %s\nGitLab: %%%d\n", action, m.Title, m.ID, iid)
+			if !dryRun && m.Path != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "File: %s\n", m.Path)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&remoteName, "remote", "", "GitLab remote name")
+	cmd.Flags().IntVar(&iid, "iid", 0, "GitLab group milestone IID")
+	cmd.Flags().BoolVar(&listOnly, "list", false, "list GitLab group milestones and their import status")
+	cmd.Flags().BoolVar(&update, "update", false, "refresh an already imported milestone from GitLab")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
+	return cmd
 }
 
 func newMilestoneCreateCmd() *cobra.Command {
