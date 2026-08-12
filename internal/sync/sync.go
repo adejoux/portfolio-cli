@@ -31,6 +31,7 @@ type ItemState struct {
 	Title       string
 	Description string
 	State       string
+	Status      string
 	Project     string
 	Parent      string
 	Milestone   string
@@ -219,13 +220,14 @@ func Checksum(item *domain.WorkItem) string {
 		Title       string
 		Description string
 		State       string
+		Status      string
 		Parent      string
 		Milestone   string
 		Labels      []string
 		Assignees   []string
 		DependsOn   []string
 	}{
-		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: item.State,
+		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: item.State, Status: item.Status,
 		Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, Assignees: item.Assignees,
 		DependsOn: item.DependsOn,
 	}

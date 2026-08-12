@@ -83,6 +83,13 @@ func (m Model) newContextualCreateForm() (*createForm, error) {
 		return m.newProjectForm(), nil
 	case PageSync:
 		return nil, fmt.Errorf("creation is not available from the Sync view")
+	case PageBoard:
+		f := m.newIssueForm("", "", m.boardMilestone)
+		cols := m.boardColumns()
+		if m.boardColumn >= 0 && m.boardColumn < len(cols) {
+			setFormValue(f, "status", cols[m.boardColumn].Name)
+		}
+		return f, nil
 	case PagePortfolio:
 		r, ok := m.selected()
 		if !ok || r.Synthetic {
@@ -115,6 +122,7 @@ func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm
 		selectField("project", "Project", projects, projectID, true),
 		selectField("parent", "Parent epic", parents, parentID, false),
 		selectField("milestone", "Milestone", milestones, milestoneID, false),
+		selectField("status", "Status", m.issueStatusOptions(), "To do", false),
 		selectField("template", "Template", templates, "", false),
 		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
 		{Key: "assignees", Label: "Assignees", Kind: createText, Hint: "comma-separated usernames"},
@@ -207,6 +215,27 @@ func milestoneOptions(items []*domain.Milestone) []createOption {
 		out = append(out, createOption{Label: milestone.Title, Value: milestone.ID})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
+	return out
+}
+
+func (m Model) issueStatusOptions() []createOption {
+	names := []string{"To do", "In progress", "Done", "Won't do", "Duplicate"}
+	seen := map[string]bool{}
+	var out []createOption
+	for _, status := range m.boardStatuses {
+		name := strings.TrimSpace(status.Name)
+		if name == "" || seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		out = append(out, createOption{Label: name, Value: name})
+	}
+	for _, name := range names {
+		if seen[strings.ToLower(name)] {
+			continue
+		}
+		out = append(out, createOption{Label: name, Value: name})
+	}
 	return out
 }
 
@@ -421,10 +450,13 @@ func (m Model) createCmd(form createForm) tea.Cmd {
 		assignees := splitCSV(form.fieldValue("assignees"))
 		if len(assignees) > 0 {
 			item.Assignees = assignees
-			item.UpdatedAt = time.Now().UTC()
-			if err := m.itemsRepo.Save(item); err != nil {
-				return createResultMsg{Err: err}
-			}
+		}
+		if item.Kind == domain.KindIssue {
+			item.Status = form.fieldValue("status")
+		}
+		item.UpdatedAt = time.Now().UTC()
+		if err := m.itemsRepo.Save(item); err != nil {
+			return createResultMsg{Err: err}
 		}
 		return createResultMsg{ID: item.ID, Kind: item.Kind, Title: item.Title, Path: item.Path}
 	}
@@ -492,6 +524,7 @@ func (m Model) newContextualEditForm() (*createForm, error) {
 	setFormValue(f, "project", item.Project)
 	setFormValue(f, "parent", epicIDForRef(m.epics, item.Parent))
 	setFormValue(f, "milestone", milestoneIDForRef(m.milestones, item.Milestone))
+	setFormValue(f, "status", item.Status)
 	setFormValue(f, "template", item.Template)
 	setFormValue(f, "labels", strings.Join(item.Labels, ", "))
 	setFormValue(f, "assignees", strings.Join(item.Assignees, ", "))
@@ -596,6 +629,7 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 				return editResultMsg{Err: err}
 			}
 			item.Project = project
+			item.Status = form.fieldValue("status")
 		}
 		parent := form.fieldValue("parent")
 		if parent == item.ID {

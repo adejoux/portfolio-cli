@@ -793,9 +793,61 @@ selected. Moving the cursor therefore cannot push a right-aligned `OPEN` /
 `CLOSED` badge onto a second terminal line.
 
 
-### Text-only state badges
+### Exact Lip Gloss frame measurement
 
-The list no longer renders an additional status dot before `OPEN` or a checkmark
-before `CLOSED`. Item kind is already represented by the symbol on the left, so
-the right-hand status column now contains only `OPEN` / `CLOSED`. This also
-prevents terminals from splitting `● OPEN` between physical lines.
+The split layout now uses `GetHorizontalFrameSize()` and
+`GetVerticalFrameSize()` from Lip Gloss instead of assuming border/padding
+sizes. `renderRows()` therefore receives the exact panel content-box width.
+`OPEN` / `CLOSED` can stay right-aligned without guessed safety margins or
+artificially shrinking the list.
+
+
+### State-colored titles in lists
+
+List rows no longer display textual `OPEN` / `CLOSED` badges. State is encoded
+directly in the item title color:
+
+- open / active items: green title
+- closed items: muted gray title
+
+The kind symbol on the left still distinguishes epic, issue, milestone and
+project. This removes the status column entirely and therefore eliminates the
+line-wrapping issue caused by right-aligned state labels.
+
+
+## Work item statuses and Milestone Board
+
+Issues now keep GitLab's granular work item status independently from the
+legacy open/closed state:
+
+```yaml
+state: open
+status: In progress
+```
+
+The GitLab client reads `WorkItemWidgetStatus`, resolves configured statuses
+through `workItemAllowedStatuses`, and updates issues through
+`statusWidget.statusId`. Status participates in sync checksums, pull/push,
+conflict diffs, import and direct TUI editing.
+
+The TUI adds a fifth view:
+
+```text
+5 Board
+```
+
+The board is scoped to one milestone and uses GitLab work item statuses as
+columns. Cards are issues and show their project and parent epic. Navigation:
+
+```text
+h/l  previous/next status column
+j/k  previous/next issue
+M    next milestone
+m    move selected issue to the next status locally
+e    edit selected issue
+n    create an issue prefilled with current milestone/status
+s/S  sync plan/apply (same global shortcuts)
+```
+
+On wide terminals the board shows up to four status columns; narrower layouts
+show fewer columns and scroll horizontally with `h/l`.

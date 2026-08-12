@@ -29,36 +29,37 @@ type Theme struct {
 }
 
 type Styles struct {
-	Panel        lipgloss.Style
-	ActivePanel  lipgloss.Style
-	Tab          lipgloss.Style
-	ActiveTab    lipgloss.Style
-	Selected     lipgloss.Style
-	Muted        lipgloss.Style
-	Title        lipgloss.Style
-	Heading      lipgloss.Style
-	Search       lipgloss.Style
-	Status       lipgloss.Style
-	Error        lipgloss.Style
-	Epic         lipgloss.Style
-	Issue        lipgloss.Style
-	Milestone    lipgloss.Style
-	Project      lipgloss.Style
-	Conflict     lipgloss.Style
-	Pull         lipgloss.Style
-	Push         lipgloss.Style
-	Open         lipgloss.Style
-	Closed       lipgloss.Style
-	Chip         lipgloss.Style
-	HeaderBrand  lipgloss.Style
-	HeaderMetric lipgloss.Style
-	FooterKey    lipgloss.Style
-	FooterText   lipgloss.Style
-	ConflictBox  lipgloss.Style
-	DiffBox      lipgloss.Style
-	DiffAdd      lipgloss.Style
-	DiffRemove   lipgloss.Style
-	DiffContext  lipgloss.Style
+	Panel              lipgloss.Style
+	ActivePanel        lipgloss.Style
+	Tab                lipgloss.Style
+	ActiveTab          lipgloss.Style
+	Selected           lipgloss.Style
+	SelectedBackground lipgloss.Style
+	Muted              lipgloss.Style
+	Title              lipgloss.Style
+	Heading            lipgloss.Style
+	Search             lipgloss.Style
+	Status             lipgloss.Style
+	Error              lipgloss.Style
+	Epic               lipgloss.Style
+	Issue              lipgloss.Style
+	Milestone          lipgloss.Style
+	Project            lipgloss.Style
+	Conflict           lipgloss.Style
+	Pull               lipgloss.Style
+	Push               lipgloss.Style
+	Open               lipgloss.Style
+	Closed             lipgloss.Style
+	Chip               lipgloss.Style
+	HeaderBrand        lipgloss.Style
+	HeaderMetric       lipgloss.Style
+	FooterKey          lipgloss.Style
+	FooterText         lipgloss.Style
+	ConflictBox        lipgloss.Style
+	DiffBox            lipgloss.Style
+	DiffAdd            lipgloss.Style
+	DiffRemove         lipgloss.Style
+	DiffContext        lipgloss.Style
 }
 
 func themeByName(name string) Theme {
@@ -84,35 +85,36 @@ func themeByName(name string) Theme {
 
 func stylesFor(t Theme) Styles {
 	return Styles{
-		Panel:        lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
-		ActivePanel:  lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(0, 1),
-		Tab:          lipgloss.NewStyle().Foreground(t.Muted).Padding(0, 1),
-		ActiveTab:    lipgloss.NewStyle().Foreground(t.Accent).Bold(true).Padding(0, 1),
-		Selected:     lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Bold(true),
-		Muted:        lipgloss.NewStyle().Foreground(t.Muted),
-		Title:        lipgloss.NewStyle().Foreground(t.Text).Bold(true),
-		Heading:      lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
-		Search:       lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
-		Status:       lipgloss.NewStyle().Foreground(t.Muted),
-		Error:        lipgloss.NewStyle().Foreground(t.Danger).Bold(true),
-		Epic:         lipgloss.NewStyle().Foreground(t.Epic).Bold(true),
-		Issue:        lipgloss.NewStyle().Foreground(t.Issue).Bold(true),
-		Milestone:    lipgloss.NewStyle().Foreground(t.Milestone).Bold(true),
-		Project:      lipgloss.NewStyle().Foreground(t.Project).Bold(true),
-		Conflict:     lipgloss.NewStyle().Foreground(t.Conflict).Bold(true),
-		Pull:         lipgloss.NewStyle().Foreground(t.Pull).Bold(true),
-		Push:         lipgloss.NewStyle().Foreground(t.Push).Bold(true),
-		Open:         lipgloss.NewStyle().Foreground(t.Open).Bold(true),
-		Closed:       lipgloss.NewStyle().Foreground(t.Closed),
-		Chip:         lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Padding(0, 1),
-		HeaderBrand:  lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
-		HeaderMetric: lipgloss.NewStyle().Foreground(t.Muted),
-		FooterKey:    lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
-		FooterText:   lipgloss.NewStyle().Foreground(t.Muted),
-		ConflictBox:  lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Conflict).Padding(0, 1),
-		DiffBox:      lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
-		DiffAdd:      lipgloss.NewStyle().Foreground(t.Success),
-		DiffRemove:   lipgloss.NewStyle().Foreground(t.Danger),
-		DiffContext:  lipgloss.NewStyle().Foreground(t.Muted),
+		Panel:              lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
+		ActivePanel:        lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(0, 1),
+		Tab:                lipgloss.NewStyle().Foreground(t.Muted).Padding(0, 1),
+		ActiveTab:          lipgloss.NewStyle().Foreground(t.Accent).Bold(true).Padding(0, 1),
+		Selected:           lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Bold(true),
+		SelectedBackground: lipgloss.NewStyle().Background(t.SurfaceAlt).Bold(true),
+		Muted:              lipgloss.NewStyle().Foreground(t.Muted),
+		Title:              lipgloss.NewStyle().Foreground(t.Text).Bold(true),
+		Heading:            lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		Search:             lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		Status:             lipgloss.NewStyle().Foreground(t.Muted),
+		Error:              lipgloss.NewStyle().Foreground(t.Danger).Bold(true),
+		Epic:               lipgloss.NewStyle().Foreground(t.Epic).Bold(true),
+		Issue:              lipgloss.NewStyle().Foreground(t.Issue).Bold(true),
+		Milestone:          lipgloss.NewStyle().Foreground(t.Milestone).Bold(true),
+		Project:            lipgloss.NewStyle().Foreground(t.Project).Bold(true),
+		Conflict:           lipgloss.NewStyle().Foreground(t.Conflict).Bold(true),
+		Pull:               lipgloss.NewStyle().Foreground(t.Pull).Bold(true),
+		Push:               lipgloss.NewStyle().Foreground(t.Push).Bold(true),
+		Open:               lipgloss.NewStyle().Foreground(t.Open).Bold(true),
+		Closed:             lipgloss.NewStyle().Foreground(t.Closed),
+		Chip:               lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Padding(0, 1),
+		HeaderBrand:        lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		HeaderMetric:       lipgloss.NewStyle().Foreground(t.Muted),
+		FooterKey:          lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		FooterText:         lipgloss.NewStyle().Foreground(t.Muted),
+		ConflictBox:        lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Conflict).Padding(0, 1),
+		DiffBox:            lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
+		DiffAdd:            lipgloss.NewStyle().Foreground(t.Success),
+		DiffRemove:         lipgloss.NewStyle().Foreground(t.Danger),
+		DiffContext:        lipgloss.NewStyle().Foreground(t.Muted),
 	}
 }

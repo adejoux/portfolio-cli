@@ -80,6 +80,9 @@ func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 		templateName = s.renderer.DefaultTemplate(in.Kind)
 	}
 	item := &domain.WorkItem{ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title, Project: in.Project, Parent: in.Parent, Milestone: in.Milestone, Template: templateName, Labels: in.Labels, State: "open", CreatedAt: now, UpdatedAt: now, Description: in.Description}
+	if in.Kind == domain.KindIssue {
+		item.Status = "To do"
+	}
 	if item.Description == "" && item.Template != "" {
 		d, err := s.renderer.Render(item)
 		if err != nil {

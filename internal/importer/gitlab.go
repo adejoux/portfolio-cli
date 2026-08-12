@@ -153,6 +153,7 @@ func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote
 	item.Milestone = milestoneID
 	item.Description = remote.Description
 	item.State = normalizeState(remote.State)
+	item.Status = remote.Status
 	item.Labels = append([]string(nil), remote.Labels...)
 	item.Assignees = append([]string(nil), remote.Assignees...)
 	item.UpdatedAt = remote.UpdatedAt.UTC()

@@ -32,6 +32,7 @@ const (
 	PageMilestones
 	PageProjects
 	PageSync
+	PageBoard
 )
 
 type Options struct {
@@ -87,6 +88,11 @@ type Model struct {
 	selectAfterLoad string
 
 	milestoneImport *milestoneImportModel
+
+	boardMilestone string
+	boardColumn    int
+	boardCursor    int
+	boardStatuses  []gitlabremote.WorkItemStatus
 }
 
 type row struct {
@@ -99,6 +105,7 @@ type row struct {
 	Path        string
 	Description string
 	State       string
+	Status      string
 	Project     string
 	Parent      string
 	Milestone   string
@@ -130,6 +137,11 @@ type milestoneImportedMsg struct {
 	id    string
 	title string
 	err   error
+}
+
+type boardStatusesMsg struct {
+	statuses []gitlabremote.WorkItemStatus
+	err      error
 }
 
 type loadedMsg struct {
@@ -215,6 +227,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectID(m.selectAfterLoad)
 			m.selectAfterLoad = ""
 		}
+		return m, nil
+	case boardStatusesMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "Could not load GitLab statuses; using local statuses"
+			return m, nil
+		}
+		m.boardStatuses = msg.statuses
+		m.status = fmt.Sprintf("Loaded %d GitLab work item statuses", len(msg.statuses))
 		return m, nil
 	case syncPlanMsg:
 		m.busy = false
@@ -366,13 +388,25 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "4":
 		m.page, m.cursor = PageSync, 0
 		m.rebuildRows()
+	case "5":
+		m.page = PageBoard
+		m.ensureBoardMilestone()
+		m.status = "Milestone board"
+		if m.remote != "" {
+			m.busy = true
+			return m, m.boardStatusesCmd()
+		}
 	case "j", "down":
-		if m.cursor < len(m.rows)-1 {
+		if m.page == PageBoard {
+			m.boardMoveVertical(1)
+		} else if m.cursor < len(m.rows)-1 {
 			m.cursor++
 			m.detailOffset = 0
 		}
 	case "k", "up":
-		if m.cursor > 0 {
+		if m.page == PageBoard {
+			m.boardMoveVertical(-1)
+		} else if m.cursor > 0 {
 			m.cursor--
 			m.detailOffset = 0
 		}
@@ -387,9 +421,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cursor = len(m.rows) - 1
 		}
 	case "h", "left":
-		m.setExpanded(false)
+		if m.page == PageBoard {
+			m.boardMoveColumn(-1)
+		} else {
+			m.setExpanded(false)
+		}
 	case "enter":
-		if m.page == PageSync {
+		if m.page == PageBoard {
+			if issue := m.boardSelectedIssue(); issue != nil {
+				m.status = issue.Title + " · " + issue.Status
+			}
+		} else if m.page == PageSync {
 			if _, ok := m.selected(); ok {
 				m.diffView = true
 				m.detailOffset = 0
@@ -400,7 +442,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setExpanded(true)
 		}
 	case "l", "right":
-		if m.page == PageSync && key == "l" {
+		if m.page == PageBoard {
+			m.boardMoveColumn(1)
+		} else if m.page == PageSync && key == "l" {
 			m.resolveSelected(portfoliosync.ConflictLocal)
 		} else {
 			m.setExpanded(true)
@@ -454,7 +498,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = "Applying selected item " + r.ID + "…"
 			return m, m.syncApplySelectedCmd(r.ID)
 		}
+	case "M", "shift+m":
+		if m.page == PageBoard {
+			m.cycleBoardMilestone()
+			return m, nil
+		}
 	case "m":
+		if m.page == PageBoard {
+			return m, m.moveBoardIssueStatusCmd()
+		}
 		if m.page == PageSync {
 			if r, ok := m.selected(); ok && r.Action == portfoliosync.ActionBlocked {
 				form, err := m.newContextualEditForm()
@@ -523,7 +575,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Applying sync…"
 		return m, m.syncApplyCmd()
 	case "?":
-		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · j/k move · h/l collapse/expand · ctrl+d/u details · / search · n new · i import milestone · e edit fields · E description · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · 5 board · j/k move · h/l collapse/expand · ctrl+d/u details · / search · n new · i import milestone · e edit fields · E description · s plan · S apply · q quit"
 	}
 	return m, nil
 }
@@ -729,7 +781,9 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if m.milestoneImport != nil {
+	if m.page == PageBoard && m.milestoneImport == nil && m.createForm == nil && m.justCreated == nil {
+		body = m.renderBoard(w, bodyH)
+	} else if m.milestoneImport != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderMilestoneImport(max(18, w-6), bodyH-2))
 	} else if m.createForm != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderCreateForm(max(18, w-6), bodyH-2))
@@ -748,23 +802,40 @@ func (m Model) render() string {
 			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
 		}
 	} else {
-		// Width() in Lip Gloss applies to the content box. Our panels add one
-		// column of padding and one border on each side (4 columns total).
-		// Compute outer widths first so the joined panels never exceed the
-		// terminal width and let the list grow with the terminal.
-		const panelFrame = 4
+		// Let Lip Gloss tell us the exact frame size instead of duplicating
+		// border/padding arithmetic. This keeps renderRows() aligned with the
+		// actual content box rendered by the panel.
 		const panelGap = 1
-		available := max(60, w-panelGap)
-		leftOuter := max(36, available*2/5)
-		rightOuter := max(36, available-leftOuter)
-		if leftOuter+rightOuter > available {
-			rightOuter = max(30, available-leftOuter)
-		}
-		leftInner := max(20, leftOuter-panelFrame)
-		rightInner := max(20, rightOuter-panelFrame)
+		availableOuter := max(60, w-panelGap)
 
-		left := m.styles.ActivePanel.Width(leftInner).Height(bodyH).Render(m.renderList(leftInner, bodyH-2))
-		right := m.styles.Panel.Width(rightInner).Height(bodyH).Render(m.renderDetails(rightInner, bodyH-2))
+		leftStyle := m.styles.ActivePanel
+		rightStyle := m.styles.Panel
+
+		leftOuter := max(36, availableOuter*2/5)
+		rightOuter := max(36, availableOuter-leftOuter)
+		if leftOuter+rightOuter > availableOuter {
+			rightOuter = max(30, availableOuter-leftOuter)
+		}
+
+		leftFrameW := leftStyle.GetHorizontalFrameSize()
+		leftFrameH := leftStyle.GetVerticalFrameSize()
+		rightFrameW := rightStyle.GetHorizontalFrameSize()
+		rightFrameH := rightStyle.GetVerticalFrameSize()
+
+		leftInner := max(20, leftOuter-leftFrameW)
+		rightInner := max(20, rightOuter-rightFrameW)
+		leftBodyH := max(4, bodyH-leftFrameH)
+		rightBodyH := max(4, bodyH-rightFrameH)
+
+		left := leftStyle.
+			Width(leftInner).
+			Height(leftBodyH).
+			Render(m.renderList(leftInner, leftBodyH))
+		right := rightStyle.
+			Width(rightInner).
+			Height(rightBodyH).
+			Render(m.renderDetails(rightInner, rightBodyH))
+
 		body = lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", panelGap), right)
 	}
 	footer := m.renderFooter(w)
@@ -794,9 +865,9 @@ func (m Model) renderHeader(width int) string {
 	gap := max(1, width-lipgloss.Width(top)-lipgloss.Width(state))
 	top += strings.Repeat(" ", gap) + state
 
-	tabs := []string{"1 Portfolio", "2 Milestones", "3 Projects", "4 Sync"}
+	tabs := []string{"1 Portfolio", "2 Milestones", "3 Projects", "4 Sync", "5 Board"}
 	if width < 80 {
-		tabs = []string{"1 Portfolio", "2 Miles", "3 Projects", "4 Sync"}
+		tabs = []string{"1 Portfolio", "2 Miles", "3 Projects", "4 Sync", "5 Board"}
 	}
 	parts := make([]string, len(tabs))
 	for i, tab := range tabs {
@@ -830,15 +901,8 @@ func (m Model) renderRows(width, height int) string {
 	end := min(len(m.rows), start+height)
 	lines := make([]string, 0, end-start)
 
-	// Reserve a two-column selection gutter for every row. This keeps the
-	// physical row width stable when the cursor moves and prevents "▌ " from
-	// pushing a right-aligned status onto the next terminal line.
 	const selectionGutter = 2
 	contentWidth := max(1, width-selectionGutter)
-
-	// Status visibility is global for the complete list and based on the real
-	// content width of the list panel.
-	showStatus := m.canShowStatusForAllRows(contentWidth)
 
 	for i := start; i < end; i++ {
 		r := m.rows[i]
@@ -855,83 +919,39 @@ func (m Model) renderRows(width, height int) string {
 			branch = "└─"
 		}
 
-		prefix := indent + branch + " " + m.kindSymbol(r) + " "
-
-		status := ""
-		if showStatus && r.State != "" {
-			status = m.stateBadge(r.State)
-		}
-
-		reserved := 0
-		if status != "" {
-			reserved = lipgloss.Width(status) + 2
-		}
-
-		titleWidth := contentWidth - lipgloss.Width(prefix) - reserved
-		if titleWidth < 1 {
-			titleWidth = 1
-		}
-		// Titles are plain text here, so use the real truncator instead of the
-		// ANSI-preserving fallback.
+		kind := m.kindSymbol(r)
+		prefix := indent + branch + " " + kind + " "
+		titleWidth := max(1, contentWidth-lipgloss.Width(prefix))
 		title := truncate(r.Title, titleWidth)
+		title = m.stateTitleStyle(r.State).Render(title)
+
 		line := prefix + title
-
-		if status != "" {
-			gap := contentWidth - lipgloss.Width(line) - lipgloss.Width(status)
-			if gap < 1 {
-				gap = 1
-			}
-			line += strings.Repeat(" ", gap) + status
-		}
-
-		// The content portion must always fit before the selection gutter.
-		if lipgloss.Width(line) > contentWidth {
-			// This should only happen with an unexpectedly wide styled prefix.
-			// In that case drop the status globally for this render and keep the
-			// title usable rather than allowing a physical wrap.
-			status = ""
-			titleWidth = max(1, contentWidth-lipgloss.Width(prefix))
-			line = prefix + truncate(r.Title, titleWidth)
-		}
+		pad := max(0, contentWidth-lipgloss.Width(line))
+		line += strings.Repeat(" ", pad)
 
 		gutter := "  "
 		if i == m.cursor {
-			gutter = m.styles.Selected.Render("▌ ")
+			gutter = "▌ "
 		}
-		pad := max(0, contentWidth-lipgloss.Width(line))
-		full := gutter + line + strings.Repeat(" ", pad)
 
+		full := gutter + line
 		if i == m.cursor {
-			full = m.styles.Selected.Width(width).Render(full)
+			full = m.styles.SelectedBackground.Inline(true).Render(full)
 		}
 		lines = append(lines, full)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (m Model) canShowStatusForAllRows(contentWidth int) bool {
-	const minTitleWidth = 24
-	const statusSpacing = 2
-
-	for _, r := range m.rows {
-		if r.State == "" {
-			continue
-		}
-		indent := strings.Repeat("  ", r.Depth)
-		branch := "  "
-		if r.Expandable {
-			branch = "▸ "
-		} else if r.Depth > 0 {
-			branch = "└─"
-		}
-		prefix := indent + branch + " " + m.kindSymbol(r) + " "
-		statusWidth := lipgloss.Width(m.stateBadge(r.State))
-
-		if contentWidth-lipgloss.Width(prefix)-statusSpacing-statusWidth < minTitleWidth {
-			return false
-		}
+func (m Model) stateTitleStyle(state string) lipgloss.Style {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "closed":
+		return m.styles.Closed
+	case "open", "opened", "active":
+		return m.styles.Open
+	default:
+		return m.styles.Title
 	}
-	return true
 }
 
 func (m Model) renderDetails(width, height int) string {
@@ -962,6 +982,9 @@ func (m Model) renderDetails(width, height int) string {
 	}
 	if r.ID != "" {
 		lines = append(lines, m.styles.Muted.Render("ID  ")+r.ID)
+	}
+	if r.Kind == domain.KindIssue && r.Status != "" {
+		lines = append(lines, m.styles.Muted.Render("Status  ")+r.Status)
 	}
 	if r.Project != "" {
 		lines = append(lines, m.styles.Muted.Render("Project  ")+r.Project)
@@ -1120,9 +1143,9 @@ func (m Model) renderFooter(width int) string {
 
 func (m Model) stateBadge(state string) string {
 	if strings.EqualFold(state, "closed") {
-		return m.styles.Closed.Render("CLOSED")
+		return m.styles.Closed.Inline(true).Render("CLOSED")
 	}
-	return m.styles.Open.Render("OPEN")
+	return m.styles.Open.Inline(true).Render("OPEN")
 }
 
 func (m *Model) rebuildRows() {
@@ -1136,6 +1159,8 @@ func (m *Model) rebuildRows() {
 		rows = m.projectRows()
 	case PageSync:
 		rows = m.syncRows()
+	case PageBoard:
+		rows = nil
 	}
 	if q := strings.ToLower(strings.TrimSpace(m.query)); q != "" {
 		filtered := rows[:0]
@@ -1293,6 +1318,9 @@ func (m *Model) resolveSelected(policy portfoliosync.ConflictPolicy) {
 }
 
 func (m Model) selected() (row, bool) {
+	if m.page == PageBoard {
+		return m.boardSelectedRow()
+	}
 	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return row{}, false
 	}
@@ -1410,7 +1438,7 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 
 func workItemRow(item *domain.WorkItem, depth int, expandable, expanded bool, remote string) row {
 	ref := item.Remotes[remote]
-	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Project: item.Project, Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference, RemoteURL: ref.URL}
+	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Status: item.Status, Project: item.Project, Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference, RemoteURL: ref.URL}
 }
 
 func milestoneRow(item *domain.Milestone, depth int, expandable, expanded bool, remote string) row {

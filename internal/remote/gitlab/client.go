@@ -32,6 +32,8 @@ type WorkItem struct {
 	Title          string
 	Description    string
 	State          string
+	StatusID       string
+	Status         string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	WebURL         string
@@ -209,6 +211,7 @@ func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
           ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
           ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
           ... on WorkItemWidgetMilestone { milestone { id title } }
+          ... on WorkItemWidgetStatus { status { id name } }
         }
       }
     }`
@@ -239,6 +242,7 @@ func (c *Client) GetByIID(ctx context.Context, namespacePath, iid string) (WorkI
             ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
             ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
             ... on WorkItemWidgetMilestone { milestone { id title } }
+          ... on WorkItemWidgetStatus { status { id name } }
           }
         }
       }
@@ -287,6 +291,7 @@ type gqlWorkItem struct {
 			} `json:"nodes"`
 		} `json:"children"`
 		Milestone *struct{ ID, Title string } `json:"milestone"`
+		Status    *struct{ ID, Name string }  `json:"status"`
 	} `json:"widgets"`
 }
 
@@ -327,6 +332,10 @@ func convertWorkItem(raw *gqlWorkItem) WorkItem {
 		if w.Milestone != nil {
 			wi.MilestoneID = w.Milestone.ID
 			wi.MilestoneTitle = w.Milestone.Title
+		}
+		if w.Status != nil {
+			wi.StatusID = w.Status.ID
+			wi.Status = w.Status.Name
 		}
 	}
 	sort.Strings(wi.Labels)
@@ -402,6 +411,7 @@ type CreateInput struct {
 	LabelIDs      []string
 	AssigneeIDs   []string
 	MilestoneID   string
+	StatusID      string
 }
 
 func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
@@ -424,6 +434,9 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 	}
 	if in.MilestoneID != "" {
 		input["milestoneWidget"] = map[string]any{"milestoneId": in.MilestoneID}
+	}
+	if in.StatusID != "" {
+		input["statusWidget"] = map[string]any{"statusId": in.StatusID}
 	}
 	var data struct {
 		WorkItemCreate struct {
@@ -454,6 +467,7 @@ type UpdateInput struct {
 	SetAssignees   bool
 	StateEvent     string
 	MilestoneID    *string
+	StatusID       *string
 }
 
 func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
@@ -486,6 +500,9 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 			input["milestoneWidget"] = map[string]any{"milestoneId": *in.MilestoneID}
 		}
 	}
+	if in.StatusID != nil && *in.StatusID != "" {
+		input["statusWidget"] = map[string]any{"statusId": *in.StatusID}
+	}
 	var data struct {
 		WorkItemUpdate struct {
 			WorkItem *struct{ ID, IID, Title, State, UpdatedAt string } `json:"workItem"`
@@ -504,6 +521,46 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 	w := data.WorkItemUpdate.WorkItem
 	t, _ := time.Parse(time.RFC3339, w.UpdatedAt)
 	return WorkItem{ID: w.ID, IID: w.IID, Title: w.Title, State: w.State, UpdatedAt: t}, nil
+}
+
+type WorkItemStatus struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+func (c *Client) AllowedStatuses(ctx context.Context) ([]WorkItemStatus, error) {
+	const q = `query AllowedStatuses {
+      workItemAllowedStatuses(first: 100) {
+        nodes { id name category }
+      }
+    }`
+	var data struct {
+		Statuses struct {
+			Nodes []WorkItemStatus `json:"nodes"`
+		} `json:"workItemAllowedStatuses"`
+	}
+	if err := c.graphql(ctx, q, nil, &data); err != nil {
+		return nil, err
+	}
+	return data.Statuses.Nodes, nil
+}
+
+func (c *Client) ResolveStatus(ctx context.Context, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", nil
+	}
+	statuses, err := c.AllowedStatuses(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, status := range statuses {
+		if strings.EqualFold(status.Name, name) {
+			return status.ID, nil
+		}
+	}
+	return "", fmt.Errorf("GitLab work item status %q is not available", name)
 }
 
 func (c *Client) ResolveUsers(ctx context.Context, usernames []string) ([]string, error) {

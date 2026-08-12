@@ -290,6 +290,13 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		if err != nil {
 			return result, fmt.Errorf("resolve assignees for %s %s: %w", item.Kind, item.ID, err)
 		}
+		statusID := ""
+		if item.Kind == domain.KindIssue && strings.TrimSpace(item.Status) != "" {
+			statusID, err = client.ResolveStatus(ctx, item.Status)
+			if err != nil {
+				return result, fmt.Errorf("resolve status for %s %s: %w", item.Kind, item.ID, err)
+			}
+		}
 
 		switch change.Action {
 		case ActionCreate:
@@ -297,7 +304,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err != nil {
 				return result, fmt.Errorf("resolve work item type for %s %s: %w", item.Kind, item.ID, err)
 			}
-			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{NamespacePath: target.Path, TypeID: typeID, Item: item, ParentID: parentID, LabelIDs: labelIDs, AssigneeIDs: assigneeIDs, MilestoneID: milestoneID})
+			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{NamespacePath: target.Path, TypeID: typeID, Item: item, ParentID: parentID, LabelIDs: labelIDs, AssigneeIDs: assigneeIDs, MilestoneID: milestoneID, StatusID: statusID})
 			if err != nil {
 				return result, fmt.Errorf("create %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -310,7 +317,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			if item.State == "closed" {
 				parent := parentID
-				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, StateEvent: "CLOSE", MilestoneID: &milestoneID})
+				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, StateEvent: "CLOSE", MilestoneID: &milestoneID, StatusID: &statusID})
 				if err != nil {
 					return result, fmt.Errorf("close newly created %s %s: %w", item.Kind, item.ID, err)
 				}
@@ -340,7 +347,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				stateEvent = "REOPEN"
 			}
 			setAssignees := !sameStringsFold(item.Assignees, current.Assignees)
-			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: setAssignees, StateEvent: stateEvent, MilestoneID: &milestoneID})
+			var statusIDPtr *string
+			if item.Kind == domain.KindIssue && !strings.EqualFold(strings.TrimSpace(item.Status), strings.TrimSpace(current.Status)) {
+				statusIDPtr = &statusID
+			}
+			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: setAssignees, StateEvent: stateEvent, MilestoneID: &milestoneID, StatusID: statusIDPtr})
 			if err != nil {
 				return result, fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -407,6 +418,7 @@ func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remot
 	item.Title = remoteItem.Title
 	item.Description = remoteItem.Description
 	item.State = strings.ToLower(remoteItem.State)
+	item.Status = remoteItem.Status
 	item.Labels = append([]string(nil), remoteItem.Labels...)
 	item.Assignees = append([]string(nil), remoteItem.Assignees...)
 	item.UpdatedAt = time.Now().UTC()

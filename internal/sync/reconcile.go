@@ -26,11 +26,11 @@ func workItemStates(item *domain.WorkItem, remote gitlabremote.WorkItem, items [
 		remoteMilestone = remote.MilestoneID
 	}
 	local := ItemState{
-		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Project: item.Project,
+		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Project: item.Project,
 		Parent: localParent, Milestone: localMilestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees),
 	}
 	remoteState := ItemState{
-		Title: remote.Title, Description: normalizeManagedDescription(remote.Description), State: strings.ToLower(remote.State), Project: remote.NamespacePath,
+		Title: remote.Title, Description: normalizeManagedDescription(remote.Description), State: strings.ToLower(remote.State), Status: remote.Status, Project: remote.NamespacePath,
 		Parent: remoteParent, Milestone: remoteMilestone, Labels: sortedCopy(remote.Labels), Assignees: sortedCopy(remote.Assignees),
 	}
 	return local, remoteState
@@ -51,6 +51,9 @@ func DiffStates(local, remote ItemState, kind domain.Kind) []FieldDiff {
 	}
 	add("title", local.Title, remote.Title)
 	add("state", local.State, remote.State)
+	if kind == domain.KindIssue {
+		add("status", local.Status, remote.Status)
+	}
 	if kind != domain.KindMilestone {
 		add("parent", local.Parent, remote.Parent)
 		add("milestone", local.Milestone, remote.Milestone)
@@ -153,6 +156,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 		Title       string
 		Description string
 		State       string
+		Status      string
 		ParentID    string
 		MilestoneID string
 		Labels      []string
@@ -161,6 +165,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 		Title:       item.Title,
 		Description: normalizeManagedDescription(item.Description),
 		State:       strings.ToLower(item.State),
+		Status:      item.Status,
 		ParentID:    item.ParentID,
 		MilestoneID: item.MilestoneID,
 		Labels:      labels,
@@ -251,7 +256,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.Fields = []string{"milestone"}
-			localState := ItemState{Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Project: item.Project, Parent: resolveLocalItemTitle(items, item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
+			localState := ItemState{Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Project: item.Project, Parent: resolveLocalItemTitle(items, item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
 			c.Local = &localState
 			continue
 		}

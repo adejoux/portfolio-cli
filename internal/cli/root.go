@@ -37,12 +37,14 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 	projects := markdown.NewProjectRepository(cfg)
 	return service.New(repo, projects, template.New(cfg)), repo, cfg, nil
 }
+
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
 	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newTUICmd(), newInitCmd())
 	return root
 }
+
 func newProjectCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "project", Short: "Manage portfolio projects"}
 	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectRenameCmd(), newProjectDeleteCmd())
@@ -219,12 +221,13 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 	}
 	return cmd
 }
+
 func newCreateCmd(kind domain.Kind) *cobra.Command {
-	var title, project, parent, milestone, tmpl, desc string
+	var title, project, parent, milestone, tmpl, desc, status string
 	var labels []string
 	var edit bool
 	c := &cobra.Command{Use: "create", RunE: func(cmd *cobra.Command, args []string) error {
-		svc, _, _, err := app()
+		svc, repo, _, err := app()
 		if err != nil {
 			return err
 		}
@@ -234,6 +237,13 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Milestone: milestone, Template: tmpl, Description: desc, Labels: labels})
 		if err != nil {
 			return err
+		}
+		if kind == domain.KindIssue && strings.TrimSpace(status) != "" {
+			item.Status = status
+			item.UpdatedAt = time.Now().UTC()
+			if err := repo.Save(item); err != nil {
+				return err
+			}
 		}
 		fmt.Printf("Created %s %s\nID: %s\nTemplate: %s\nFile: %s\nRemote: not synchronized\n", kind, item.Title, item.ID, item.Template, item.Path)
 		if edit {
@@ -245,6 +255,9 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 	c.Flags().StringVar(&project, "project", "", "project ID or name (required for issues; not allowed for epics)")
 	c.Flags().StringVar(&parent, "parent", "", "local parent ID or slug")
 	c.Flags().StringVar(&milestone, "milestone", "", "global milestone ID, slug, or exact title")
+	if kind == domain.KindIssue {
+		c.Flags().StringVar(&status, "status", "To do", "work item status, for example To do or In progress")
+	}
 	c.Flags().StringVar(&tmpl, "template", "", "template name")
 	c.Flags().StringVar(&desc, "description", "", "description; when set, it replaces the template body")
 	c.Flags().StringSliceVar(&labels, "label", nil, "labels")
@@ -305,6 +318,7 @@ func newEpicIssuesCmd() *cobra.Command {
 		},
 	}
 }
+
 func newShowCmd(kind domain.Kind) *cobra.Command {
 	return &cobra.Command{Use: "show <id|slug>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, repo, _, err := app()
@@ -319,6 +333,7 @@ func newShowCmd(kind domain.Kind) *cobra.Command {
 		return nil
 	}}
 }
+
 func newEditCmd(kind domain.Kind) *cobra.Command {
 	return &cobra.Command{Use: "edit <id|slug>", Short: "Open the Markdown file in $VISUAL or $EDITOR", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, repo, _, err := app()
@@ -739,6 +754,7 @@ func newStatusCmd() *cobra.Command {
 		return nil
 	}}
 }
+
 func newValidateCmd() *cobra.Command {
 	return &cobra.Command{Use: "validate", RunE: func(cmd *cobra.Command, args []string) error {
 		svc, _, cfg, err := app()
@@ -834,6 +850,7 @@ func newValidateCmd() *cobra.Command {
 		return nil
 	}}
 }
+
 func newSyncCmd() *cobra.Command {
 	var remote string
 	var debugGraphQL bool
@@ -1305,6 +1322,7 @@ func newMilestoneCreateCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&edit, "edit", "e", false, "open the Markdown file in $VISUAL or $EDITOR")
 	return cmd
 }
+
 func newMilestoneListCmd() *cobra.Command {
 	return &cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1321,6 +1339,7 @@ func newMilestoneListCmd() *cobra.Command {
 		return nil
 	}}
 }
+
 func newMilestoneShowCmd() *cobra.Command {
 	return &cobra.Command{Use: "show <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1342,6 +1361,7 @@ func newMilestoneShowCmd() *cobra.Command {
 		return nil
 	}}
 }
+
 func newMilestoneEditCmd() *cobra.Command {
 	return &cobra.Command{Use: "edit <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1355,6 +1375,7 @@ func newMilestoneEditCmd() *cobra.Command {
 		return openEditor(m.Path)
 	}}
 }
+
 func newMilestoneRenameCmd() *cobra.Command {
 	return &cobra.Command{Use: "rename <id|slug|title> <new-title>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1376,6 +1397,7 @@ func newMilestoneRenameCmd() *cobra.Command {
 		return nil
 	}}
 }
+
 func newMilestoneStateCmd(action string) *cobra.Command {
 	return &cobra.Command{Use: action + " <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1399,6 +1421,7 @@ func newMilestoneStateCmd(action string) *cobra.Command {
 		return nil
 	}}
 }
+
 func newMilestoneDeleteCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{Use: "delete <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
