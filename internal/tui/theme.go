@@ -1,27 +1,31 @@
 package tui
 
-import "charm.land/lipgloss/v2"
+import (
+	"image/color"
+
+	"charm.land/lipgloss/v2"
+)
 
 type Theme struct {
 	Name       string
-	Background lipgloss.Color
-	Surface    lipgloss.Color
-	SurfaceAlt lipgloss.Color
-	Border     lipgloss.Color
-	Text       lipgloss.Color
-	Muted      lipgloss.Color
-	Accent     lipgloss.Color
-	Epic       lipgloss.Color
-	Issue      lipgloss.Color
-	Milestone  lipgloss.Color
-	Project    lipgloss.Color
-	Open       lipgloss.Color
-	Closed     lipgloss.Color
-	Push       lipgloss.Color
-	Pull       lipgloss.Color
-	Conflict   lipgloss.Color
-	Success    lipgloss.Color
-	Danger     lipgloss.Color
+	Background color.Color
+	Surface    color.Color
+	SurfaceAlt color.Color
+	Border     color.Color
+	Text       color.Color
+	Muted      color.Color
+	Accent     color.Color
+	Epic       color.Color
+	Issue      color.Color
+	Milestone  color.Color
+	Project    color.Color
+	Open       color.Color
+	Closed     color.Color
+	Push       color.Color
+	Pull       color.Color
+	Conflict   color.Color
+	Success    color.Color
+	Danger     color.Color
 }
 
 type Styles struct {
