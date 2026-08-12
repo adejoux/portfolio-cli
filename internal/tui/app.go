@@ -249,7 +249,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "g", "home":
 		m.cursor = 0
-	case "G", "end":
+	case "G", "shift+g", "end":
 		if len(m.rows) > 0 {
 			m.cursor = len(m.rows) - 1
 		}
@@ -268,7 +268,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = "Reloading local files"
 			return m, m.loadCmd()
 		}
-	case "R":
+	case "R", "shift+r":
 		m.status = "Reloading local files"
 		return m, m.loadCmd()
 	case "/":
@@ -291,7 +291,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.busy = true
 		m.status = "Building remote sync plan…"
 		return m, m.syncPlanCmd()
-	case "S":
+	case "S", "shift+s":
 		if m.remote == "" {
 			m.err = fmt.Errorf("no remote configured")
 			return m, nil
