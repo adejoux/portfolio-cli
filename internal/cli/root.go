@@ -1091,14 +1091,21 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 
 func newTUICmd() *cobra.Command {
 	var remote string
+	var theme string
 	cmd := &cobra.Command{
 		Use:   "tui",
 		Short: "Explore and synchronize the portfolio interactively",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return portfoliotui.Run(portfoliotui.Options{ConfigPath: configPath, Remote: remote})
+			switch theme {
+			case "dark", "light":
+			default:
+				return fmt.Errorf("invalid TUI theme %q: expected dark or light", theme)
+			}
+			return portfoliotui.Run(portfoliotui.Options{ConfigPath: configPath, Remote: remote, Theme: theme})
 		},
 	}
 	cmd.Flags().StringVar(&remote, "remote", "", "remote name used by the sync view")
+	cmd.Flags().StringVar(&theme, "theme", "dark", "TUI theme: dark or light")
 	return cmd
 }
 

@@ -615,3 +615,42 @@ S   apply the sync plan
 ```
 
 Unresolved conflicts remain blocking. The TUI uses the same `internal/sync` engine as the CLI; it does not implement a separate synchronization path.
+
+## Interactive TUI
+
+Launch the Bubble Tea / Charm v2 interface with:
+
+```bash
+portfolio tui --remote gitlab-main
+```
+
+The TUI uses a dark theme by default and is designed for modern terminals such as Ghostty. A light theme is also available:
+
+```bash
+portfolio tui --remote gitlab-main --theme light
+```
+
+Main views:
+
+- `1` Portfolio hierarchy (epics and issues)
+- `2` Global milestones
+- `3` Projects and their issues
+- `4` GitLab sync plan
+
+Navigation and actions:
+
+- `j` / `k`, arrows: move selection
+- `h` / `l`: collapse / expand hierarchy
+- `Enter`: open the detail pane in narrow terminals
+- `Esc`: return to the list in narrow terminals
+- `/`: filter/search
+- `e`: edit the selected local Markdown file in `$VISUAL` / `$EDITOR`
+- `Ctrl+D` / `Ctrl+U`: scroll details
+- `s`: refresh the GitLab sync plan
+- `l` / `r` in Sync: resolve the selected conflict with local / GitLab as winner
+- `S`: apply the sync plan
+- `R`: reload local Markdown files
+
+GitLab references and local file paths are emitted as OSC 8 terminal hyperlinks when a URL/path is available, so terminals such as Ghostty can make them clickable.
+
+The layout automatically switches to a single-pane list/detail mode below 80 columns.

@@ -244,7 +244,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			if item.State == "closed" {
 				parent := parentID
-				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AssigneeIDs: assigneeIDs, SetAssignees: true, StateEvent: "CLOSE", MilestoneID: &milestoneID})
+				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, StateEvent: "CLOSE", MilestoneID: &milestoneID})
 				if err != nil {
 					return result, fmt.Errorf("close newly created %s %s: %w", item.Kind, item.ID, err)
 				}
@@ -273,7 +273,8 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if item.State != "closed" && strings.EqualFold(current.State, "closed") {
 				stateEvent = "REOPEN"
 			}
-			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: true, StateEvent: stateEvent, MilestoneID: &milestoneID})
+			setAssignees := !sameStringsFold(item.Assignees, current.Assignees)
+			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: setAssignees, StateEvent: stateEvent, MilestoneID: &milestoneID})
 			if err != nil {
 				return result, fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -380,6 +381,28 @@ func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remot
 	}
 	item.Remotes[remoteName] = ref
 	return nil
+}
+
+func sameStringsFold(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	aa := make([]string, len(a))
+	bb := make([]string, len(b))
+	for i, v := range a {
+		aa[i] = strings.ToLower(strings.TrimSpace(v))
+	}
+	for i, v := range b {
+		bb[i] = strings.ToLower(strings.TrimSpace(v))
+	}
+	sort.Strings(aa)
+	sort.Strings(bb)
+	for i := range aa {
+		if aa[i] != bb[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func remoteReference(kind domain.Kind, iid string) string {

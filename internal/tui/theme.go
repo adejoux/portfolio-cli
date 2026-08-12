@@ -1,0 +1,106 @@
+package tui
+
+import "charm.land/lipgloss/v2"
+
+type Theme struct {
+	Name       string
+	Background lipgloss.Color
+	Surface    lipgloss.Color
+	SurfaceAlt lipgloss.Color
+	Border     lipgloss.Color
+	Text       lipgloss.Color
+	Muted      lipgloss.Color
+	Accent     lipgloss.Color
+	Epic       lipgloss.Color
+	Issue      lipgloss.Color
+	Milestone  lipgloss.Color
+	Project    lipgloss.Color
+	Open       lipgloss.Color
+	Closed     lipgloss.Color
+	Push       lipgloss.Color
+	Pull       lipgloss.Color
+	Conflict   lipgloss.Color
+	Success    lipgloss.Color
+	Danger     lipgloss.Color
+}
+
+type Styles struct {
+	Panel        lipgloss.Style
+	ActivePanel  lipgloss.Style
+	Tab          lipgloss.Style
+	ActiveTab    lipgloss.Style
+	Selected     lipgloss.Style
+	Muted        lipgloss.Style
+	Title        lipgloss.Style
+	Heading      lipgloss.Style
+	Search       lipgloss.Style
+	Status       lipgloss.Style
+	Error        lipgloss.Style
+	Epic         lipgloss.Style
+	Issue        lipgloss.Style
+	Milestone    lipgloss.Style
+	Project      lipgloss.Style
+	Conflict     lipgloss.Style
+	Pull         lipgloss.Style
+	Push         lipgloss.Style
+	Open         lipgloss.Style
+	Closed       lipgloss.Style
+	Chip         lipgloss.Style
+	HeaderBrand  lipgloss.Style
+	HeaderMetric lipgloss.Style
+	FooterKey    lipgloss.Style
+	FooterText   lipgloss.Style
+	ConflictBox  lipgloss.Style
+}
+
+func themeByName(name string) Theme {
+	switch name {
+	case "light":
+		return Theme{
+			Name: "light", Background: lipgloss.Color("#F7F8FA"), Surface: lipgloss.Color("#FFFFFF"), SurfaceAlt: lipgloss.Color("#EEF2F7"),
+			Border: lipgloss.Color("#CBD5E1"), Text: lipgloss.Color("#18212F"), Muted: lipgloss.Color("#64748B"), Accent: lipgloss.Color("#2563EB"),
+			Epic: lipgloss.Color("#7C3AED"), Issue: lipgloss.Color("#0891B2"), Milestone: lipgloss.Color("#B45309"), Project: lipgloss.Color("#0F766E"),
+			Open: lipgloss.Color("#15803D"), Closed: lipgloss.Color("#64748B"), Push: lipgloss.Color("#2563EB"), Pull: lipgloss.Color("#7C3AED"),
+			Conflict: lipgloss.Color("#DC2626"), Success: lipgloss.Color("#15803D"), Danger: lipgloss.Color("#DC2626"),
+		}
+	default:
+		return Theme{
+			Name: "dark", Background: lipgloss.Color("#0B1020"), Surface: lipgloss.Color("#121A2B"), SurfaceAlt: lipgloss.Color("#1A253A"),
+			Border: lipgloss.Color("#334155"), Text: lipgloss.Color("#E5E7EB"), Muted: lipgloss.Color("#8290A6"), Accent: lipgloss.Color("#38BDF8"),
+			Epic: lipgloss.Color("#C084FC"), Issue: lipgloss.Color("#22D3EE"), Milestone: lipgloss.Color("#FBBF24"), Project: lipgloss.Color("#2DD4BF"),
+			Open: lipgloss.Color("#4ADE80"), Closed: lipgloss.Color("#94A3B8"), Push: lipgloss.Color("#60A5FA"), Pull: lipgloss.Color("#C084FC"),
+			Conflict: lipgloss.Color("#FB7185"), Success: lipgloss.Color("#4ADE80"), Danger: lipgloss.Color("#FB7185"),
+		}
+	}
+}
+
+func stylesFor(t Theme) Styles {
+	return Styles{
+		Panel:        lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
+		ActivePanel:  lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(0, 1),
+		Tab:          lipgloss.NewStyle().Foreground(t.Muted).Padding(0, 1),
+		ActiveTab:    lipgloss.NewStyle().Foreground(t.Accent).Bold(true).Padding(0, 1),
+		Selected:     lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Bold(true),
+		Muted:        lipgloss.NewStyle().Foreground(t.Muted),
+		Title:        lipgloss.NewStyle().Foreground(t.Text).Bold(true),
+		Heading:      lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		Search:       lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		Status:       lipgloss.NewStyle().Foreground(t.Muted),
+		Error:        lipgloss.NewStyle().Foreground(t.Danger).Bold(true),
+		Epic:         lipgloss.NewStyle().Foreground(t.Epic).Bold(true),
+		Issue:        lipgloss.NewStyle().Foreground(t.Issue).Bold(true),
+		Milestone:    lipgloss.NewStyle().Foreground(t.Milestone).Bold(true),
+		Project:      lipgloss.NewStyle().Foreground(t.Project).Bold(true),
+		Conflict:     lipgloss.NewStyle().Foreground(t.Conflict).Bold(true),
+		Pull:         lipgloss.NewStyle().Foreground(t.Pull).Bold(true),
+		Push:         lipgloss.NewStyle().Foreground(t.Push).Bold(true),
+		Open:         lipgloss.NewStyle().Foreground(t.Open).Bold(true),
+		Closed:       lipgloss.NewStyle().Foreground(t.Closed),
+		Chip:         lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Padding(0, 1),
+		HeaderBrand:  lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		HeaderMetric: lipgloss.NewStyle().Foreground(t.Muted),
+		FooterKey:    lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
+		FooterText:   lipgloss.NewStyle().Foreground(t.Muted),
+		ConflictBox:  lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Conflict).Padding(0, 1),
+	}
+}

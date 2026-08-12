@@ -508,7 +508,17 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 
 func (c *Client) ResolveUsers(ctx context.Context, usernames []string) ([]string, error) {
 	ids := make([]string, 0, len(usernames))
+	seen := make(map[string]struct{}, len(usernames))
 	for _, u := range usernames {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		key := strings.ToLower(u)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
 		id, err := c.resolveUser(ctx, u)
 		if err != nil {
 			return nil, err

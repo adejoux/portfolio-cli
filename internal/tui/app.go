@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -32,6 +33,7 @@ const (
 type Options struct {
 	ConfigPath string
 	Remote     string
+	Theme      string
 }
 
 type Model struct {
@@ -66,6 +68,10 @@ type Model struct {
 
 	syncChanges []portfoliosync.Change
 	resolutions map[string]portfoliosync.ConflictPolicy
+
+	theme        Theme
+	styles       Styles
+	narrowDetail bool
 }
 
 type row struct {
@@ -82,6 +88,7 @@ type row struct {
 	Milestone   string
 	Labels      []string
 	RemoteRef   string
+	RemoteURL   string
 	Action      portfoliosync.Action
 	Fields      []string
 	Synthetic   bool
@@ -133,7 +140,9 @@ func Run(opts Options) error {
 		expanded:      map[string]bool{},
 		resolutions:   map[string]portfoliosync.ConflictPolicy{},
 		status:        "Loading portfolio…",
+		theme:         themeByName(opts.Theme),
 	}
+	m.styles = stylesFor(m.theme)
 	_, err = tea.NewProgram(m).Run()
 	return err
 }
@@ -247,6 +256,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cursor--
 			m.detailOffset = 0
 		}
+	case "ctrl+d", "pgdown":
+		m.detailOffset += max(1, m.height/3)
+	case "ctrl+u", "pgup":
+		m.detailOffset = max(0, m.detailOffset-max(1, m.height/3))
 	case "g", "home":
 		m.cursor = 0
 	case "G", "shift+g", "end":
@@ -255,7 +268,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "h", "left":
 		m.setExpanded(false)
-	case "l", "right", "enter":
+	case "enter":
+		if m.width < 80 {
+			m.narrowDetail = true
+		} else {
+			m.setExpanded(true)
+		}
+	case "l", "right":
 		if m.page == PageSync && key == "l" {
 			m.resolveSelected(portfoliosync.ConflictLocal)
 		} else {
@@ -275,7 +294,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.searching = true
 		m.query = ""
 	case "esc":
-		if m.query != "" {
+		if m.narrowDetail {
+			m.narrowDetail = false
+		} else if m.query != "" {
 			m.query = ""
 			m.rebuildRows()
 		}
@@ -321,47 +342,78 @@ func (m Model) render() string {
 	if h <= 0 {
 		h = 30
 	}
-	leftW := max(30, min(48, w/3))
-	rightW := max(30, w-leftW-3)
 	bodyH := max(8, h-5)
-
 	header := m.renderHeader(w)
-	left := panelStyle.Width(leftW).Height(bodyH).Render(m.renderList(leftW-2, bodyH-2))
-	right := panelStyle.Width(rightW).Height(bodyH).Render(m.renderDetails(rightW-2, bodyH-2))
-	body := lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
-	status := m.renderStatus(w)
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, status)
+
+	var body string
+	if w < 80 {
+		if m.narrowDetail {
+			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderDetails(max(18, w-6), bodyH-2))
+		} else {
+			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
+		}
+	} else {
+		leftW := max(30, min(48, w*2/5))
+		rightW := max(30, w-leftW-3)
+		left := m.styles.ActivePanel.Width(leftW).Height(bodyH).Render(m.renderList(leftW-2, bodyH-2))
+		right := m.styles.Panel.Width(rightW).Height(bodyH).Render(m.renderDetails(rightW-2, bodyH-2))
+		body = lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
+	}
+	footer := m.renderFooter(w)
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
 
 func (m Model) renderHeader(width int) string {
+	brand := m.styles.HeaderBrand.Render("Portfolio")
+	remote := m.remote
+	if remote == "" {
+		remote = "local"
+	}
+	metricText := fmt.Sprintf("%s  │  %d epics  │  %d issues  │  %d milestones", remote, len(m.epics), len(m.issues), len(m.milestones))
+	if width < 80 {
+		metricText = fmt.Sprintf("%dE %dI %dM", len(m.epics), len(m.issues), len(m.milestones))
+	}
+	metrics := m.styles.HeaderMetric.Render(metricText)
+	state := m.styles.Status.Render("● local")
+	if len(m.syncChanges) > 0 {
+		if countNonNoop(m.syncChanges) == 0 {
+			state = m.styles.Open.Render("● synced")
+		} else {
+			state = m.styles.Push.Render(fmt.Sprintf("● %d pending", countNonNoop(m.syncChanges)))
+		}
+	}
+	top := brand + "  " + metrics
+	gap := max(1, width-lipgloss.Width(top)-lipgloss.Width(state))
+	top += strings.Repeat(" ", gap) + state
+
 	tabs := []string{"1 Portfolio", "2 Milestones", "3 Projects", "4 Sync"}
+	if width < 80 {
+		tabs = []string{"1 Portfolio", "2 Miles", "3 Projects", "4 Sync"}
+	}
 	parts := make([]string, len(tabs))
 	for i, tab := range tabs {
-		style := tabStyle
+		style := m.styles.Tab
 		if int(m.page) == i {
-			style = activeTabStyle
+			style = m.styles.ActiveTab
 		}
 		parts[i] = style.Render(tab)
 	}
-	left := strings.Join(parts, " ")
-	right := "[/ search] [? help]"
-	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
-	return left + strings.Repeat(" ", gap) + mutedStyle.Render(right)
+	return lipgloss.JoinVertical(lipgloss.Left, top, strings.Join(parts, " "))
 }
 
 func (m Model) renderList(width, height int) string {
 	if m.searching {
-		return searchStyle.Render("Search: "+m.query+"_") + "\n" + m.renderRows(width, height-1)
+		return m.styles.Search.Render("Search: "+m.query+"_") + "\n" + m.renderRows(width, height-1)
 	}
 	if m.query != "" {
-		return mutedStyle.Render("Filter: "+m.query+"  [esc clear]") + "\n" + m.renderRows(width, height-1)
+		return m.styles.Muted.Render("Filter: "+m.query+"  [esc clear]") + "\n" + m.renderRows(width, height-1)
 	}
 	return m.renderRows(width, height)
 }
 
 func (m Model) renderRows(width, height int) string {
 	if len(m.rows) == 0 {
-		return mutedStyle.Render("No items")
+		return m.styles.Muted.Render("No items")
 	}
 	start := 0
 	if m.cursor >= height {
@@ -371,21 +423,26 @@ func (m Model) renderRows(width, height int) string {
 	lines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		r := m.rows[i]
-		prefix := strings.Repeat("  ", r.Depth)
+		indent := strings.Repeat("  ", r.Depth)
+		branch := "  "
 		if r.Expandable {
 			if r.Expanded {
-				prefix += "▾ "
+				branch = "▾ "
 			} else {
-				prefix += "▸ "
+				branch = "▸ "
 			}
-		} else {
-			prefix += "  "
+		} else if r.Depth > 0 {
+			branch = "└─"
 		}
-		kind := kindBadge(r)
-		line := prefix + kind + " " + r.Title
-		line = truncate(line, width)
+		icon := m.kindSymbol(r)
+		line := indent + branch + " " + icon + " " + r.Title
+		if r.State != "" {
+			line += "  " + m.stateBadge(r.State)
+		}
+		line = truncateANSI(line, width)
 		if i == m.cursor {
-			line = selectedStyle.Width(width).Render(line)
+			plainPad := max(0, width-lipgloss.Width(line)-2)
+			line = m.styles.Selected.Width(width).Render("▌ " + line + strings.Repeat(" ", plainPad))
 		}
 		lines = append(lines, line)
 	}
@@ -395,64 +452,137 @@ func (m Model) renderRows(width, height int) string {
 func (m Model) renderDetails(width, height int) string {
 	r, ok := m.selected()
 	if !ok {
-		return mutedStyle.Render("Select an item")
+		return m.styles.Muted.Render("Select an item")
+	}
+	if r.Action == portfoliosync.ActionConflict {
+		return m.renderConflictDetails(r, width, height)
 	}
 	var lines []string
-	lines = append(lines, titleStyle.Render(r.Title))
+	lines = append(lines, m.styles.Title.Render(r.Title), strings.Repeat("─", max(4, min(width, 44))))
+	meta := []string{}
 	if r.Kind != "" {
-		lines = append(lines, fmt.Sprintf("Type: %s", r.Kind))
+		meta = append(meta, m.kindLabel(r.Kind))
 	}
 	if r.State != "" {
-		lines = append(lines, fmt.Sprintf("State: %s", r.State))
-	}
-	if r.ID != "" {
-		lines = append(lines, fmt.Sprintf("ID: %s", r.ID))
-	}
-	if r.Project != "" {
-		lines = append(lines, fmt.Sprintf("Project: %s", r.Project))
+		meta = append(meta, m.stateBadge(r.State))
 	}
 	if r.Milestone != "" {
-		lines = append(lines, fmt.Sprintf("Milestone: %s", r.Milestone))
+		meta = append(meta, m.styles.Milestone.Render("◆ "+r.Milestone))
+	}
+	if len(meta) > 0 {
+		lines = append(lines, strings.Join(meta, "  "))
+	}
+	if r.ID != "" {
+		lines = append(lines, m.styles.Muted.Render("ID  ")+r.ID)
+	}
+	if r.Project != "" {
+		lines = append(lines, m.styles.Muted.Render("Project  ")+r.Project)
 	}
 	if len(r.Labels) > 0 {
-		lines = append(lines, fmt.Sprintf("Labels: %s", strings.Join(r.Labels, ", ")))
+		chips := make([]string, 0, len(r.Labels))
+		for _, l := range r.Labels {
+			chips = append(chips, m.styles.Chip.Render(l))
+		}
+		lines = append(lines, "", m.styles.Heading.Render("Labels"), strings.Join(chips, " "))
 	}
 	if r.RemoteRef != "" {
-		lines = append(lines, fmt.Sprintf("GitLab: %s", r.RemoteRef))
+		label := "↗ " + r.RemoteRef
+		if r.RemoteURL != "" {
+			label = osc8(r.RemoteURL, label)
+		}
+		lines = append(lines, "", m.styles.Heading.Render("GitLab"), m.styles.Pull.Render(label))
 	}
 	if r.Action != "" {
-		lines = append(lines, fmt.Sprintf("Sync: %s", r.Action))
+		lines = append(lines, "", m.styles.Heading.Render("Sync"), syncBadge(m.styles, r.Action))
 		if len(r.Fields) > 0 {
-			lines = append(lines, fmt.Sprintf("Changes: %s", strings.Join(r.Fields, ", ")))
-		}
-		if r.Action == portfoliosync.ActionConflict {
-			choice := "unresolved"
-			if p := m.resolutions[r.ID]; p != "" {
-				choice = string(p)
-			}
-			lines = append(lines, "Resolution: "+choice, "", "l = local wins   r = GitLab wins")
+			lines = append(lines, m.styles.Muted.Render("Changed: ")+strings.Join(r.Fields, ", "))
 		}
 	}
 	if r.Path != "" {
-		lines = append(lines, fmt.Sprintf("File: %s", r.Path))
+		path := r.Path
+		if abs, err := filepath.Abs(path); err == nil {
+			path = osc8("file://"+abs, path)
+		}
+		lines = append(lines, "", m.styles.Muted.Render("File  ")+path)
 	}
 	if r.Description != "" {
-		lines = append(lines, "", headingStyle.Render("Description"), wrapPlain(r.Description, width))
+		lines = append(lines, "", m.styles.Heading.Render("Description"), wrapPlain(r.Description, width))
 	}
-	text := strings.Join(lines, "\n")
-	return cropLinesFrom(text, m.detailOffset, height)
+	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
-func (m Model) renderStatus(width int) string {
-	status := m.status
-	if m.busy {
-		status = "◌ " + status
+func (m Model) renderConflictDetails(r row, width, height int) string {
+	choice := "unresolved"
+	if p := m.resolutions[r.ID]; p != "" {
+		choice = string(p)
 	}
+	lines := []string{m.styles.Conflict.Render("! CONFLICT"), m.styles.Title.Render(r.Title), strings.Repeat("─", max(4, min(width, 44)))}
+	if len(r.Fields) > 0 {
+		lines = append(lines, "", m.styles.Heading.Render("Fields changed on both sides"), strings.Join(r.Fields, ", "))
+	}
+	colW := max(12, (width-3)/2)
+	local := m.styles.ConflictBox.Width(colW).Render(m.styles.Heading.Render("LOCAL") + "\n" + conflictLocalSummary(r, colW-2))
+	remote := m.styles.ConflictBox.Width(colW).Render(m.styles.Heading.Render("GITLAB") + "\n" + m.styles.Muted.Render("Remote values changed.\nChoose remote to pull them."))
+	if width >= 56 {
+		lines = append(lines, "", lipgloss.JoinHorizontal(lipgloss.Top, local, " ", remote))
+	} else {
+		lines = append(lines, "", local, remote)
+	}
+	lines = append(lines, "", "Resolution: "+m.styles.Conflict.Render(choice), m.styles.FooterKey.Render("l")+" local wins   "+m.styles.FooterKey.Render("r")+" GitLab wins   "+m.styles.FooterKey.Render("S")+" apply")
+	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+}
+
+func conflictLocalSummary(r row, width int) string {
+	parts := []string{}
+	if r.State != "" {
+		parts = append(parts, "state: "+r.State)
+	}
+	if r.Project != "" {
+		parts = append(parts, "project: "+r.Project)
+	}
+	if r.Milestone != "" {
+		parts = append(parts, "milestone: "+r.Milestone)
+	}
+	if len(r.Labels) > 0 {
+		parts = append(parts, "labels: "+strings.Join(r.Labels, ", "))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "Local work item")
+	}
+	return wrapPlain(strings.Join(parts, "\n"), width)
+}
+
+func (m Model) renderFooter(width int) string {
 	if m.err != nil {
-		status = "ERROR: " + m.err.Error()
-		return errorStyle.Width(width).Render(truncate(status, width))
+		return m.styles.Error.Width(width).Render(truncate("ERROR: "+m.err.Error(), width))
 	}
-	return statusStyle.Width(width).Render(truncate(status, width))
+	if m.busy {
+		return m.styles.Status.Width(width).Render(truncate("◌ "+m.status, width))
+	}
+	var pairs [][2]string
+	if m.width < 80 && m.narrowDetail {
+		pairs = [][2]string{{"esc", "list"}, {"e", "edit"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+	} else if m.page == PageSync {
+		pairs = [][2]string{{"j/k", "navigate"}, {"l", "local"}, {"r", "GitLab"}, {"s", "plan"}, {"S", "apply"}, {"q", "quit"}}
+	} else {
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"enter", "details"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"?", "help"}, {"q", "quit"}}
+	}
+	chunks := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		chunks = append(chunks, m.styles.FooterKey.Render(p[0])+" "+m.styles.FooterText.Render(p[1]))
+	}
+	footer := strings.Join(chunks, "   ")
+	if m.status != "" && width-lipgloss.Width(footer) > 24 {
+		footer += strings.Repeat(" ", max(1, width-lipgloss.Width(footer)-lipgloss.Width(m.status))) + m.styles.Status.Render(m.status)
+	}
+	return truncateANSI(footer, width)
+}
+
+func (m Model) stateBadge(state string) string {
+	if strings.EqualFold(state, "closed") {
+		return m.styles.Closed.Render("✓ CLOSED")
+	}
+	return m.styles.Open.Render("● OPEN")
 }
 
 func (m *Model) rebuildRows() {
@@ -562,7 +692,11 @@ func (m Model) projectRows() []row {
 			}
 		}
 		expanded := m.expandedValue(key, true)
-		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.GitLab.Path, Expandable: len(issues) > 0, Expanded: expanded})
+		remoteURL := ""
+		if rcfg, ok := m.cfg.Remotes[project.GitLab.Remote]; ok && rcfg.URL != "" && project.GitLab.Path != "" {
+			remoteURL = strings.TrimRight(rcfg.URL, "/") + "/" + strings.TrimLeft(project.GitLab.Path, "/")
+		}
+		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.GitLab.Path, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded})
 		if expanded {
 			for _, issue := range issues {
 				out = append(out, workItemRow(issue, 1, false, false, m.remote))
@@ -588,10 +722,10 @@ func (m Model) syncRows() []row {
 		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields}
 		if item := m.findWorkItem(c.ID); item != nil {
 			base := workItemRow(item, 0, false, false, m.remote)
-			r.Path, r.Description, r.State, r.Project, r.Milestone, r.Labels, r.RemoteRef = base.Path, base.Description, base.State, base.Project, base.Milestone, base.Labels, base.RemoteRef
+			r.Path, r.Description, r.State, r.Project, r.Milestone, r.Labels, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.Project, base.Milestone, base.Labels, base.RemoteRef, base.RemoteURL
 		} else if milestone := m.findMilestone(c.ID); milestone != nil {
 			base := milestoneRow(milestone, 0, false, false, m.remote)
-			r.Path, r.Description, r.State, r.RemoteRef = base.Path, base.Description, base.State, base.RemoteRef
+			r.Path, r.Description, r.State, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.RemoteRef, base.RemoteURL
 		}
 		out = append(out, r)
 	}
@@ -721,12 +855,12 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 
 func workItemRow(item *domain.WorkItem, depth int, expandable, expanded bool, remote string) row {
 	ref := item.Remotes[remote]
-	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Project: item.Project, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference}
+	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Project: item.Project, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference, RemoteURL: ref.URL}
 }
 
 func milestoneRow(item *domain.Milestone, depth int, expandable, expanded bool, remote string) row {
 	ref := item.Remotes[remote]
-	return row{ID: item.ID, Kind: domain.KindMilestone, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, RemoteRef: ref.Reference}
+	return row{ID: item.ID, Kind: domain.KindMilestone, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, RemoteRef: ref.Reference, RemoteURL: ref.URL}
 }
 
 func expansionKey(r row) string {
@@ -779,29 +913,68 @@ func syncRank(a portfoliosync.Action) int {
 	}
 }
 
-func kindBadge(r row) string {
+func (m Model) kindSymbol(r row) string {
 	if r.Action != "" {
 		switch r.Action {
 		case portfoliosync.ActionConflict:
-			return conflictStyle.Render("!")
+			return m.styles.Conflict.Render("!")
 		case portfoliosync.ActionPull:
-			return pullStyle.Render("↓")
+			return m.styles.Pull.Render("↓")
 		case portfoliosync.ActionCreate, portfoliosync.ActionUpdate, portfoliosync.ActionClose:
-			return pushStyle.Render("↑")
+			return m.styles.Push.Render("↑")
 		}
 	}
 	switch r.Kind {
 	case domain.KindEpic:
-		return epicStyle.Render("E")
+		return m.styles.Epic.Render("◈")
 	case domain.KindIssue:
-		return issueStyle.Render("I")
+		return m.styles.Issue.Render("●")
 	case domain.KindMilestone:
-		return milestoneStyle.Render("M")
+		return m.styles.Milestone.Render("◆")
 	case "project":
-		return projectStyle.Render("P")
+		return m.styles.Project.Render("▣")
 	default:
-		return mutedStyle.Render("·")
+		return m.styles.Muted.Render("·")
 	}
+}
+
+func (m Model) kindLabel(k domain.Kind) string {
+	switch k {
+	case domain.KindEpic:
+		return m.styles.Epic.Render("◈ EPIC")
+	case domain.KindIssue:
+		return m.styles.Issue.Render("● ISSUE")
+	case domain.KindMilestone:
+		return m.styles.Milestone.Render("◆ MILESTONE")
+	case "project":
+		return m.styles.Project.Render("▣ PROJECT")
+	default:
+		return string(k)
+	}
+}
+
+func syncBadge(s Styles, a portfoliosync.Action) string {
+	switch a {
+	case portfoliosync.ActionConflict:
+		return s.Conflict.Render("! CONFLICT")
+	case portfoliosync.ActionPull:
+		return s.Pull.Render("↓ PULL")
+	case portfoliosync.ActionCreate:
+		return s.Push.Render("↑ CREATE")
+	case portfoliosync.ActionUpdate:
+		return s.Push.Render("↑ UPDATE")
+	case portfoliosync.ActionClose:
+		return s.Push.Render("↑ CLOSE")
+	default:
+		return s.Muted.Render("= SYNCED")
+	}
+}
+
+func osc8(url, text string) string {
+	if strings.TrimSpace(url) == "" {
+		return text
+	}
+	return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\"
 }
 
 func wrapPlain(s string, width int) string {
@@ -855,6 +1028,16 @@ func truncate(s string, width int) string {
 	return string(runes) + "…"
 }
 
+func truncateANSI(s string, width int) string {
+	if width <= 0 || lipgloss.Width(s) <= width {
+		return s
+	}
+	// Lip Gloss Width ignores ANSI/OSC escape sequences. Truncating rich strings
+	// rune-by-rune is unsafe, so preserve the prefix and let the panel clip the
+	// occasional long styled line. Plain strings still use truncate().
+	return s
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a
@@ -867,23 +1050,3 @@ func max(a, b int) int {
 	}
 	return b
 }
-
-var (
-	panelStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
-	tabStyle       = lipgloss.NewStyle().Padding(0, 1)
-	activeTabStyle = lipgloss.NewStyle().Bold(true).Underline(true).Padding(0, 1)
-	selectedStyle  = lipgloss.NewStyle().Reverse(true)
-	mutedStyle     = lipgloss.NewStyle().Faint(true)
-	titleStyle     = lipgloss.NewStyle().Bold(true)
-	headingStyle   = lipgloss.NewStyle().Bold(true).Underline(true)
-	searchStyle    = lipgloss.NewStyle().Bold(true)
-	statusStyle    = lipgloss.NewStyle().Faint(true)
-	errorStyle     = lipgloss.NewStyle().Bold(true)
-	epicStyle      = lipgloss.NewStyle().Bold(true)
-	issueStyle     = lipgloss.NewStyle()
-	milestoneStyle = lipgloss.NewStyle().Underline(true)
-	projectStyle   = lipgloss.NewStyle().Italic(true)
-	conflictStyle  = lipgloss.NewStyle().Bold(true)
-	pullStyle      = lipgloss.NewStyle().Bold(true)
-	pushStyle      = lipgloss.NewStyle().Bold(true)
-)
