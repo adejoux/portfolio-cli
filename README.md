@@ -779,3 +779,15 @@ Managed Markdown descriptions are normalized before diffing and checksumming.
 `LF`/`CRLF` differences and trailing newline characters no longer create false
 GitLab sync differences. This is especially important for imported milestones,
 because the local Markdown repository always writes a final newline.
+
+
+### Responsive list panel sizing
+
+The list pane is no longer capped at 48 columns. On wide terminals it uses
+roughly 40% of the available terminal width and the detail pane uses the rest.
+Panel borders and horizontal padding are included in the width calculation so
+the composed Lip Gloss layout cannot accidentally exceed the terminal width.
+
+Every list row also reserves a two-column selection gutter, even when it is not
+selected. Moving the cursor therefore cannot push a right-aligned `OPEN` /
+`CLOSED` badge onto a second terminal line.

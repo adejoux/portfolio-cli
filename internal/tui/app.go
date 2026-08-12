@@ -748,11 +748,24 @@ func (m Model) render() string {
 			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
 		}
 	} else {
-		leftW := max(30, min(48, w*2/5))
-		rightW := max(30, w-leftW-3)
-		left := m.styles.ActivePanel.Width(leftW).Height(bodyH).Render(m.renderList(leftW-2, bodyH-2))
-		right := m.styles.Panel.Width(rightW).Height(bodyH).Render(m.renderDetails(rightW-2, bodyH-2))
-		body = lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
+		// Width() in Lip Gloss applies to the content box. Our panels add one
+		// column of padding and one border on each side (4 columns total).
+		// Compute outer widths first so the joined panels never exceed the
+		// terminal width and let the list grow with the terminal.
+		const panelFrame = 4
+		const panelGap = 1
+		available := max(60, w-panelGap)
+		leftOuter := max(36, available*2/5)
+		rightOuter := max(36, available-leftOuter)
+		if leftOuter+rightOuter > available {
+			rightOuter = max(30, available-leftOuter)
+		}
+		leftInner := max(20, leftOuter-panelFrame)
+		rightInner := max(20, rightOuter-panelFrame)
+
+		left := m.styles.ActivePanel.Width(leftInner).Height(bodyH).Render(m.renderList(leftInner, bodyH-2))
+		right := m.styles.Panel.Width(rightInner).Height(bodyH).Render(m.renderDetails(rightInner, bodyH-2))
+		body = lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", panelGap), right)
 	}
 	footer := m.renderFooter(w)
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
@@ -817,10 +830,15 @@ func (m Model) renderRows(width, height int) string {
 	end := min(len(m.rows), start+height)
 	lines := make([]string, 0, end-start)
 
-	// Status visibility is a property of the complete list, not of an
-	// individual row or viewport. This prevents OPEN/CLOSED from appearing
-	// and disappearing while scrolling.
-	showStatus := m.canShowStatusForAllRows(width)
+	// Reserve a two-column selection gutter for every row. This keeps the
+	// physical row width stable when the cursor moves and prevents "▌ " from
+	// pushing a right-aligned status onto the next terminal line.
+	const selectionGutter = 2
+	contentWidth := max(1, width-selectionGutter)
+
+	// Status visibility is global for the complete list and based on the real
+	// content width of the list panel.
+	showStatus := m.canShowStatusForAllRows(contentWidth)
 
 	for i := start; i < end; i++ {
 		r := m.rows[i]
@@ -849,36 +867,49 @@ func (m Model) renderRows(width, height int) string {
 			reserved = lipgloss.Width(status) + 2
 		}
 
-		titleWidth := width - lipgloss.Width(prefix) - reserved
+		titleWidth := contentWidth - lipgloss.Width(prefix) - reserved
 		if titleWidth < 1 {
 			titleWidth = 1
 		}
-		title := truncateANSI(r.Title, titleWidth)
+		// Titles are plain text here, so use the real truncator instead of the
+		// ANSI-preserving fallback.
+		title := truncate(r.Title, titleWidth)
 		line := prefix + title
 
 		if status != "" {
-			gap := width - lipgloss.Width(line) - lipgloss.Width(status)
+			gap := contentWidth - lipgloss.Width(line) - lipgloss.Width(status)
 			if gap < 1 {
 				gap = 1
 			}
 			line += strings.Repeat(" ", gap) + status
 		}
 
-		if lipgloss.Width(line) > width {
-			line = truncateANSI(line, width)
+		// The content portion must always fit before the selection gutter.
+		if lipgloss.Width(line) > contentWidth {
+			// This should only happen with an unexpectedly wide styled prefix.
+			// In that case drop the status globally for this render and keep the
+			// title usable rather than allowing a physical wrap.
+			status = ""
+			titleWidth = max(1, contentWidth-lipgloss.Width(prefix))
+			line = prefix + truncate(r.Title, titleWidth)
 		}
+
+		gutter := "  "
+		if i == m.cursor {
+			gutter = m.styles.Selected.Render("▌ ")
+		}
+		pad := max(0, contentWidth-lipgloss.Width(line))
+		full := gutter + line + strings.Repeat(" ", pad)
 
 		if i == m.cursor {
-			pad := max(0, width-lipgloss.Width(line)-2)
-			line = m.styles.Selected.Width(width).Render("▌ " + line + strings.Repeat(" ", pad))
+			full = m.styles.Selected.Width(width).Render(full)
 		}
-
-		lines = append(lines, line)
+		lines = append(lines, full)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (m Model) canShowStatusForAllRows(width int) bool {
+func (m Model) canShowStatusForAllRows(contentWidth int) bool {
 	const minTitleWidth = 24
 	const statusSpacing = 2
 
@@ -886,13 +917,17 @@ func (m Model) canShowStatusForAllRows(width int) bool {
 		if r.State == "" {
 			continue
 		}
-
-		indentWidth := r.Depth * 2
-		// branch + separating space + kind symbol + separating space.
-		prefixWidth := indentWidth + 2 + 1 + 1 + 1
+		indent := strings.Repeat("  ", r.Depth)
+		branch := "  "
+		if r.Expandable {
+			branch = "▸ "
+		} else if r.Depth > 0 {
+			branch = "└─"
+		}
+		prefix := indent + branch + " " + m.kindSymbol(r) + " "
 		statusWidth := lipgloss.Width(m.stateBadge(r.State))
 
-		if width-prefixWidth-statusSpacing-statusWidth < minTitleWidth {
+		if contentWidth-lipgloss.Width(prefix)-statusSpacing-statusWidth < minTitleWidth {
 			return false
 		}
 	}
