@@ -630,6 +630,14 @@ The TUI uses a dark theme by default and is designed for modern terminals such a
 portfolio tui --remote gitlab-main --theme light
 ```
 
+Descriptions are rendered as Markdown with Glamour v2 by default, including headings, lists, tables, fenced code blocks and OSC 8 hyperlinks in terminals such as Ghostty. The renderer follows the TUI light/dark theme and reflows automatically when the detail pane width changes. To fall back to plain wrapped text:
+
+```bash
+portfolio tui --remote gitlab-main --markdown plain
+```
+
+The default is equivalent to `--markdown glamour`.
+
 Main views:
 
 - `1` Portfolio hierarchy (epics and issues)

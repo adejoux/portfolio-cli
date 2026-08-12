@@ -1092,6 +1092,7 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 func newTUICmd() *cobra.Command {
 	var remote string
 	var theme string
+	var markdownMode string
 	cmd := &cobra.Command{
 		Use:   "tui",
 		Short: "Explore and synchronize the portfolio interactively",
@@ -1101,11 +1102,17 @@ func newTUICmd() *cobra.Command {
 			default:
 				return fmt.Errorf("invalid TUI theme %q: expected dark or light", theme)
 			}
-			return portfoliotui.Run(portfoliotui.Options{ConfigPath: configPath, Remote: remote, Theme: theme})
+			switch markdownMode {
+			case "glamour", "plain":
+			default:
+				return fmt.Errorf("invalid TUI markdown mode %q: expected glamour or plain", markdownMode)
+			}
+			return portfoliotui.Run(portfoliotui.Options{ConfigPath: configPath, Remote: remote, Theme: theme, Markdown: markdownMode})
 		},
 	}
 	cmd.Flags().StringVar(&remote, "remote", "", "remote name used by the sync view")
 	cmd.Flags().StringVar(&theme, "theme", "dark", "TUI theme: dark or light")
+	cmd.Flags().StringVar(&markdownMode, "markdown", "glamour", "Markdown renderer for descriptions: glamour or plain")
 	return cmd
 }
 

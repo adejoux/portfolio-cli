@@ -34,6 +34,7 @@ type Options struct {
 	ConfigPath string
 	Remote     string
 	Theme      string
+	Markdown   string
 }
 
 type Model struct {
@@ -69,9 +70,11 @@ type Model struct {
 	syncChanges []portfoliosync.Change
 	resolutions map[string]portfoliosync.ConflictPolicy
 
-	theme        Theme
-	styles       Styles
-	narrowDetail bool
+	theme            Theme
+	styles           Styles
+	markdownMode     MarkdownMode
+	markdownRenderer *MarkdownRenderer
+	narrowDetail     bool
 }
 
 type row struct {
@@ -119,6 +122,10 @@ func Run(opts Options) error {
 	if err != nil {
 		return err
 	}
+	markdownMode, err := parseMarkdownMode(opts.Markdown)
+	if err != nil {
+		return err
+	}
 	remote, err := selectRemote(cfg, opts.Remote)
 	if err != nil && len(cfg.Remotes) > 0 {
 		return err
@@ -128,19 +135,21 @@ func Run(opts Options) error {
 	projects := markdown.NewProjectRepository(cfg)
 	store := portfoliosync.NewStore(cfg.Storage.Root)
 	m := Model{
-		cfg:           cfg,
-		configPath:    opts.ConfigPath,
-		remote:        remote,
-		itemsRepo:     items,
-		projectRepo:   projects,
-		milestoneRepo: markdown.NewMilestoneRepository(cfg),
-		store:         store,
-		applier:       portfoliosync.NewApplier(cfg, items, projects, store),
-		page:          PagePortfolio,
-		expanded:      map[string]bool{},
-		resolutions:   map[string]portfoliosync.ConflictPolicy{},
-		status:        "Loading portfolio…",
-		theme:         themeByName(opts.Theme),
+		cfg:              cfg,
+		configPath:       opts.ConfigPath,
+		remote:           remote,
+		itemsRepo:        items,
+		projectRepo:      projects,
+		milestoneRepo:    markdown.NewMilestoneRepository(cfg),
+		store:            store,
+		applier:          portfoliosync.NewApplier(cfg, items, projects, store),
+		page:             PagePortfolio,
+		expanded:         map[string]bool{},
+		resolutions:      map[string]portfoliosync.ConflictPolicy{},
+		status:           "Loading portfolio…",
+		theme:            themeByName(opts.Theme),
+		markdownMode:     markdownMode,
+		markdownRenderer: NewMarkdownRenderer(),
 	}
 	m.styles = stylesFor(m.theme)
 	_, err = tea.NewProgram(m).Run()
@@ -506,7 +515,8 @@ func (m Model) renderDetails(width, height int) string {
 		lines = append(lines, "", m.styles.Muted.Render("File  ")+path)
 	}
 	if r.Description != "" {
-		lines = append(lines, "", m.styles.Heading.Render("Description"), wrapPlain(r.Description, width))
+		description := m.markdownRenderer.Render(r.ID, r.Description, max(20, width-2), m.theme.Name, m.markdownMode)
+		lines = append(lines, "", m.styles.Heading.Render("Description"), description)
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }
