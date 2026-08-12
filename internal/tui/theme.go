@@ -55,6 +55,10 @@ type Styles struct {
 	FooterKey    lipgloss.Style
 	FooterText   lipgloss.Style
 	ConflictBox  lipgloss.Style
+	DiffBox      lipgloss.Style
+	DiffAdd      lipgloss.Style
+	DiffRemove   lipgloss.Style
+	DiffContext  lipgloss.Style
 }
 
 func themeByName(name string) Theme {
@@ -106,5 +110,9 @@ func stylesFor(t Theme) Styles {
 		FooterKey:    lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
 		FooterText:   lipgloss.NewStyle().Foreground(t.Muted),
 		ConflictBox:  lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Conflict).Padding(0, 1),
+		DiffBox:      lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
+		DiffAdd:      lipgloss.NewStyle().Foreground(t.Success),
+		DiffRemove:   lipgloss.NewStyle().Foreground(t.Danger),
+		DiffContext:  lipgloss.NewStyle().Foreground(t.Muted),
 	}
 }

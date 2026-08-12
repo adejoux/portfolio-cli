@@ -26,6 +26,7 @@ type ApplyOptions struct {
 	Force             bool // Deprecated compatibility alias for ConflictLocal.
 	ConflictPolicy    ConflictPolicy
 	ConflictOverrides map[string]ConflictPolicy
+	ItemIDs           []string
 	DebugGraphQL      bool
 	DebugOut          io.Writer
 }
@@ -38,6 +39,18 @@ func (o ApplyOptions) conflictPolicy() ConflictPolicy {
 		return ConflictFail
 	}
 	return o.ConflictPolicy
+}
+
+func (o ApplyOptions) selected(id string) bool {
+	if len(o.ItemIDs) == 0 {
+		return true
+	}
+	for _, candidate := range o.ItemIDs {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (o ApplyOptions) conflictPolicyFor(id string) ConflictPolicy {
@@ -129,6 +142,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	// baseline vs local vs remote.
 	remoteItems := map[string]gitlabremote.WorkItem{}
 	for _, item := range items {
+		if !opts.selected(item.ID) {
+			continue
+		}
 		ref, linked := item.Remotes[remoteName]
 		if !linked || ref.ID == "" {
 			continue
@@ -162,13 +178,16 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		changes[item.ID] = c
 	}
 
-	order, err := topologicalOrder(items)
+	order, err := topologicalApplyOrder(items, opts)
 	if err != nil {
 		return ApplyResult{}, err
 	}
 
 	result := milestoneResult
 	for _, item := range order {
+		if !opts.selected(item.ID) {
+			continue
+		}
 		change := changes[item.ID]
 		if change.Action == ActionNoop {
 			result.Skipped++
@@ -449,6 +468,54 @@ func resolveItemRef(byID map[string]*domain.WorkItem, all []*domain.WorkItem, re
 		}
 	}
 	return nil
+}
+
+func topologicalApplyOrder(items []*domain.WorkItem, opts ApplyOptions) ([]*domain.WorkItem, error) {
+	if len(opts.ItemIDs) == 0 {
+		return topologicalOrder(items)
+	}
+	byID := map[string]*domain.WorkItem{}
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	selected := map[string]bool{}
+	for _, id := range opts.ItemIDs {
+		selected[id] = true
+	}
+	state := map[string]int{}
+	var out []*domain.WorkItem
+	var visit func(*domain.WorkItem) error
+	visit = func(item *domain.WorkItem) error {
+		if state[item.ID] == 2 {
+			return nil
+		}
+		if state[item.ID] == 1 {
+			return fmt.Errorf("cycle detected in selected parent hierarchy at %s", item.ID)
+		}
+		state[item.ID] = 1
+		if item.Parent != "" {
+			parent := resolveItemRef(byID, items, item.Parent)
+			if parent == nil {
+				return fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
+			}
+			if selected[parent.ID] {
+				if err := visit(parent); err != nil {
+					return err
+				}
+			}
+		}
+		state[item.ID] = 2
+		out = append(out, item)
+		return nil
+	}
+	for _, item := range items {
+		if selected[item.ID] {
+			if err := visit(item); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
 }
 
 func topologicalOrder(items []*domain.WorkItem) ([]*domain.WorkItem, error) {

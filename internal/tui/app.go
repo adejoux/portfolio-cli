@@ -18,7 +18,9 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/portfolio"
+	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/example/portfolio-cli/internal/template"
 )
 
 type Page int
@@ -47,6 +49,7 @@ type Model struct {
 	milestoneRepo *markdown.MilestoneRepository
 	store         *portfoliosync.Store
 	applier       *portfoliosync.Applier
+	itemService   *service.Service
 
 	epics      []*domain.WorkItem
 	issues     []*domain.WorkItem
@@ -63,6 +66,7 @@ type Model struct {
 	err          error
 	busy         bool
 	detailOffset int
+	diffView     bool
 
 	searching bool
 	query     string
@@ -75,6 +79,10 @@ type Model struct {
 	markdownMode     MarkdownMode
 	markdownRenderer *MarkdownRenderer
 	narrowDetail     bool
+
+	createForm      *createForm
+	justCreated     *createdItem
+	selectAfterLoad string
 }
 
 type row struct {
@@ -88,12 +96,16 @@ type row struct {
 	Description string
 	State       string
 	Project     string
+	Parent      string
 	Milestone   string
 	Labels      []string
 	RemoteRef   string
 	RemoteURL   string
 	Action      portfoliosync.Action
 	Fields      []string
+	Diffs       []portfoliosync.FieldDiff
+	Local       *portfoliosync.ItemState
+	RemoteState *portfoliosync.ItemState
 	Synthetic   bool
 }
 
@@ -111,8 +123,9 @@ type syncPlanMsg struct {
 }
 
 type syncApplyMsg struct {
-	result portfoliosync.ApplyResult
-	err    error
+	result     portfoliosync.ApplyResult
+	selectedID string
+	err        error
 }
 
 type editorFinishedMsg struct{ err error }
@@ -143,6 +156,7 @@ func Run(opts Options) error {
 		milestoneRepo:    markdown.NewMilestoneRepository(cfg),
 		store:            store,
 		applier:          portfoliosync.NewApplier(cfg, items, projects, store),
+		itemService:      service.New(items, projects, template.New(cfg)),
 		page:             PagePortfolio,
 		expanded:         map[string]bool{},
 		resolutions:      map[string]portfoliosync.ConflictPolicy{},
@@ -174,6 +188,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = fmt.Sprintf("Loaded %d epics, %d issues, %d milestones", len(m.epics), len(m.issues), len(m.milestones))
 		m.err = nil
 		m.rebuildRows()
+		if m.selectAfterLoad != "" {
+			m.selectID(m.selectAfterLoad)
+			m.selectAfterLoad = ""
+		}
 		return m, nil
 	case syncPlanMsg:
 		m.busy = false
@@ -196,10 +214,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "Sync apply failed"
 			return m, nil
 		}
-		m.status = fmt.Sprintf("Sync applied: %d created, %d updated, %d pulled, %d closed", msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed)
+		if msg.selectedID != "" {
+			m.status = fmt.Sprintf("Applied %s: %d created, %d updated, %d pulled, %d closed", msg.selectedID, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed)
+			delete(m.resolutions, msg.selectedID)
+		} else {
+			m.status = fmt.Sprintf("Sync applied: %d created, %d updated, %d pulled, %d closed", msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed)
+			m.resolutions = map[string]portfoliosync.ConflictPolicy{}
+		}
 		m.err = nil
-		m.resolutions = map[string]portfoliosync.ConflictPolicy{}
+		m.diffView = false
 		return m, tea.Batch(m.loadCmd(), m.syncPlanCmd())
+	case createResultMsg:
+		m.busy = false
+		if msg.Err != nil {
+			m.err = msg.Err
+			m.status = "Create failed"
+			if m.createForm != nil {
+				m.createForm.Submitting = false
+			}
+			return m, nil
+		}
+		m.err = nil
+		m.createForm = nil
+		m.justCreated = &createdItem{ID: msg.ID, Kind: msg.Kind, Title: msg.Title, Path: msg.Path}
+		m.selectAfterLoad = msg.ID
+		m.status = fmt.Sprintf("Created %s %s", msg.Kind, msg.Title)
+		return m, m.loadCmd()
+	case editResultMsg:
+		m.busy = false
+		if msg.Err != nil {
+			m.err = msg.Err
+			m.status = "Edit failed"
+			if m.createForm != nil {
+				m.createForm.Submitting = false
+			}
+			return m, nil
+		}
+		m.err = nil
+		m.createForm = nil
+		m.selectAfterLoad = msg.ID
+		m.status = fmt.Sprintf("Updated %s %s", msg.Kind, msg.Title)
+		return m, m.loadCmd()
 	case editorFinishedMsg:
 		if msg.err != nil {
 			m.err = msg.err
@@ -215,6 +270,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.justCreated != nil {
+		return m.handleCreatedKey(msg)
+	}
+	if m.createForm != nil {
+		return m.handleCreateKey(msg)
+	}
 	key := msg.String()
 	if m.searching {
 		switch key {
@@ -278,7 +339,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "h", "left":
 		m.setExpanded(false)
 	case "enter":
-		if m.width < 80 {
+		if m.page == PageSync {
+			if _, ok := m.selected(); ok {
+				m.diffView = true
+				m.detailOffset = 0
+			}
+		} else if m.width < 80 {
 			m.narrowDetail = true
 		} else {
 			m.setExpanded(true)
@@ -303,13 +369,58 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.searching = true
 		m.query = ""
 	case "esc":
-		if m.narrowDetail {
+		if m.diffView {
+			m.diffView = false
+			m.detailOffset = 0
+		} else if m.narrowDetail {
 			m.narrowDetail = false
 		} else if m.query != "" {
 			m.query = ""
 			m.rebuildRows()
 		}
+	case "d":
+		if m.page == PageSync {
+			if _, ok := m.selected(); ok {
+				m.diffView = true
+				m.detailOffset = 0
+			}
+		}
+	case "a":
+		if m.page == PageSync {
+			r, ok := m.selected()
+			if !ok {
+				m.status = "Select a sync item first"
+				return m, nil
+			}
+			if r.Action == portfoliosync.ActionConflict && m.resolutions[r.ID] == "" {
+				m.status = "Resolve this conflict with l (local) or r (GitLab) before applying it"
+				return m, nil
+			}
+			m.busy = true
+			m.status = "Applying selected item " + r.ID + "…"
+			return m, m.syncApplySelectedCmd(r.ID)
+		}
+	case "n":
+		form, err := m.newContextualCreateForm()
+		if err != nil {
+			m.err = err
+			m.status = "Cannot create here"
+			return m, nil
+		}
+		m.err = nil
+		m.createForm = form
+		m.status = form.Title
 	case "e":
+		form, err := m.newContextualEditForm()
+		if err != nil {
+			m.err = err
+			m.status = "Cannot edit here"
+			return m, nil
+		}
+		m.err = nil
+		m.createForm = form
+		m.status = form.Title
+	case "E", "shift+e":
 		if r, ok := m.selected(); ok && r.Path != "" {
 			return m, editorCmd(r.Path)
 		}
@@ -330,7 +441,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Applying sync…"
 		return m, m.syncApplyCmd()
 	case "?":
-		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · j/k move · h/l collapse/expand · ctrl+d/u details · / search · e edit · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · j/k move · h/l collapse/expand · ctrl+d/u details · / search · n new · e edit fields · E description · s plan · S apply · q quit"
 	}
 	return m, nil
 }
@@ -355,7 +466,17 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if w < 80 {
+	if m.createForm != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderCreateForm(max(18, w-6), bodyH-2))
+	} else if m.justCreated != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderCreatedPrompt(max(18, w-6), bodyH-2))
+	} else if m.page == PageSync && m.diffView {
+		if r, ok := m.selected(); ok {
+			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderDiffView(r, max(18, w-6), bodyH-2))
+		} else {
+			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.styles.Muted.Render("Select a sync item"))
+		}
+	} else if w < 80 {
 		if m.narrowDetail {
 			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderDetails(max(18, w-6), bodyH-2))
 		} else {
@@ -527,19 +648,36 @@ func (m Model) renderConflictDetails(r row, width, height int) string {
 		choice = string(p)
 	}
 	lines := []string{m.styles.Conflict.Render("! CONFLICT"), m.styles.Title.Render(r.Title), strings.Repeat("─", max(4, min(width, 44)))}
-	if len(r.Fields) > 0 {
+	if len(r.Diffs) > 0 {
+		lines = append(lines, "", m.styles.Heading.Render(fmt.Sprintf("%d field difference(s)", len(r.Diffs))))
+		shown := 0
+		for _, d := range r.Diffs {
+			if d.Field == "description" {
+				continue
+			}
+			lines = append(lines, m.renderFieldDiff(d, width))
+			shown++
+			if shown >= 3 {
+				break
+			}
+		}
+		if containsFieldDiff(r.Diffs, "description") {
+			lines = append(lines, m.styles.Muted.Render("Description also differs — press d or Enter for the full diff."))
+		}
+	} else if len(r.Fields) > 0 {
 		lines = append(lines, "", m.styles.Heading.Render("Fields changed on both sides"), strings.Join(r.Fields, ", "))
 	}
-	colW := max(12, (width-3)/2)
-	local := m.styles.ConflictBox.Width(colW).Render(m.styles.Heading.Render("LOCAL") + "\n" + conflictLocalSummary(r, colW-2))
-	remote := m.styles.ConflictBox.Width(colW).Render(m.styles.Heading.Render("GITLAB") + "\n" + m.styles.Muted.Render("Remote values changed.\nChoose remote to pull them."))
-	if width >= 56 {
-		lines = append(lines, "", lipgloss.JoinHorizontal(lipgloss.Top, local, " ", remote))
-	} else {
-		lines = append(lines, "", local, remote)
-	}
-	lines = append(lines, "", "Resolution: "+m.styles.Conflict.Render(choice), m.styles.FooterKey.Render("l")+" local wins   "+m.styles.FooterKey.Render("r")+" GitLab wins   "+m.styles.FooterKey.Render("S")+" apply")
+	lines = append(lines, "", "Resolution: "+m.styles.Conflict.Render(choice), m.styles.FooterKey.Render("l")+" local wins   "+m.styles.FooterKey.Render("r")+" GitLab wins   "+m.styles.FooterKey.Render("a")+" apply item   "+m.styles.FooterKey.Render("d")+" full diff")
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+}
+
+func containsFieldDiff(diffs []portfoliosync.FieldDiff, field string) bool {
+	for _, d := range diffs {
+		if d.Field == field {
+			return true
+		}
+	}
+	return false
 }
 
 func conflictLocalSummary(r row, width int) string {
@@ -570,12 +708,22 @@ func (m Model) renderFooter(width int) string {
 		return m.styles.Status.Width(width).Render(truncate("◌ "+m.status, width))
 	}
 	var pairs [][2]string
-	if m.width < 80 && m.narrowDetail {
-		pairs = [][2]string{{"esc", "list"}, {"e", "edit"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+	if m.createForm != nil {
+		action := "create"
+		if m.createForm.Editing {
+			action = "save"
+		}
+		pairs = [][2]string{{"tab", "field"}, {"←/→", "select"}, {"enter", "next/" + action}, {"ctrl+s", action}, {"esc", "cancel"}}
+	} else if m.justCreated != nil {
+		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
+	} else if m.width < 80 && m.narrowDetail {
+		pairs = [][2]string{{"esc", "list"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+	} else if m.page == PageSync && m.diffView {
+		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"l", "local"}, {"r", "GitLab"}, {"s", "plan"}, {"S", "apply"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"enter", "details"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"?", "help"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"e", "edit fields"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
 	chunks := make([]string, 0, len(pairs))
 	for _, p := range pairs {
@@ -729,7 +877,7 @@ func (m Model) syncRows() []row {
 		if c.Action == portfoliosync.ActionNoop {
 			continue
 		}
-		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields}
+		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState}
 		if item := m.findWorkItem(c.ID); item != nil {
 			base := workItemRow(item, 0, false, false, m.remote)
 			r.Path, r.Description, r.State, r.Project, r.Milestone, r.Labels, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.Project, base.Milestone, base.Labels, base.RemoteRef, base.RemoteURL
@@ -830,6 +978,21 @@ func (m Model) syncApplyCmd() tea.Cmd {
 	}
 }
 
+func (m Model) syncApplySelectedCmd(id string) tea.Cmd {
+	remote, applier := m.remote, m.applier
+	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
+	overrides := make(map[string]portfoliosync.ConflictPolicy, len(m.resolutions))
+	for itemID, p := range m.resolutions {
+		overrides[itemID] = p
+	}
+	return func() tea.Msg {
+		result, err := applier.Apply(context.Background(), remote, items, portfoliosync.ApplyOptions{
+			ConflictPolicy: portfoliosync.ConflictFail, ConflictOverrides: overrides, ItemIDs: []string{id},
+		})
+		return syncApplyMsg{result: result, selectedID: id, err: err}
+	}
+}
+
 func editorCmd(path string) tea.Cmd {
 	editor := os.Getenv("VISUAL")
 	if editor == "" {
@@ -865,7 +1028,7 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 
 func workItemRow(item *domain.WorkItem, depth int, expandable, expanded bool, remote string) row {
 	ref := item.Remotes[remote]
-	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Project: item.Project, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference, RemoteURL: ref.URL}
+	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Project: item.Project, Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference, RemoteURL: ref.URL}
 }
 
 func milestoneRow(item *domain.Milestone, depth int, expandable, expanded bool, remote string) row {

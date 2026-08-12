@@ -25,6 +25,9 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, repo *mar
 	}
 	result := ApplyResult{}
 	for _, change := range PlanMilestones(remoteName, milestones, *snapshot) {
+		if !opts.selected(change.ID) {
+			continue
+		}
 		m := byRef[change.ID]
 		var remoteMilestone gitlabremote.Milestone
 		if ref, linked := m.Remotes[remoteName]; linked && ref.ID != "" {

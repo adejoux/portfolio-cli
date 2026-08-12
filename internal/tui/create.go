@@ -1,0 +1,727 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/service"
+)
+
+type createFieldKind int
+
+const (
+	createText createFieldKind = iota
+	createSelect
+)
+
+type createOption struct {
+	Label string
+	Value string
+}
+
+type createField struct {
+	Key      string
+	Label    string
+	Kind     createFieldKind
+	Value    string
+	Options  []createOption
+	Selected int
+	Required bool
+	Hint     string
+}
+
+type createForm struct {
+	Title         string
+	Kind          domain.Kind
+	Project       bool
+	Editing       bool
+	OriginalID    string
+	OriginalTitle string
+	OriginalPath  string
+	Fields        []createField
+	Cursor        int
+	Context       string
+	Submitting    bool
+}
+
+type createResultMsg struct {
+	ID    string
+	Kind  domain.Kind
+	Title string
+	Path  string
+	Err   error
+}
+
+type editResultMsg struct {
+	ID    string
+	Kind  domain.Kind
+	Title string
+	Path  string
+	Err   error
+}
+
+type createdItem struct {
+	ID    string
+	Kind  domain.Kind
+	Title string
+	Path  string
+}
+
+func (m Model) newContextualCreateForm() (*createForm, error) {
+	switch m.page {
+	case PageMilestones:
+		return m.newMilestoneForm(), nil
+	case PageProjects:
+		return m.newProjectForm(), nil
+	case PageSync:
+		return nil, fmt.Errorf("creation is not available from the Sync view")
+	case PagePortfolio:
+		r, ok := m.selected()
+		if !ok || r.Synthetic {
+			return m.newEpicForm("", ""), nil
+		}
+		switch r.Kind {
+		case domain.KindEpic:
+			return m.newEpicForm(r.ID, milestoneIDForRef(m.milestones, r.Milestone)), nil
+		case domain.KindIssue:
+			return m.newIssueForm(r.Project, epicIDForRef(m.epics, r.Parent), milestoneIDForRef(m.milestones, r.Milestone)), nil
+		default:
+			return m.newEpicForm("", ""), nil
+		}
+	default:
+		return nil, fmt.Errorf("creation is not available here")
+	}
+}
+
+func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm {
+	projects := []createOption{}
+	for _, p := range m.projects {
+		projects = append(projects, createOption{Label: p.Name + "  (" + p.ID + ")", Value: p.ID})
+	}
+	parents := append([]createOption{{Label: "— none —", Value: ""}}, epicOptions(m.epics)...)
+	milestones := append([]createOption{{Label: "— none —", Value: ""}}, milestoneOptions(m.milestones)...)
+	templates := append([]createOption{{Label: "— project default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.IssuesDir)...)
+
+	fields := []createField{
+		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Issue title"},
+		selectField("project", "Project", projects, projectID, true),
+		selectField("parent", "Parent epic", parents, parentID, false),
+		selectField("milestone", "Milestone", milestones, milestoneID, false),
+		selectField("template", "Template", templates, "", false),
+		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
+		{Key: "assignees", Label: "Assignees", Kind: createText, Hint: "comma-separated usernames"},
+	}
+	return &createForm{Title: "New issue", Kind: domain.KindIssue, Fields: fields, Context: "Select existing project / epic / milestone. Description is edited after creation."}
+}
+
+func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
+	parents := append([]createOption{{Label: "— root epic —", Value: ""}}, epicOptions(m.epics)...)
+	milestones := append([]createOption{{Label: "— none —", Value: ""}}, milestoneOptions(m.milestones)...)
+	templates := append([]createOption{{Label: "— global default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.EpicsDir)...)
+	fields := []createField{
+		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Epic title"},
+		selectField("parent", "Parent epic", parents, parentID, false),
+		selectField("milestone", "Milestone", milestones, milestoneID, false),
+		selectField("template", "Template", templates, "", false),
+		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
+		{Key: "assignees", Label: "Assignees", Kind: createText, Hint: "comma-separated usernames"},
+	}
+	return &createForm{Title: "New epic", Kind: domain.KindEpic, Fields: fields, Context: "Epics are global. Description is edited after creation."}
+}
+
+func (m Model) newMilestoneForm() *createForm {
+	return &createForm{
+		Title: "New milestone",
+		Kind:  domain.KindMilestone,
+		Fields: []createField{
+			{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Milestone title"},
+			{Key: "start_date", Label: "Start date", Kind: createText, Hint: "YYYY-MM-DD (optional)"},
+			{Key: "due_date", Label: "Due date", Kind: createText, Hint: "YYYY-MM-DD (optional)"},
+		},
+		Context: "Global milestone at the GitLab group level. Description is edited after creation.",
+	}
+}
+
+func (m Model) newProjectForm() *createForm {
+	remotes := []createOption{{Label: "— none —", Value: ""}}
+	names := make([]string, 0, len(m.cfg.Remotes))
+	for name := range m.cfg.Remotes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		remotes = append(remotes, createOption{Label: name, Value: name})
+	}
+	templates := append([]createOption{{Label: "— global/default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.IssuesDir)...)
+	return &createForm{
+		Title:   "New project",
+		Project: true,
+		Fields: []createField{
+			{Key: "name", Label: "Name", Kind: createText, Required: true, Hint: "Project display name"},
+			{Key: "id", Label: "ID", Kind: createText, Hint: "optional; generated from name"},
+			selectField("remote", "GitLab remote", remotes, m.remote, false),
+			{Key: "gitlab_path", Label: "GitLab path", Kind: createText, Hint: "group/subgroup/project"},
+			selectField("issue_template", "Issue template", templates, "", false),
+			{Key: "labels", Label: "Default labels", Kind: createText, Hint: "comma-separated"},
+			{Key: "assignees", Label: "Default assignees", Kind: createText, Hint: "comma-separated usernames"},
+			{Key: "owners", Label: "Owners", Kind: createText, Hint: "comma-separated usernames"},
+		},
+		Context: "Create the project here; issue forms only select existing projects.",
+	}
+}
+
+func selectField(key, label string, options []createOption, value string, required bool) createField {
+	f := createField{Key: key, Label: label, Kind: createSelect, Options: options, Required: required}
+	for i, o := range options {
+		if o.Value == value {
+			f.Selected = i
+			return f
+		}
+	}
+	if len(options) > 0 {
+		f.Selected = 0
+	}
+	return f
+}
+
+func epicOptions(items []*domain.WorkItem) []createOption {
+	out := make([]createOption, 0, len(items))
+	for _, e := range items {
+		out = append(out, createOption{Label: e.Title, Value: e.ID})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
+	return out
+}
+
+func milestoneOptions(items []*domain.Milestone) []createOption {
+	out := make([]createOption, 0, len(items))
+	for _, milestone := range items {
+		out = append(out, createOption{Label: milestone.Title, Value: milestone.ID})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
+	return out
+}
+
+func templateOptions(root, dir string) []createOption {
+	entries, err := os.ReadDir(filepath.Join(root, dir))
+	if err != nil {
+		return nil
+	}
+	var out []createOption
+	for _, entry := range entries {
+		if entry.IsDir() || strings.ToLower(filepath.Ext(entry.Name())) != ".md" {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		out = append(out, createOption{Label: name, Value: name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Label < out[j].Label })
+	return out
+}
+
+func epicIDForRef(epics []*domain.WorkItem, ref string) string {
+	if ref == "" {
+		return ""
+	}
+	for _, e := range epics {
+		if e.ID == ref || e.Slug == ref || strings.EqualFold(e.Title, ref) {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+func milestoneIDForRef(items []*domain.Milestone, ref string) string {
+	if ref == "" {
+		return ""
+	}
+	for _, milestone := range items {
+		if milestone.ID == ref || milestone.Slug == ref || strings.EqualFold(milestone.Title, ref) {
+			return milestone.ID
+		}
+	}
+	return ""
+}
+
+func (f *createForm) fieldValue(key string) string {
+	for _, field := range f.Fields {
+		if field.Key != key {
+			continue
+		}
+		if field.Kind == createSelect {
+			if len(field.Options) == 0 || field.Selected < 0 || field.Selected >= len(field.Options) {
+				return ""
+			}
+			return field.Options[field.Selected].Value
+		}
+		return strings.TrimSpace(field.Value)
+	}
+	return ""
+}
+
+func (f *createForm) validate() error {
+	for _, field := range f.Fields {
+		if field.Required && strings.TrimSpace(f.valueFor(field)) == "" {
+			return fmt.Errorf("%s is required", field.Label)
+		}
+	}
+	if f.Kind == domain.KindMilestone {
+		for _, key := range []string{"start_date", "due_date"} {
+			value := f.fieldValue(key)
+			if value != "" {
+				if _, err := time.Parse("2006-01-02", value); err != nil {
+					return fmt.Errorf("%s must use YYYY-MM-DD", strings.ReplaceAll(key, "_", " "))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (f *createForm) valueFor(field createField) string {
+	if field.Kind == createSelect {
+		if len(field.Options) == 0 || field.Selected < 0 || field.Selected >= len(field.Options) {
+			return ""
+		}
+		return field.Options[field.Selected].Value
+	}
+	return field.Value
+}
+
+func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.createForm == nil {
+		return m, nil
+	}
+	key := msg.String()
+	f := m.createForm
+	field := &f.Fields[f.Cursor]
+
+	switch key {
+	case "esc":
+		m.createForm = nil
+		m.status = "Creation cancelled"
+		return m, nil
+	case "tab", "down":
+		f.Cursor = (f.Cursor + 1) % len(f.Fields)
+		return m, nil
+	case "shift+tab", "up":
+		f.Cursor = (f.Cursor - 1 + len(f.Fields)) % len(f.Fields)
+		return m, nil
+	case "left":
+		if field.Kind == createSelect && len(field.Options) > 0 {
+			field.Selected = (field.Selected - 1 + len(field.Options)) % len(field.Options)
+		}
+		return m, nil
+	case "right", "space":
+		if field.Kind == createSelect && len(field.Options) > 0 {
+			field.Selected = (field.Selected + 1) % len(field.Options)
+		} else if field.Kind == createText && key == "space" {
+			field.Value += " "
+		}
+		return m, nil
+	case "backspace":
+		if field.Kind == createText && field.Value != "" {
+			_, size := utf8.DecodeLastRuneInString(field.Value)
+			field.Value = field.Value[:len(field.Value)-size]
+		}
+		return m, nil
+	case "enter":
+		if f.Cursor < len(f.Fields)-1 {
+			f.Cursor++
+			return m, nil
+		}
+		fallthrough
+	case "ctrl+s":
+		if err := f.validate(); err != nil {
+			m.err = err
+			m.status = map[bool]string{true: "Cannot save changes", false: "Cannot create item"}[f.Editing]
+			return m, nil
+		}
+		f.Submitting = true
+		m.busy = true
+		m.err = nil
+		if f.Editing {
+			m.status = "Saving changes…"
+			return m, m.editCmd(*f)
+		}
+		m.status = "Creating " + strings.ToLower(f.Title) + "…"
+		return m, m.createCmd(*f)
+	default:
+		if field.Kind == createText {
+			if text := msg.Key().Text; text != "" {
+				field.Value += text
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m Model) createCmd(form createForm) tea.Cmd {
+	return func() tea.Msg {
+		if err := form.validate(); err != nil {
+			return createResultMsg{Err: err}
+		}
+
+		if form.Project {
+			name := form.fieldValue("name")
+			id := form.fieldValue("id")
+			if id == "" {
+				id = service.Slug(name)
+			}
+			if id == "" {
+				return createResultMsg{Err: fmt.Errorf("project ID is empty")}
+			}
+			repo := m.projectRepo
+			if _, err := repo.Find(id); err == nil {
+				return createResultMsg{Err: fmt.Errorf("project %q already exists", id)}
+			}
+			now := time.Now().UTC()
+			project := &domain.Project{
+				ID: id, Name: name,
+				GitLab:   domain.ProjectGitLab{Remote: form.fieldValue("remote"), Path: form.fieldValue("gitlab_path")},
+				Defaults: domain.ProjectDefaults{IssueTemplate: form.fieldValue("issue_template"), Labels: splitCSV(form.fieldValue("labels")), Assignees: splitCSV(form.fieldValue("assignees"))},
+				Owners:   splitCSV(form.fieldValue("owners")), CreatedAt: now, UpdatedAt: now,
+			}
+			if err := repo.Save(project); err != nil {
+				return createResultMsg{Err: err}
+			}
+			return createResultMsg{ID: project.ID, Kind: "project", Title: project.Name, Path: project.Path}
+		}
+
+		if form.Kind == domain.KindMilestone {
+			title := form.fieldValue("title")
+			slug := service.Slug(title)
+			if _, err := m.milestoneRepo.Find(slug); err == nil {
+				return createResultMsg{Err: fmt.Errorf("milestone %q already exists", slug)}
+			}
+			now := time.Now().UTC()
+			milestone := &domain.Milestone{ID: service.NewMilestoneID(), Slug: slug, Title: title, State: "active", StartDate: form.fieldValue("start_date"), DueDate: form.fieldValue("due_date"), CreatedAt: now, UpdatedAt: now}
+			if err := m.milestoneRepo.Save(milestone); err != nil {
+				return createResultMsg{Err: err}
+			}
+			return createResultMsg{ID: milestone.ID, Kind: domain.KindMilestone, Title: milestone.Title, Path: milestone.Path}
+		}
+
+		item, err := m.itemService.Create(service.CreateInput{
+			Kind: form.Kind, Title: form.fieldValue("title"), Project: form.fieldValue("project"),
+			Parent: form.fieldValue("parent"), Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
+			Labels: splitCSV(form.fieldValue("labels")),
+		})
+		if err != nil {
+			return createResultMsg{Err: err}
+		}
+		assignees := splitCSV(form.fieldValue("assignees"))
+		if len(assignees) > 0 {
+			item.Assignees = assignees
+			item.UpdatedAt = time.Now().UTC()
+			if err := m.itemsRepo.Save(item); err != nil {
+				return createResultMsg{Err: err}
+			}
+		}
+		return createResultMsg{ID: item.ID, Kind: item.Kind, Title: item.Title, Path: item.Path}
+	}
+}
+
+func (m Model) newContextualEditForm() (*createForm, error) {
+	r, ok := m.selected()
+	if !ok || r.Synthetic {
+		return nil, fmt.Errorf("select an item to edit")
+	}
+	if r.Kind == "project" {
+		p, err := m.projectRepo.Find(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		f := m.newProjectForm()
+		f.Title = "Edit project"
+		f.Editing, f.OriginalID, f.OriginalTitle, f.OriginalPath = true, p.ID, p.Name, p.Path
+		setFormValue(f, "name", p.Name)
+		setFormValue(f, "remote", p.GitLab.Remote)
+		setFormValue(f, "gitlab_path", p.GitLab.Path)
+		setFormValue(f, "issue_template", p.Defaults.IssueTemplate)
+		setFormValue(f, "labels", strings.Join(p.Defaults.Labels, ", "))
+		setFormValue(f, "assignees", strings.Join(p.Defaults.Assignees, ", "))
+		setFormValue(f, "owners", strings.Join(p.Owners, ", "))
+		// Project IDs are stable and intentionally not editable.
+		for i := range f.Fields {
+			if f.Fields[i].Key == "id" {
+				f.Fields = append(f.Fields[:i], f.Fields[i+1:]...)
+				break
+			}
+		}
+		f.Context = "Edit structured project fields. Project ID remains stable."
+		return f, nil
+	}
+	if r.Kind == domain.KindMilestone {
+		ms, err := m.milestoneRepo.Find(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		f := m.newMilestoneForm()
+		f.Title = "Edit milestone"
+		f.Editing, f.OriginalID, f.OriginalTitle, f.OriginalPath = true, ms.ID, ms.Title, ms.Path
+		setFormValue(f, "title", ms.Title)
+		setFormValue(f, "start_date", ms.StartDate)
+		setFormValue(f, "due_date", ms.DueDate)
+		f.Fields = append(f.Fields, selectField("state", "State", []createOption{{Label: "active", Value: "active"}, {Label: "closed", Value: "closed"}}, ms.State, true))
+		f.Context = "Edit structured milestone fields. Description stays in the external editor."
+		return f, nil
+	}
+	item, err := m.itemsRepo.Find(r.Kind, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	var f *createForm
+	if item.Kind == domain.KindIssue {
+		f = m.newIssueForm(item.Project, epicIDForRef(m.epics, item.Parent), milestoneIDForRef(m.milestones, item.Milestone))
+		f.Title = "Edit issue"
+	} else {
+		f = m.newEpicForm(epicIDForRef(m.epics, item.Parent), milestoneIDForRef(m.milestones, item.Milestone))
+		f.Title = "Edit epic"
+	}
+	f.Editing, f.OriginalID, f.OriginalTitle, f.OriginalPath = true, item.ID, item.Title, item.Path
+	setFormValue(f, "title", item.Title)
+	setFormValue(f, "project", item.Project)
+	setFormValue(f, "parent", epicIDForRef(m.epics, item.Parent))
+	setFormValue(f, "milestone", milestoneIDForRef(m.milestones, item.Milestone))
+	setFormValue(f, "template", item.Template)
+	setFormValue(f, "labels", strings.Join(item.Labels, ", "))
+	setFormValue(f, "assignees", strings.Join(item.Assignees, ", "))
+	f.Fields = append(f.Fields, createField{Key: "depends_on", Label: "Depends on", Kind: createText, Value: strings.Join(item.DependsOn, ", "), Hint: "comma-separated local IDs"})
+	states := []createOption{{Label: "open", Value: "open"}, {Label: "closed", Value: "closed"}}
+	f.Fields = append(f.Fields, selectField("state", "State", states, item.State, true))
+	f.Context = "Edit structured fields directly. Use Shift+E for the Markdown description."
+	return f, nil
+}
+
+func setFormValue(f *createForm, key, value string) {
+	for i := range f.Fields {
+		field := &f.Fields[i]
+		if field.Key != key {
+			continue
+		}
+		if field.Kind == createSelect {
+			for j, option := range field.Options {
+				if option.Value == value {
+					field.Selected = j
+					return
+				}
+			}
+		} else {
+			field.Value = value
+		}
+		return
+	}
+}
+
+func (m Model) editCmd(form createForm) tea.Cmd {
+	return func() tea.Msg {
+		if err := form.validate(); err != nil {
+			return editResultMsg{Err: err}
+		}
+		now := time.Now().UTC()
+		if form.Project {
+			p, err := m.projectRepo.Find(form.OriginalID)
+			if err != nil {
+				return editResultMsg{Err: err}
+			}
+			name := form.fieldValue("name")
+			if name != p.Name {
+				if _, _, err := m.itemService.RenameProject(p.ID, name); err != nil {
+					return editResultMsg{Err: err}
+				}
+				p, err = m.projectRepo.Find(p.ID)
+				if err != nil {
+					return editResultMsg{Err: err}
+				}
+			}
+			p.GitLab = domain.ProjectGitLab{Remote: form.fieldValue("remote"), Path: form.fieldValue("gitlab_path")}
+			p.Defaults = domain.ProjectDefaults{IssueTemplate: form.fieldValue("issue_template"), Labels: splitCSV(form.fieldValue("labels")), Assignees: splitCSV(form.fieldValue("assignees"))}
+			p.Owners = splitCSV(form.fieldValue("owners"))
+			p.UpdatedAt = now
+			if err := m.projectRepo.Save(p); err != nil {
+				return editResultMsg{Err: err}
+			}
+			return editResultMsg{ID: p.ID, Kind: "project", Title: p.Name, Path: p.Path}
+		}
+		if form.Kind == domain.KindMilestone {
+			ms, err := m.milestoneRepo.Find(form.OriginalID)
+			if err != nil {
+				return editResultMsg{Err: err}
+			}
+			oldPath := ms.Path
+			title := strings.TrimSpace(form.fieldValue("title"))
+			slug := service.Slug(title)
+			if title == "" || slug == "" {
+				return editResultMsg{Err: fmt.Errorf("milestone title is required")}
+			}
+			ms.Title, ms.Slug = title, slug
+			ms.StartDate = form.fieldValue("start_date")
+			ms.DueDate = form.fieldValue("due_date")
+			ms.State = form.fieldValue("state")
+			ms.UpdatedAt = now
+			if err := m.milestoneRepo.Rename(ms, oldPath); err != nil {
+				return editResultMsg{Err: err}
+			}
+			return editResultMsg{ID: ms.ID, Kind: domain.KindMilestone, Title: ms.Title, Path: ms.Path}
+		}
+		item, err := m.itemsRepo.Find(form.Kind, form.OriginalID)
+		if err != nil {
+			return editResultMsg{Err: err}
+		}
+		title := strings.TrimSpace(form.fieldValue("title"))
+		if title != item.Title {
+			if _, err := m.itemService.RenameWorkItem(item.Kind, item.ID, title); err != nil {
+				return editResultMsg{Err: err}
+			}
+			item, err = m.itemsRepo.Find(form.Kind, form.OriginalID)
+			if err != nil {
+				return editResultMsg{Err: err}
+			}
+		}
+		if item.Kind == domain.KindIssue {
+			project := form.fieldValue("project")
+			if project == "" {
+				return editResultMsg{Err: fmt.Errorf("project is required")}
+			}
+			if _, err := m.projectRepo.Find(project); err != nil {
+				return editResultMsg{Err: err}
+			}
+			item.Project = project
+		}
+		parent := form.fieldValue("parent")
+		if parent == item.ID {
+			return editResultMsg{Err: fmt.Errorf("an item cannot be its own parent")}
+		}
+		item.Parent = parent
+		item.Milestone = form.fieldValue("milestone")
+		item.Template = form.fieldValue("template")
+		item.Labels = splitCSV(form.fieldValue("labels"))
+		item.Assignees = splitCSV(form.fieldValue("assignees"))
+		item.DependsOn = splitCSV(form.fieldValue("depends_on"))
+		item.State = form.fieldValue("state")
+		item.UpdatedAt = now
+		if err := m.itemsRepo.Save(item); err != nil {
+			return editResultMsg{Err: err}
+		}
+		return editResultMsg{ID: item.ID, Kind: item.Kind, Title: item.Title, Path: item.Path}
+	}
+}
+
+func splitCSV(s string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, value := range strings.Split(s, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func (m Model) renderCreateForm(width, height int) string {
+	if m.createForm == nil {
+		return ""
+	}
+	f := m.createForm
+	contentW := max(28, min(78, width-8))
+	lines := []string{m.styles.Title.Render(f.Title), m.styles.Muted.Render(f.Context), ""}
+	for i, field := range f.Fields {
+		label := field.Label
+		if field.Required {
+			label += " *"
+		}
+		value := field.Value
+		if field.Kind == createSelect {
+			if len(field.Options) == 0 {
+				value = "(no options available)"
+			} else {
+				value = "‹ " + field.Options[field.Selected].Label + " ›"
+			}
+		} else if value == "" {
+			value = field.Hint
+		}
+		line := fmt.Sprintf("%-18s %s", label, value)
+		if i == f.Cursor {
+			line = m.styles.Selected.Width(contentW).Render("▌ " + truncateANSI(line, contentW-2))
+		} else {
+			line = "  " + truncateANSI(line, contentW-2)
+		}
+		lines = append(lines, line)
+	}
+	action := "create"
+	if f.Editing {
+		action = "save"
+	}
+	lines = append(lines, "", m.styles.FooterKey.Render("tab/↑↓")+" field   "+m.styles.FooterKey.Render("←/→")+" select   "+m.styles.FooterKey.Render("enter")+" next/"+action+"   "+m.styles.FooterKey.Render("ctrl+s")+" "+action+"   "+m.styles.FooterKey.Render("esc")+" cancel")
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) renderCreatedPrompt(width, height int) string {
+	if m.justCreated == nil {
+		return ""
+	}
+	c := m.justCreated
+	kind := strings.ToUpper(string(c.Kind))
+	if c.Kind == "project" {
+		kind = "PROJECT"
+	}
+	lines := []string{
+		m.styles.Open.Render("✓ CREATED"),
+		m.styles.Title.Render(c.Title),
+		m.styles.Muted.Render(kind + "  " + c.ID),
+		"",
+		"The structured fields are saved.",
+	}
+	if c.Kind != "project" {
+		lines = append(lines, "Use your external editor for the Markdown description.")
+	} else {
+		lines = append(lines, "Use your external editor if you want to refine the project YAML.")
+	}
+	lines = append(lines, "", m.styles.FooterKey.Render("e")+" edit   "+m.styles.FooterKey.Render("enter")+" open/select   "+m.styles.FooterKey.Render("esc")+" close")
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) handleCreatedKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.justCreated == nil {
+		return m, nil
+	}
+	switch msg.String() {
+	case "e":
+		path := m.justCreated.Path
+		m.justCreated = nil
+		if path == "" {
+			m.status = "Created item has no local file"
+			return m, nil
+		}
+		return m, editorCmd(path)
+	case "enter":
+		m.justCreated = nil
+		return m, nil
+	case "esc":
+		m.justCreated = nil
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) selectID(id string) {
+	for i, r := range m.rows {
+		if r.ID == id {
+			m.cursor = i
+			m.detailOffset = 0
+			return
+		}
+	}
+}

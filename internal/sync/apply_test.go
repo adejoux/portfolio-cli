@@ -55,3 +55,16 @@ func TestApplyOptionsConflictPolicyForUsesPerItemOverride(t *testing.T) {
 		t.Fatalf("fallback policy = %q, want %q", got, ConflictFail)
 	}
 }
+
+func TestApplyOptionsSelectedFiltersIDs(t *testing.T) {
+	opts := ApplyOptions{ItemIDs: []string{"iss_1", "epc_2"}}
+	if !opts.selected("iss_1") || !opts.selected("epc_2") {
+		t.Fatal("expected selected IDs to be included")
+	}
+	if opts.selected("iss_3") {
+		t.Fatal("unexpected unselected ID")
+	}
+	if !(ApplyOptions{}).selected("anything") {
+		t.Fatal("empty ItemIDs should mean apply all")
+	}
+}

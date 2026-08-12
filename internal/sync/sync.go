@@ -25,14 +25,36 @@ const (
 	ActionNoop     Action = "noop"
 )
 
+type ItemState struct {
+	Title       string
+	Description string
+	State       string
+	Project     string
+	Parent      string
+	Milestone   string
+	Labels      []string
+	Assignees   []string
+	StartDate   string
+	DueDate     string
+}
+
+type FieldDiff struct {
+	Field  string
+	Local  string
+	Remote string
+}
+
 type Change struct {
-	Action   Action
-	Kind     domain.Kind
-	ID       string
-	Title    string
-	Remote   string
-	Fields   []string
-	Checksum string
+	Action      Action
+	Kind        domain.Kind
+	ID          string
+	Title       string
+	Remote      string
+	Fields      []string
+	Checksum    string
+	Local       *ItemState
+	RemoteState *ItemState
+	Diffs       []FieldDiff
 }
 
 type Plan struct {

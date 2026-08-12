@@ -649,16 +649,59 @@ Navigation and actions:
 
 - `j` / `k`, arrows: move selection
 - `h` / `l`: collapse / expand hierarchy
+- `n`: create contextually (epic/issue in Portfolio, milestone in Milestones, project in Projects)
 - `Enter`: open the detail pane in narrow terminals
 - `Esc`: return to the list in narrow terminals
 - `/`: filter/search
 - `e`: edit the selected local Markdown file in `$VISUAL` / `$EDITOR`
 - `Ctrl+D` / `Ctrl+U`: scroll details
 - `s`: refresh the GitLab sync plan
+- `Enter` / `d` in Sync: open a full local/GitLab field diff for the selected change
 - `l` / `r` in Sync: resolve the selected conflict with local / GitLab as winner
-- `S`: apply the sync plan
+- `a` in Sync: apply only the selected issue, epic, or milestone
+- `S`: apply the entire sync plan
 - `R`: reload local Markdown files
 
 GitLab references and local file paths are emitted as OSC 8 terminal hyperlinks when a URL/path is available, so terminals such as Ghostty can make them clickable.
 
 The layout automatically switches to a single-pane list/detail mode below 80 columns.
+
+### Contextual creation in the TUI
+
+Creation is intentionally contextual and does not nest forms:
+
+- In **Portfolio**, `n` on an epic creates a child epic and preselects its milestone.
+- In **Portfolio**, `n` on an issue creates another issue and preselects its project, parent epic and milestone.
+- On a Portfolio synthetic/root row, `n` creates a root epic.
+- In **Milestones**, `n` creates a global milestone.
+- In **Projects**, `n` creates a project definition.
+- Creation is disabled from the **Sync** view.
+
+Issue forms select from existing projects, epics and milestones. They do not create missing related objects inline. Epic forms select from existing parent epics and milestones. Template selectors are populated from the local template directories.
+
+The creation form only edits structured fields. Use `Tab` / arrows to move between fields, left/right to change a selector, and `Enter` on the last field or `Ctrl+S` to create. After creation, the TUI offers `e` to open the generated Markdown file in `$VISUAL` / `$EDITOR` for description editing.
+
+### Direct structured editing in the TUI
+
+Select an issue, epic, milestone or project and press `e` to edit its structured fields directly in the TUI. The form is pre-populated with the current values. Project IDs and local work-item/milestone IDs remain immutable.
+
+- Issues: title, project, parent epic, milestone, template, labels, assignees, dependencies and state.
+- Epics: title, parent epic, milestone, template, labels, assignees, dependencies and state.
+- Milestones: title, start date, due date and state.
+- Projects: display name, GitLab remote/path, issue-template default, default labels/assignees and owners.
+
+Use `Shift+E` to open the underlying Markdown/YAML file in `$VISUAL` / `$EDITOR`; this remains the intended way to edit long descriptions. In an edit form, `Enter` on the last field or `Ctrl+S` saves the changes.
+
+### Per-item sync apply
+
+The sync engine can also apply a single local object from the CLI. This is useful for resolving one conflict without touching the rest of the plan:
+
+```bash
+portfolio sync apply --remote gitlab-main --id iss_01ABC --conflict=remote
+portfolio sync apply --remote gitlab-main --id epc_01XYZ --conflict=local
+```
+
+`--id` is repeatable. A selected issue is not allowed to implicitly create an unsynchronized parent epic or milestone; synchronize those dependencies first.
+
+The TUI diff view shows structured fields side by side and renders the Markdown description as a unified line diff (`-` local, `+` GitLab).
+

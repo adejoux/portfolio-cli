@@ -13,8 +13,106 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/markdown"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
+
+func workItemStates(item *domain.WorkItem, remote gitlabremote.WorkItem, items []*domain.WorkItem, milestones []*domain.Milestone, remoteName string) (ItemState, ItemState) {
+	localParent := resolveLocalItemTitle(items, item.Parent)
+	remoteParent := resolveRemoteItemTitle(items, remoteName, remote.ParentID)
+	localMilestone := resolveLocalMilestoneTitle(milestones, item.Milestone)
+	remoteMilestone := strings.TrimSpace(remote.MilestoneTitle)
+	if remoteMilestone == "" && remote.MilestoneID != "" {
+		remoteMilestone = remote.MilestoneID
+	}
+	local := ItemState{
+		Title: item.Title, Description: item.Description, State: strings.ToLower(item.State), Project: item.Project,
+		Parent: localParent, Milestone: localMilestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees),
+	}
+	remoteState := ItemState{
+		Title: remote.Title, Description: remote.Description, State: strings.ToLower(remote.State), Project: remote.NamespacePath,
+		Parent: remoteParent, Milestone: remoteMilestone, Labels: sortedCopy(remote.Labels), Assignees: sortedCopy(remote.Assignees),
+	}
+	return local, remoteState
+}
+
+func milestoneStates(localMilestone *domain.Milestone, remote gitlabremote.Milestone) (ItemState, ItemState) {
+	local := ItemState{Title: localMilestone.Title, Description: localMilestone.Description, State: strings.ToLower(localMilestone.State), StartDate: localMilestone.StartDate, DueDate: localMilestone.DueDate}
+	remoteState := ItemState{Title: remote.Title, Description: remote.Description, State: strings.ToLower(remote.State), StartDate: remote.StartDate, DueDate: remote.DueDate}
+	return local, remoteState
+}
+
+func DiffStates(local, remote ItemState, kind domain.Kind) []FieldDiff {
+	var diffs []FieldDiff
+	add := func(field, l, r string) {
+		if l != r {
+			diffs = append(diffs, FieldDiff{Field: field, Local: l, Remote: r})
+		}
+	}
+	add("title", local.Title, remote.Title)
+	add("state", local.State, remote.State)
+	if kind != domain.KindMilestone {
+		add("parent", local.Parent, remote.Parent)
+		add("milestone", local.Milestone, remote.Milestone)
+		add("labels", strings.Join(local.Labels, ", "), strings.Join(remote.Labels, ", "))
+		add("assignees", strings.Join(local.Assignees, ", "), strings.Join(remote.Assignees, ", "))
+	} else {
+		add("start_date", local.StartDate, remote.StartDate)
+		add("due_date", local.DueDate, remote.DueDate)
+	}
+	add("description", local.Description, remote.Description)
+	return diffs
+}
+
+func diffFieldNames(diffs []FieldDiff) []string {
+	fields := make([]string, 0, len(diffs))
+	for _, d := range diffs {
+		fields = append(fields, d.Field)
+	}
+	return fields
+}
+
+func sortedCopy(values []string) []string {
+	out := append([]string(nil), values...)
+	sort.Strings(out)
+	return out
+}
+
+func resolveLocalItemTitle(items []*domain.WorkItem, ref string) string {
+	if strings.TrimSpace(ref) == "" {
+		return ""
+	}
+	for _, candidate := range items {
+		if candidate.ID == ref || candidate.Slug == ref || strings.EqualFold(candidate.Title, ref) {
+			return candidate.Title
+		}
+	}
+	return ref
+}
+
+func resolveRemoteItemTitle(items []*domain.WorkItem, remoteName, remoteID string) string {
+	if strings.TrimSpace(remoteID) == "" {
+		return ""
+	}
+	for _, candidate := range items {
+		if ref, ok := candidate.Remotes[remoteName]; ok && ref.ID == remoteID {
+			return candidate.Title
+		}
+	}
+	return remoteID
+}
+
+func resolveLocalMilestoneTitle(milestones []*domain.Milestone, ref string) string {
+	if strings.TrimSpace(ref) == "" {
+		return ""
+	}
+	for _, m := range milestones {
+		if m.ID == ref || m.Slug == ref || strings.EqualFold(m.Title, ref) {
+			return m.Title
+		}
+	}
+	return ref
+}
 
 func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 	labels := append([]string(nil), item.Labels...)
@@ -103,6 +201,10 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 	if err != nil {
 		return Plan{}, err
 	}
+	milestones, err := markdown.NewMilestoneRepository(cfg).List()
+	if err != nil {
+		return Plan{}, err
+	}
 	for i := range localPlan.Changes {
 		c := &localPlan.Changes[i]
 		var item *domain.WorkItem
@@ -124,14 +226,14 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			return Plan{}, fmt.Errorf("plan remote %s %s: %w", item.Kind, item.ID, err)
 		}
 		prev, known := snapshot.Items[item.ID]
+		localState, remoteState := workItemStates(item, remoteItem, items, milestones, remoteName)
+		c.Local = &localState
+		c.RemoteState = &remoteState
+		c.Diffs = DiffStates(localState, remoteState, item.Kind)
 		c.Action = reconcileAction(item, prev, known, remoteItem)
 		switch c.Action {
-		case ActionPull:
-			c.Fields = []string{"GitLab -> local"}
-		case ActionConflict:
-			c.Fields = []string{"local and GitLab changed"}
-		case ActionUpdate, ActionClose:
-			c.Fields = changedFields(prev, item)
+		case ActionPull, ActionConflict, ActionUpdate, ActionClose:
+			c.Fields = diffFieldNames(c.Diffs)
 		case ActionNoop:
 			c.Fields = nil
 		}
@@ -175,10 +277,17 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 		if err != nil {
 			return nil, fmt.Errorf("plan remote milestone %s: %w", m.ID, err)
 		}
+		localState, remoteState := milestoneStates(m, rm)
+		c.Local = &localState
+		c.RemoteState = &remoteState
+		c.Diffs = DiffStates(localState, remoteState, domain.KindMilestone)
 		prev, known := snapshot.Items[m.ID]
 		if !known {
 			c.Action = ActionConflict
-			c.Fields = []string{"GitLab link exists but no sync baseline"}
+			c.Fields = diffFieldNames(c.Diffs)
+			if len(c.Fields) == 0 {
+				c.Fields = []string{"sync baseline"}
+			}
 			continue
 		}
 		localChanged := prev.Checksum != ChecksumMilestone(m)
@@ -187,16 +296,17 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 		switch {
 		case localChanged && remoteHasChanged:
 			c.Action = ActionConflict
-			c.Fields = []string{"local and GitLab changed"}
+			c.Fields = diffFieldNames(c.Diffs)
 		case remoteHasChanged:
 			c.Action = ActionPull
-			c.Fields = []string{"GitLab -> local"}
+			c.Fields = diffFieldNames(c.Diffs)
 		case localChanged:
 			if m.State == "closed" && prev.State != "closed" {
 				c.Action = ActionClose
 			} else {
 				c.Action = ActionUpdate
 			}
+			c.Fields = diffFieldNames(c.Diffs)
 		default:
 			c.Action = ActionNoop
 			c.Fields = nil

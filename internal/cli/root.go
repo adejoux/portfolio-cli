@@ -937,6 +937,7 @@ func newSyncCmd() *cobra.Command {
 
 	var forceApply bool
 	var conflictPolicy string
+	var applyIDs []string
 	applyCmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply the local synchronization plan to GitLab",
@@ -964,7 +965,7 @@ func newSyncCmd() *cobra.Command {
 			}
 			projectRepo := markdown.NewProjectRepository(cfg)
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, portfoliosync.NewStore(cfg.Storage.Root))
-			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
 			if err != nil {
 				return err
 			}
@@ -974,6 +975,7 @@ func newSyncCmd() *cobra.Command {
 	}
 	applyCmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy: fail, local (local wins), or remote (GitLab wins and is pulled locally)")
 	applyCmd.Flags().BoolVar(&forceApply, "force", false, "deprecated alias for --conflict=local")
+	applyCmd.Flags().StringSliceVar(&applyIDs, "id", nil, "apply only the selected local work item or milestone ID (repeatable)")
 	c.AddCommand(applyCmd)
 
 	c.AddCommand(&cobra.Command{
