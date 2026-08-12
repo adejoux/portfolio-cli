@@ -1120,9 +1120,9 @@ func (m Model) renderFooter(width int) string {
 
 func (m Model) stateBadge(state string) string {
 	if strings.EqualFold(state, "closed") {
-		return m.styles.Closed.Render("✓ CLOSED")
+		return m.styles.Closed.Render("CLOSED")
 	}
-	return m.styles.Open.Render("● OPEN")
+	return m.styles.Open.Render("OPEN")
 }
 
 func (m *Model) rebuildRows() {

@@ -791,3 +791,11 @@ the composed Lip Gloss layout cannot accidentally exceed the terminal width.
 Every list row also reserves a two-column selection gutter, even when it is not
 selected. Moving the cursor therefore cannot push a right-aligned `OPEN` /
 `CLOSED` badge onto a second terminal line.
+
+
+### Text-only state badges
+
+The list no longer renders an additional status dot before `OPEN` or a checkmark
+before `CLOSED`. Item kind is already represented by the symbol on the left, so
+the right-hand status column now contains only `OPEN` / `CLOSED`. This also
+prevents terminals from splitting `● OPEN` between physical lines.
