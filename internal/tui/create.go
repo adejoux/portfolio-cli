@@ -23,6 +23,7 @@ type createFieldKind int
 
 const (
 	createText createFieldKind = iota
+	createCompletion
 	createSelect
 	createPicker
 )
@@ -35,15 +36,18 @@ type createOption struct {
 }
 
 type createField struct {
-	Key      string
-	Label    string
-	Kind     createFieldKind
-	Value    string
-	Options  []createOption
-	Selected int
-	Required bool
-	Hint     string
-	Input    textinput.Model
+	Key         string
+	Label       string
+	Kind        createFieldKind
+	Value       string
+	Options     []createOption
+	Selected    int
+	Required    bool
+	Hint        string
+	Input       textinput.Model
+	Candidates  []string
+	Suggestions []string
+	SuggestPos  int
 }
 
 type pickerState struct {
@@ -219,8 +223,8 @@ func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm
 		pickerField("milestone", "Milestone", milestones, milestoneID, false),
 		selectField("status", "Status", m.issueStatusOptions(), "To do", false),
 		selectField("template", "Template", templates, "", false),
-		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
-		{Key: "assignees", Label: "Assignees", Kind: createText, Hint: "comma-separated usernames"},
+		completionField("labels", "Labels", "comma-separated", m.localLabelCandidates()),
+		completionField("assignees", "Assignees", "comma-separated usernames", m.localAssigneeCandidates()),
 	}
 	return &createForm{Title: "New issue", Kind: domain.KindIssue, Fields: fields, Context: "Select existing project / epic / milestone. Description is edited after creation."}
 }
@@ -234,8 +238,8 @@ func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
 		pickerField("parent", "Parent epic", parents, parentID, false),
 		pickerField("milestone", "Milestone", milestones, milestoneID, false),
 		selectField("template", "Template", templates, "", false),
-		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
-		{Key: "assignees", Label: "Assignees", Kind: createText, Hint: "comma-separated usernames"},
+		completionField("labels", "Labels", "comma-separated", m.localLabelCandidates()),
+		completionField("assignees", "Assignees", "comma-separated usernames", m.localAssigneeCandidates()),
 	}
 	return &createForm{Title: "New epic", Kind: domain.KindEpic, Fields: fields, Context: "Epics are global. Description is edited after creation."}
 }
@@ -273,12 +277,184 @@ func (m Model) newProjectForm() *createForm {
 			selectField("remote", "GitLab remote", remotes, m.remote, false),
 			{Key: "gitlab_path", Label: "GitLab path", Kind: createText, Hint: "group/subgroup/project"},
 			selectField("issue_template", "Issue template", templates, "", false),
-			{Key: "labels", Label: "Default labels", Kind: createText, Hint: "comma-separated"},
-			{Key: "assignees", Label: "Default assignees", Kind: createText, Hint: "comma-separated usernames"},
-			{Key: "owners", Label: "Owners", Kind: createText, Hint: "comma-separated usernames"},
+			completionField("labels", "Default labels", "comma-separated", m.localLabelCandidates()),
+			completionField("assignees", "Default assignees", "comma-separated usernames", m.localAssigneeCandidates()),
+			completionField("owners", "Owners", "comma-separated usernames", m.localAssigneeCandidates()),
 		},
 		Context: "Create the project here; issue forms only select existing projects.",
 	}
+}
+
+func completionField(key, label, hint string, candidates []string) createField {
+	return createField{
+		Key:        key,
+		Label:      label,
+		Kind:       createCompletion,
+		Hint:       hint,
+		Candidates: candidates,
+	}
+}
+
+func (m Model) localLabelCandidates() []string {
+	seen := map[string]string{}
+	add := func(values []string) {
+		for _, value := range values {
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			key := strings.ToLower(value)
+			if _, ok := seen[key]; !ok {
+				seen[key] = value
+			}
+		}
+	}
+	for _, item := range m.epics {
+		add(item.Labels)
+	}
+	for _, item := range m.issues {
+		add(item.Labels)
+	}
+	for _, project := range m.projects {
+		add(project.Defaults.Labels)
+	}
+	return sortedCandidateValues(seen)
+}
+
+func (m Model) localAssigneeCandidates() []string {
+	seen := map[string]string{}
+	add := func(values []string) {
+		for _, value := range values {
+			value = strings.TrimSpace(strings.TrimPrefix(value, "@"))
+			if value == "" {
+				continue
+			}
+			key := strings.ToLower(value)
+			if _, ok := seen[key]; !ok {
+				seen[key] = value
+			}
+		}
+	}
+	for _, item := range m.epics {
+		add(item.Assignees)
+	}
+	for _, item := range m.issues {
+		add(item.Assignees)
+	}
+	for _, project := range m.projects {
+		add(project.Defaults.Assignees)
+		add(project.Owners)
+	}
+	return sortedCandidateValues(seen)
+}
+
+func sortedCandidateValues(seen map[string]string) []string {
+	out := make([]string, 0, len(seen))
+	for _, value := range seen {
+		out = append(out, value)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return strings.ToLower(out[i]) < strings.ToLower(out[j])
+	})
+	return out
+}
+
+func refreshCompletion(field *createField) {
+	if field == nil || field.Kind != createCompletion {
+		return
+	}
+	value := field.Input.Value()
+	token := currentCompletionToken(value)
+	field.Suggestions = field.Suggestions[:0]
+	if token == "" {
+		field.SuggestPos = 0
+		return
+	}
+
+	type ranked struct {
+		value string
+		rank  int
+	}
+	var matches []ranked
+	tokenLower := strings.ToLower(token)
+	used := completionValuesBeforeCurrent(value)
+	for _, candidate := range field.Candidates {
+		if _, exists := used[strings.ToLower(candidate)]; exists {
+			continue
+		}
+		candidateLower := strings.ToLower(candidate)
+		rank := 2
+		switch {
+		case strings.HasPrefix(candidateLower, tokenLower):
+			rank = 0
+		case strings.Contains(candidateLower, tokenLower):
+			rank = 1
+		case fuzzyContains(candidateLower, tokenLower):
+			rank = 2
+		default:
+			continue
+		}
+		matches = append(matches, ranked{value: candidate, rank: rank})
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].rank != matches[j].rank {
+			return matches[i].rank < matches[j].rank
+		}
+		return strings.ToLower(matches[i].value) < strings.ToLower(matches[j].value)
+	})
+	const maxSuggestions = 6
+	for i, match := range matches {
+		if i >= maxSuggestions {
+			break
+		}
+		field.Suggestions = append(field.Suggestions, match.value)
+	}
+	if field.SuggestPos >= len(field.Suggestions) {
+		field.SuggestPos = 0
+	}
+}
+
+func currentCompletionToken(value string) string {
+	if i := strings.LastIndex(value, ","); i >= 0 {
+		value = value[i+1:]
+	}
+	return strings.TrimSpace(value)
+}
+
+func completionValuesBeforeCurrent(value string) map[string]struct{} {
+	used := map[string]struct{}{}
+	parts := strings.Split(value, ",")
+	if len(parts) <= 1 {
+		return used
+	}
+	for _, part := range parts[:len(parts)-1] {
+		part = strings.TrimSpace(strings.TrimPrefix(part, "@"))
+		if part != "" {
+			used[strings.ToLower(part)] = struct{}{}
+		}
+	}
+	return used
+}
+
+func acceptCompletion(field *createField) bool {
+	if field == nil || len(field.Suggestions) == 0 {
+		return false
+	}
+	selected := field.Suggestions[field.SuggestPos]
+	value := field.Input.Value()
+	prefix := ""
+	if i := strings.LastIndex(value, ","); i >= 0 {
+		prefix = strings.TrimSpace(value[:i+1])
+		if prefix != "" {
+			prefix += " "
+		}
+	}
+	field.Input.SetValue(prefix + selected)
+	field.Input.CursorEnd()
+	field.Value = field.Input.Value()
+	field.Suggestions = nil
+	field.SuggestPos = 0
+	return true
 }
 
 func selectField(key, label string, options []createOption, value string, required bool) createField {
@@ -316,7 +492,7 @@ func prepareCreateForm(f *createForm) tea.Cmd {
 	var cmds []tea.Cmd
 	for i := range f.Fields {
 		field := &f.Fields[i]
-		if field.Kind != createText {
+		if field.Kind != createText && field.Kind != createCompletion {
 			continue
 		}
 		ti := textinput.New()
@@ -341,7 +517,7 @@ func focusCreateField(f *createForm) tea.Cmd {
 	var cmds []tea.Cmd
 	for i := range f.Fields {
 		field := &f.Fields[i]
-		if field.Kind != createText {
+		if field.Kind != createText && field.Kind != createCompletion {
 			continue
 		}
 		if i == f.Cursor && f.Picker == nil {
@@ -594,15 +770,26 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Form cancelled"
 		return m, nil
 	case "tab":
+		if field.Kind == createCompletion && acceptCompletion(field) {
+			return m, nil
+		}
 		return m, moveCreateCursor(f, 1)
 	case "shift+tab":
 		return m, moveCreateCursor(f, -1)
 	case "up":
-		if field.Kind != createText {
+		if field.Kind == createCompletion && len(field.Suggestions) > 0 {
+			field.SuggestPos = (field.SuggestPos - 1 + len(field.Suggestions)) % len(field.Suggestions)
+			return m, nil
+		}
+		if field.Kind != createText && field.Kind != createCompletion {
 			return m, moveCreateCursor(f, -1)
 		}
 	case "down":
-		if field.Kind != createText {
+		if field.Kind == createCompletion && len(field.Suggestions) > 0 {
+			field.SuggestPos = (field.SuggestPos + 1) % len(field.Suggestions)
+			return m, nil
+		}
+		if field.Kind != createText && field.Kind != createCompletion {
 			return m, moveCreateCursor(f, 1)
 		}
 	case "left":
@@ -621,6 +808,9 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "enter":
+		if field.Kind == createCompletion && acceptCompletion(field) {
+			return m, nil
+		}
 		if field.Kind == createPicker {
 			return m, openFieldPicker(f)
 		}
@@ -632,10 +822,13 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.submitCreateForm()
 	}
 
-	if field.Kind == createText {
+	if field.Kind == createText || field.Kind == createCompletion {
 		var cmd tea.Cmd
 		field.Input, cmd = field.Input.Update(msg)
 		field.Value = field.Input.Value()
+		if field.Kind == createCompletion {
+			refreshCompletion(field)
+		}
 		return m, cmd
 	}
 	return m, nil
@@ -1098,7 +1291,7 @@ func (m Model) renderCreateForm(width, height int) string {
 
 		value := ""
 		switch field.Kind {
-		case createText:
+		case createText, createCompletion:
 			field.Input.SetWidth(max(18, contentW-24))
 			value = field.Input.View()
 		case createSelect:
@@ -1122,6 +1315,16 @@ func (m Model) renderCreateForm(width, height int) string {
 			line = "  " + truncateANSI(line, contentW-2)
 		}
 		lines = append(lines, line)
+		if i == f.Cursor && field.Kind == createCompletion && len(field.Suggestions) > 0 {
+			for suggestionIndex, suggestion := range field.Suggestions {
+				prefix := "    "
+				if suggestionIndex == field.SuggestPos {
+					prefix = "  › "
+				}
+				lines = append(lines, m.styles.Muted.Render(prefix+suggestion))
+			}
+			lines = append(lines, m.styles.Muted.Render("    ↑/↓ select   tab/enter complete"))
+		}
 	}
 
 	action := "create"

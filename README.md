@@ -1209,3 +1209,26 @@ Small enums such as status, state and yes/no remain compact left/right selects.
 Description editing remains deliberately outside the form. `E` continues to
 open the item's Markdown file in the external editor configured by `VISUAL` or
 `EDITOR`.
+
+
+### Local completion for labels and assignees
+
+Labels and assignees in create/edit forms now use a local completion field.
+Candidates are built only from the portfolio already loaded in memory: issue
+and epic labels/assignees plus project defaults (and project owners for user
+completion). No GitLab request is performed while typing.
+
+Completion operates on the comma-separated token currently being entered:
+
+```text
+Labels     backend, sec█
+           › security
+             security-review
+             security-scan
+```
+
+`Up/Down` changes the highlighted suggestion. `Tab` or `Enter` accepts it.
+Normal Bubbles text editing, cursor movement and terminal paste remain active.
+Suggestions are prefix-ranked first, then substring/fuzzy matches, limited to
+six entries, deduplicated case-insensitively, and values already present earlier
+in the field are excluded.
