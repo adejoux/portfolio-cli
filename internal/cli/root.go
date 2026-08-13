@@ -37,14 +37,12 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 	projects := markdown.NewProjectRepository(cfg)
 	return service.New(repo, projects, template.New(cfg)), repo, cfg, nil
 }
-
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
 	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newTUICmd(), newInitCmd())
 	return root
 }
-
 func newProjectCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "project", Short: "Manage portfolio projects"}
 	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectRenameCmd(), newProjectDeleteCmd())
@@ -221,7 +219,6 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 	}
 	return cmd
 }
-
 func newCreateCmd(kind domain.Kind) *cobra.Command {
 	var title, project, parent, milestone, tmpl, desc, status string
 	var labels []string
@@ -318,7 +315,6 @@ func newEpicIssuesCmd() *cobra.Command {
 		},
 	}
 }
-
 func newShowCmd(kind domain.Kind) *cobra.Command {
 	return &cobra.Command{Use: "show <id|slug>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, repo, _, err := app()
@@ -333,7 +329,6 @@ func newShowCmd(kind domain.Kind) *cobra.Command {
 		return nil
 	}}
 }
-
 func newEditCmd(kind domain.Kind) *cobra.Command {
 	return &cobra.Command{Use: "edit <id|slug>", Short: "Open the Markdown file in $VISUAL or $EDITOR", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, repo, _, err := app()
@@ -754,7 +749,6 @@ func newStatusCmd() *cobra.Command {
 		return nil
 	}}
 }
-
 func newValidateCmd() *cobra.Command {
 	return &cobra.Command{Use: "validate", RunE: func(cmd *cobra.Command, args []string) error {
 		svc, _, cfg, err := app()
@@ -850,7 +844,6 @@ func newValidateCmd() *cobra.Command {
 		return nil
 	}}
 }
-
 func newSyncCmd() *cobra.Command {
 	var remote string
 	var debugGraphQL bool
@@ -1322,7 +1315,6 @@ func newMilestoneCreateCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&edit, "edit", "e", false, "open the Markdown file in $VISUAL or $EDITOR")
 	return cmd
 }
-
 func newMilestoneListCmd() *cobra.Command {
 	return &cobra.Command{Use: "list", RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1339,7 +1331,6 @@ func newMilestoneListCmd() *cobra.Command {
 		return nil
 	}}
 }
-
 func newMilestoneShowCmd() *cobra.Command {
 	return &cobra.Command{Use: "show <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1361,7 +1352,6 @@ func newMilestoneShowCmd() *cobra.Command {
 		return nil
 	}}
 }
-
 func newMilestoneEditCmd() *cobra.Command {
 	return &cobra.Command{Use: "edit <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1375,7 +1365,6 @@ func newMilestoneEditCmd() *cobra.Command {
 		return openEditor(m.Path)
 	}}
 }
-
 func newMilestoneRenameCmd() *cobra.Command {
 	return &cobra.Command{Use: "rename <id|slug|title> <new-title>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1397,7 +1386,6 @@ func newMilestoneRenameCmd() *cobra.Command {
 		return nil
 	}}
 }
-
 func newMilestoneStateCmd(action string) *cobra.Command {
 	return &cobra.Command{Use: action + " <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		repo, _, err := milestoneRepository()
@@ -1421,7 +1409,6 @@ func newMilestoneStateCmd(action string) *cobra.Command {
 		return nil
 	}}
 }
-
 func newMilestoneDeleteCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{Use: "delete <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {

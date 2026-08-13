@@ -194,11 +194,22 @@ func isGitLabNotFound(err error) bool {
 }
 
 func resolveMilestoneRef(byRef map[string]*domain.Milestone, ref string) *domain.Milestone {
-	if strings.TrimSpace(ref) == "" {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
 		return nil
 	}
-	m := resolveMilestoneRef(byRef, ref)
-	return m
+	if milestone, ok := byRef[ref]; ok {
+		return milestone
+	}
+	for _, milestone := range byRef {
+		if milestone == nil {
+			continue
+		}
+		if milestone.ID == ref || milestone.Slug == ref || strings.EqualFold(milestone.Title, ref) {
+			return milestone
+		}
+	}
+	return nil
 }
 
 func resolveMilestone(byRef map[string]*domain.Milestone, ref, remote string) (string, error) {
