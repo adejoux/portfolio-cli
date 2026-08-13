@@ -409,10 +409,26 @@ func newRenameCmd(kind domain.Kind) *cobra.Command {
 }
 
 func newImportCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import portfolio objects",
+	}
+	cmd.AddCommand(
+		newImportProjectCmd(),
+		newImportIssueCmd(),
+		newImportEpicCmd(),
+		newImportMilestoneCmd(),
+		newImportFileCmd(),
+		newImportGitLabLegacyCmd(),
+	)
+	return cmd
+}
+
+func newImportFileCmd() *cobra.Command {
 	var file, project, remote string
 	var update, dryRun bool
 	cmd := &cobra.Command{
-		Use:   "import",
+		Use:   "file",
 		Short: "Import epics and issues from a YAML or JSON document",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(file) == "" {
@@ -446,22 +462,7 @@ func newImportCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			portfolioimport.SortResults(results)
-			for _, result := range results {
-				symbol := map[portfolioimport.Action]string{
-					portfolioimport.ActionCreate: "+",
-					portfolioimport.ActionUpdate: "~",
-					portfolioimport.ActionSkip:   "=",
-				}[result.Action]
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %-6s %-5s %s", symbol, result.Action, result.Kind, result.Title)
-				if result.LocalID != "" {
-					fmt.Fprintf(cmd.OutOrStdout(), " [%s]", result.LocalID)
-				}
-				fmt.Fprintln(cmd.OutOrStdout())
-			}
-			if dryRun {
-				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: no files were written")
-			}
+			printImportResults(cmd, results, dryRun)
 			return nil
 		},
 	}
@@ -470,19 +471,21 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&remote, "remote", "", "remote name stored in imported work items")
 	cmd.Flags().BoolVar(&update, "update", false, "update items already imported from the same remote ID")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show the import plan without writing files")
-	cmd.AddCommand(newImportGitLabCmd())
 	return cmd
 }
 
-func newImportGitLabCmd() *cobra.Command {
-	var epicIID, issueIID, project, remote string
-	var update, dryRun, debugGraphQL, withChildren bool
+func newImportIssueCmd() *cobra.Command {
+	var iid, project, remote string
+	var update, dryRun, debugGraphQL bool
 	cmd := &cobra.Command{
-		Use:   "gitlab",
-		Short: "Import an epic or issue directly from GitLab",
+		Use:   "issue",
+		Short: "Import a GitLab issue",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if (strings.TrimSpace(epicIID) == "") == (strings.TrimSpace(issueIID) == "") {
-				return fmt.Errorf("select exactly one of --epic or --issue")
+			if strings.TrimSpace(iid) == "" {
+				return fmt.Errorf("--iid is required")
+			}
+			if strings.TrimSpace(project) == "" {
+				return fmt.Errorf("--project is required")
 			}
 			cfg, err := config.Load(configPath)
 			if err != nil {
@@ -493,8 +496,70 @@ func newImportGitLabCmd() *cobra.Command {
 				return err
 			}
 			remoteCfg := cfg.Remotes[remoteName]
-			if remoteCfg.Type != "" && !strings.EqualFold(remoteCfg.Type, "gitlab") {
-				return fmt.Errorf("remote %q is type %q, expected gitlab", remoteName, remoteCfg.Type)
+			client, err := gitlabremote.New(remoteCfg)
+			if err != nil {
+				return err
+			}
+			if debugGraphQL {
+				client.SetGraphQLDebug(true, cmd.ErrOrStderr())
+			}
+			projectRepo := markdown.NewProjectRepository(cfg)
+			localProject, err := projectRepo.Find(project)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(localProject.GitLab.Path) == "" {
+				return fmt.Errorf("project %s has no gitlab.path", localProject.ID)
+			}
+			if localProject.GitLab.Remote != "" && localProject.GitLab.Remote != remoteName {
+				return fmt.Errorf("project %s uses remote %q, not %q", localProject.ID, localProject.GitLab.Remote, remoteName)
+			}
+			imp := portfolioimport.NewGitLab(client, markdown.New(cfg), projectRepo, markdown.NewMilestoneRepository(cfg))
+			results, err := imp.ImportIssue(cmd.Context(), iid, portfolioimport.GitLabOptions{
+				RemoteName:  remoteName,
+				GroupPath:   remoteCfg.GroupPath,
+				ProjectID:   localProject.ID,
+				ProjectPath: localProject.GitLab.Path,
+				Update:      update,
+				DryRun:      dryRun,
+			})
+			if err != nil {
+				return err
+			}
+			printImportResults(cmd, results, dryRun)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&iid, "iid", "", "GitLab issue IID, for example 123 for #123")
+	cmd.Flags().StringVar(&project, "project", "", "local project ID or exact name")
+	cmd.Flags().StringVar(&remote, "remote", "", "configured GitLab remote")
+	cmd.Flags().BoolVar(&update, "update", false, "update an already linked local issue")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
+	cmd.Flags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL requests and responses")
+	return cmd
+}
+
+func newImportEpicCmd() *cobra.Command {
+	var iid, remote string
+	var update, dryRun, debugGraphQL, withChildren bool
+	cmd := &cobra.Command{
+		Use:   "epic",
+		Short: "Import a global GitLab epic",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(iid) == "" {
+				return fmt.Errorf("--iid is required")
+			}
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			remoteName, err := selectRemote(cfg, remote)
+			if err != nil {
+				return err
+			}
+			remoteCfg := cfg.Remotes[remoteName]
+			if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+				return fmt.Errorf("remote %q has no group_path configured", remoteName)
 			}
 			client, err := gitlabremote.New(remoteCfg)
 			if err != nil {
@@ -503,69 +568,219 @@ func newImportGitLabCmd() *cobra.Command {
 			if debugGraphQL {
 				client.SetGraphQLDebug(true, cmd.ErrOrStderr())
 			}
-
-			items := markdown.New(cfg)
-			milestones := markdown.NewMilestoneRepository(cfg)
-			projectRepo := markdown.NewProjectRepository(cfg)
-			imp := portfolioimport.NewGitLab(client, items, projectRepo, milestones)
-			opts := portfolioimport.GitLabOptions{
+			imp := portfolioimport.NewGitLab(
+				client,
+				markdown.New(cfg),
+				markdown.NewProjectRepository(cfg),
+				markdown.NewMilestoneRepository(cfg),
+			)
+			results, err := imp.ImportEpic(cmd.Context(), iid, portfolioimport.GitLabOptions{
 				RemoteName:   remoteName,
 				GroupPath:    remoteCfg.GroupPath,
 				Update:       update,
 				DryRun:       dryRun,
 				WithChildren: withChildren,
-			}
-
-			var results []portfolioimport.Result
-			if epicIID != "" {
-				results, err = imp.ImportEpic(cmd.Context(), epicIID, opts)
-			} else {
-				if strings.TrimSpace(project) == "" {
-					return fmt.Errorf("--project is required when importing an issue")
-				}
-				p, findErr := projectRepo.Find(project)
-				if findErr != nil {
-					return findErr
-				}
-				if strings.TrimSpace(p.GitLab.Path) == "" {
-					return fmt.Errorf("project %s has no gitlab.path", p.ID)
-				}
-				if p.GitLab.Remote != "" && p.GitLab.Remote != remoteName {
-					return fmt.Errorf("project %s uses remote %q, not %q", p.ID, p.GitLab.Remote, remoteName)
-				}
-				opts.ProjectID = p.ID
-				opts.ProjectPath = p.GitLab.Path
-				results, err = imp.ImportIssue(cmd.Context(), issueIID, opts)
-			}
+			})
 			if err != nil {
 				return err
 			}
-			for _, result := range results {
-				symbol := map[portfolioimport.Action]string{
-					portfolioimport.ActionCreate: "+",
-					portfolioimport.ActionUpdate: "~",
-					portfolioimport.ActionSkip:   "=",
-				}[result.Action]
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %-6s %-5s %s", symbol, result.Action, result.Kind, result.Title)
-				if result.LocalID != "" {
-					fmt.Fprintf(cmd.OutOrStdout(), " [%s]", result.LocalID)
+			printImportResults(cmd, results, dryRun)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&iid, "iid", "", "GitLab epic/work-item IID in group_path")
+	cmd.Flags().StringVar(&remote, "remote", "", "configured GitLab remote")
+	cmd.Flags().BoolVar(&update, "update", false, "update already linked local items")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
+	cmd.Flags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL requests and responses")
+	cmd.Flags().BoolVar(&withChildren, "children", true, "recursively import child epics and mapped child issues")
+	return cmd
+}
+
+func newImportMilestoneCmd() *cobra.Command {
+	var remoteName string
+	var iid int
+	var listOnly, update, dryRun bool
+	cmd := &cobra.Command{
+		Use:     "milestone",
+		Aliases: []string{"milestones"},
+		Short:   "Import a global GitLab milestone",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			repo, cfg, err := milestoneRepository()
+			if err != nil {
+				return err
+			}
+			remoteName, err = selectRemote(cfg, remoteName)
+			if err != nil {
+				return err
+			}
+			remoteCfg := cfg.Remotes[remoteName]
+			if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+				return fmt.Errorf("remote %q has no group_path configured", remoteName)
+			}
+			client, err := gitlabremote.New(remoteCfg)
+			if err != nil {
+				return err
+			}
+			imp := portfolioimport.NewMilestoneGitLab(client, repo)
+			if listOnly {
+				remoteMilestones, err := imp.List(cmd.Context(), remoteCfg.GroupPath)
+				if err != nil {
+					return err
 				}
-				fmt.Fprintln(cmd.OutOrStdout())
+				local, err := repo.List()
+				if err != nil {
+					return err
+				}
+				linked := map[string]bool{}
+				for _, m := range local {
+					if ref, ok := m.Remotes[remoteName]; ok {
+						linked[ref.ID] = ref.ID != ""
+						linked["iid:"+ref.IID] = ref.IID != ""
+					}
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "IID      STATE     IMPORTED  TITLE")
+				for _, rm := range remoteMilestones {
+					imported := "no"
+					if linked[fmt.Sprint(rm.ID)] || linked["iid:"+fmt.Sprint(rm.IID)] {
+						imported = "yes"
+					}
+					fmt.Fprintf(cmd.OutOrStdout(), "%%-7d  %-8s  %-8s  %s\n", rm.IID, rm.State, imported, rm.Title)
+				}
+				return nil
+			}
+			if iid <= 0 {
+				return fmt.Errorf("--iid is required unless --list is used")
+			}
+			m, created, err := imp.ImportByIID(cmd.Context(), remoteName, remoteCfg.GroupPath, iid, update, dryRun)
+			if err != nil {
+				return err
+			}
+			action := "Updated"
+			if created {
+				action = "Imported"
+			} else if !update {
+				action = "Already imported"
 			}
 			if dryRun {
-				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: no files were written")
+				action = "Would import"
+				if !created {
+					action = "Would update"
+				}
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\nID: %s\nGitLab: %%%d\n", action, m.Title, m.ID, iid)
+			if !dryRun && m.Path != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "File: %s\n", m.Path)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&epicIID, "epic", "", "GitLab epic IID in the configured group_path")
-	cmd.Flags().StringVar(&issueIID, "issue", "", "GitLab issue/work-item IID in the selected project")
-	cmd.Flags().StringVar(&project, "project", "", "local project ID or exact name (required for --issue)")
-	cmd.Flags().StringVar(&remote, "remote", "", "configured GitLab remote")
-	cmd.Flags().BoolVar(&update, "update", false, "update local items already linked to the same GitLab work item")
+	cmd.Flags().StringVar(&remoteName, "remote", "", "GitLab remote name")
+	cmd.Flags().IntVar(&iid, "iid", 0, "GitLab group milestone IID")
+	cmd.Flags().BoolVar(&listOnly, "list", false, "list GitLab group milestones and import status")
+	cmd.Flags().BoolVar(&update, "update", false, "refresh an already imported milestone")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
-	cmd.Flags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL requests, variables and responses to stderr")
-	cmd.Flags().BoolVar(&withChildren, "children", true, "when importing an epic, recursively import child epics and mapped child issues")
+	return cmd
+}
+
+func newImportProjectCmd() *cobra.Command {
+	var remoteName, projectPath, localID string
+	var update, dryRun bool
+	cmd := &cobra.Command{
+		Use:   "project",
+		Short: "Import a GitLab project definition",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(projectPath) == "" {
+				return fmt.Errorf("--path is required")
+			}
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			remoteName, err = selectRemote(cfg, remoteName)
+			if err != nil {
+				return err
+			}
+			remoteCfg := cfg.Remotes[remoteName]
+			client, err := gitlabremote.New(remoteCfg)
+			if err != nil {
+				return err
+			}
+			remoteProject, err := client.GetProject(cmd.Context(), projectPath)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(localID) == "" {
+				localID = service.Slug(remoteProject.Name)
+			}
+			repo := markdown.NewProjectRepository(cfg)
+			existing, findErr := repo.Find(localID)
+			if findErr == nil && !update {
+				return fmt.Errorf("project %q already exists; use --update to refresh it", localID)
+			}
+			now := time.Now().UTC()
+			project := existing
+			created := findErr != nil
+			if created {
+				project = &domain.Project{ID: localID, CreatedAt: now}
+			}
+			project.Name = remoteProject.Name
+			project.Description = remoteProject.Description
+			project.GitLab = domain.ProjectGitLab{Remote: remoteName, Path: remoteProject.PathWithNamespace}
+			project.UpdatedAt = now
+			if dryRun {
+				fmt.Fprintf(cmd.OutOrStdout(), "Would import project %s\nID: %s\nGitLab path: %s\n", project.Name, project.ID, project.GitLab.Path)
+				return nil
+			}
+			if err := repo.Save(project); err != nil {
+				return err
+			}
+			action := "Updated"
+			if created {
+				action = "Imported"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s project %s\nID: %s\nGitLab path: %s\nFile: %s\n", action, project.Name, project.ID, project.GitLab.Path, project.Path)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&remoteName, "remote", "", "configured GitLab remote")
+	cmd.Flags().StringVar(&projectPath, "path", "", "GitLab path_with_namespace, for example group/subgroup/project")
+	cmd.Flags().StringVar(&localID, "id", "", "local project ID; defaults to a slug of the GitLab project name")
+	cmd.Flags().BoolVar(&update, "update", false, "refresh an existing local project")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
+	return cmd
+}
+
+func printImportResults(cmd *cobra.Command, results []portfolioimport.Result, dryRun bool) {
+	portfolioimport.SortResults(results)
+	for _, result := range results {
+		symbol := map[portfolioimport.Action]string{
+			portfolioimport.ActionCreate: "+",
+			portfolioimport.ActionUpdate: "~",
+			portfolioimport.ActionSkip:   "=",
+		}[result.Action]
+		fmt.Fprintf(cmd.OutOrStdout(), "%s %-6s %-5s %s", symbol, result.Action, result.Kind, result.Title)
+		if result.LocalID != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), " [%s]", result.LocalID)
+		}
+		fmt.Fprintln(cmd.OutOrStdout())
+	}
+	if dryRun {
+		fmt.Fprintln(cmd.OutOrStdout(), "Dry run: no files were written")
+	}
+}
+
+// Temporary compatibility shim for scripts using `portfolio import gitlab`.
+func newImportGitLabLegacyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:        "gitlab",
+		Short:      "Deprecated GitLab import syntax",
+		Deprecated: "use `portfolio import issue` or `portfolio import epic`",
+		Hidden:     true,
+	}
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		return fmt.Errorf("deprecated syntax: use `portfolio import issue --iid ... --project ...` or `portfolio import epic --iid ...`")
+	}
 	return cmd
 }
 
@@ -1165,7 +1380,7 @@ remotes:
 
 func newMilestoneCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "milestone", Short: "Manage global portfolio milestones"}
-	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneImportCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd())
+	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd())
 	return cmd
 }
 
@@ -1175,101 +1390,6 @@ func milestoneRepository() (*markdown.MilestoneRepository, config.Config, error)
 		return nil, cfg, err
 	}
 	return markdown.NewMilestoneRepository(cfg), cfg, nil
-}
-
-func newMilestoneImportCmd() *cobra.Command {
-	var remoteName string
-	var iid int
-	var listOnly bool
-	var update bool
-	var dryRun bool
-
-	cmd := &cobra.Command{
-		Use:   "import",
-		Short: "Import a global milestone from GitLab",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			repo, cfg, err := milestoneRepository()
-			if err != nil {
-				return err
-			}
-			remoteName, err = selectRemote(cfg, remoteName)
-			if err != nil {
-				return err
-			}
-			remoteCfg := cfg.Remotes[remoteName]
-			if strings.TrimSpace(remoteCfg.GroupPath) == "" {
-				return fmt.Errorf("remote %q has no group_path configured", remoteName)
-			}
-
-			client, err := gitlabremote.New(remoteCfg)
-			if err != nil {
-				return err
-			}
-			imp := portfolioimport.NewMilestoneGitLab(client, repo)
-
-			if listOnly {
-				remoteMilestones, err := imp.List(cmd.Context(), remoteCfg.GroupPath)
-				if err != nil {
-					return err
-				}
-				local, err := repo.List()
-				if err != nil {
-					return err
-				}
-				linked := map[string]bool{}
-				for _, m := range local {
-					if ref, ok := m.Remotes[remoteName]; ok {
-						if ref.ID != "" {
-							linked[ref.ID] = true
-						}
-						if ref.IID != "" {
-							linked["iid:"+ref.IID] = true
-						}
-					}
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), "IID      STATE     IMPORTED  TITLE")
-				for _, rm := range remoteMilestones {
-					imported := "no"
-					if linked[fmt.Sprint(rm.ID)] || linked["iid:"+fmt.Sprint(rm.IID)] {
-						imported = "yes"
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%%-7d  %-8s  %-8s  %s\n", rm.IID, rm.State, imported, rm.Title)
-				}
-				return nil
-			}
-
-			if iid <= 0 {
-				return fmt.Errorf("--iid is required unless --list is used")
-			}
-			m, created, err := imp.ImportByIID(cmd.Context(), remoteName, remoteCfg.GroupPath, iid, update, dryRun)
-			if err != nil {
-				return err
-			}
-			action := "Updated"
-			if created {
-				action = "Imported"
-			} else if !update {
-				action = "Already imported"
-			}
-			if dryRun {
-				action = "Would import"
-				if !created {
-					action = "Would update"
-				}
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\nID: %s\nGitLab: %%%d\n", action, m.Title, m.ID, iid)
-			if !dryRun && m.Path != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "File: %s\n", m.Path)
-			}
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&remoteName, "remote", "", "GitLab remote name")
-	cmd.Flags().IntVar(&iid, "iid", 0, "GitLab group milestone IID")
-	cmd.Flags().BoolVar(&listOnly, "list", false, "list GitLab group milestones and their import status")
-	cmd.Flags().BoolVar(&update, "update", false, "refresh an already imported milestone from GitLab")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be imported without writing files")
-	return cmd
 }
 
 func newMilestoneCreateCmd() *cobra.Command {

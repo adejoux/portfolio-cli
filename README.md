@@ -942,3 +942,21 @@ Create/update mutations now return the full managed work-item state. Their
 response is written directly into the sync snapshot, removing the previous
 post-mutation `Get()` refresh. Initial remote snapshot creation also uses the
 batched detail reader instead of one `Get()` per item.
+
+
+### Consistent import command hierarchy
+
+GitLab imports now live under a single object-oriented command tree:
+
+```bash
+portfolio import project   --remote gitlab-main --path group/project
+portfolio import issue     --remote gitlab-main --project local-project --iid 123
+portfolio import epic      --remote gitlab-main --iid 42
+portfolio import milestone --remote gitlab-main --iid 7
+```
+
+Use `portfolio import milestone --list` to list group milestones. Generic
+YAML/JSON import moved to `portfolio import file --file ...`.
+
+`milestone import` has been removed from the milestone management command so
+creation/editing and importing no longer use opposite command orders.

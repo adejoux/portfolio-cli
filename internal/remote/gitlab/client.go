@@ -890,6 +890,31 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	return nil
 }
 
+type Project struct {
+	ID                int    `json:"id"`
+	Name              string `json:"name"`
+	Path              string `json:"path"`
+	PathWithNamespace string `json:"path_with_namespace"`
+	Description       string `json:"description"`
+	WebURL            string `json:"web_url"`
+}
+
+func (c *Client) GetProject(ctx context.Context, projectPath string) (Project, error) {
+	projectPath = strings.TrimSpace(projectPath)
+	if projectPath == "" {
+		return Project{}, fmt.Errorf("GitLab project path is required")
+	}
+	var out Project
+	path := "/api/v4/projects/" + url.PathEscape(projectPath)
+	if err := c.restJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return Project{}, err
+	}
+	if strings.TrimSpace(out.PathWithNamespace) == "" {
+		return Project{}, fmt.Errorf("GitLab project %q returned no path_with_namespace", projectPath)
+	}
+	return out, nil
+}
+
 type Milestone struct {
 	ID          int    `json:"id"`
 	IID         int    `json:"iid"`
