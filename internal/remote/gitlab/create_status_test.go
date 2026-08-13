@@ -24,20 +24,10 @@ func TestBuildWorkItemCreateInputNeverSendsStatusWidget(t *testing.T) {
 	}
 }
 
-func TestBuildWorkItemUpdateInputCanSetStatusAfterCreate(t *testing.T) {
+func TestBuildWorkItemUpdateInputDefersStatusToSchemaAwareUpdate(t *testing.T) {
 	status := "gid://gitlab/WorkItems::Statuses::Status/123"
-	input := buildWorkItemUpdateInput("gid://gitlab/WorkItem/42", UpdateInput{
-		StatusID: &status,
-	})
-
-	widget, ok := input["statusWidget"].(map[string]any)
-	if !ok {
-		t.Fatalf("statusWidget missing from update input: %#v", input)
-	}
-	if got := widget["statusId"]; got != status {
-		t.Fatalf("statusId=%#v, want %q", got, status)
-	}
-	if len(input) != 2 {
-		t.Fatalf("status-only update should contain id + statusWidget, got %#v", input)
+	input := buildWorkItemUpdateInput("gid://gitlab/WorkItem/42", UpdateInput{StatusID: &status})
+	if _, ok := input["statusWidget"]; ok {
+		t.Fatalf("statusWidget must be added by schema-aware Update: %#v", input)
 	}
 }

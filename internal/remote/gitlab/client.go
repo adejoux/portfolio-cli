@@ -29,6 +29,10 @@ type Client struct {
 
 	requestSeq uint64
 	debugMu    sync.Mutex
+
+	statusInputMu    sync.Mutex
+	statusInputField string
+	statusInputReady bool
 }
 
 var (
@@ -888,10 +892,126 @@ func buildWorkItemUpdateInput(remoteID string, in UpdateInput) map[string]any {
 			input["milestoneWidget"] = map[string]any{"milestoneId": *in.MilestoneID}
 		}
 	}
-	if in.StatusID != nil && *in.StatusID != "" {
-		input["statusWidget"] = map[string]any{"statusId": *in.StatusID}
-	}
 	return input
+}
+
+func (c *Client) buildStatusWidgetInput(ctx context.Context, statusID string) (map[string]any, error) {
+	field, err := c.statusWidgetInputField(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{field: statusID}, nil
+}
+
+type statusInputField struct {
+	Name string `json:"name"`
+}
+
+func (c *Client) statusWidgetInputField(ctx context.Context) (string, error) {
+	c.statusInputMu.Lock()
+	defer c.statusInputMu.Unlock()
+
+	if c.statusInputReady {
+		return c.statusInputField, nil
+	}
+
+	const q = `query WorkItemStatusInputSchema {
+      updateInput: __type(name: "WorkItemUpdateInput") {
+        inputFields {
+          name
+          type { kind name ofType { kind name } }
+        }
+      }
+      widgetStatusInput: __type(name: "WorkItemWidgetStatusInput") {
+        inputFields { name }
+      }
+      legacyStatusInput: __type(name: "StatusInput") {
+        inputFields { name }
+      }
+    }`
+
+	var data struct {
+		UpdateInput *struct {
+			InputFields []struct {
+				Name string `json:"name"`
+				Type struct {
+					Kind   string `json:"kind"`
+					Name   string `json:"name"`
+					OfType *struct {
+						Kind string `json:"kind"`
+						Name string `json:"name"`
+					} `json:"ofType"`
+				} `json:"type"`
+			} `json:"inputFields"`
+		} `json:"updateInput"`
+		WidgetStatusInput *struct {
+			InputFields []statusInputField `json:"inputFields"`
+		} `json:"widgetStatusInput"`
+		LegacyStatusInput *struct {
+			InputFields []statusInputField `json:"inputFields"`
+		} `json:"legacyStatusInput"`
+	}
+
+	if err := c.graphql(ctx, q, nil, &data); err != nil {
+		return "", fmt.Errorf("inspect GitLab status widget schema: %w", err)
+	}
+
+	statusType := ""
+	if data.UpdateInput != nil {
+		for _, field := range data.UpdateInput.InputFields {
+			if field.Name != "statusWidget" {
+				continue
+			}
+			statusType = field.Type.Name
+			if statusType == "" && field.Type.OfType != nil {
+				statusType = field.Type.OfType.Name
+			}
+			break
+		}
+	}
+
+	var fields []statusInputField
+	switch statusType {
+	case "WorkItemWidgetStatusInput":
+		if data.WidgetStatusInput != nil {
+			fields = data.WidgetStatusInput.InputFields
+		}
+	case "StatusInput":
+		if data.LegacyStatusInput != nil {
+			fields = data.LegacyStatusInput.InputFields
+		}
+	default:
+		if data.WidgetStatusInput != nil && len(data.WidgetStatusInput.InputFields) > 0 {
+			fields = data.WidgetStatusInput.InputFields
+		} else if data.LegacyStatusInput != nil {
+			fields = data.LegacyStatusInput.InputFields
+		}
+	}
+
+	field := chooseStatusInputField(fields)
+	if field == "" {
+		return "", fmt.Errorf(
+			"GitLab status widget input %q exposes none of the supported fields status, statusId or name",
+			statusType,
+		)
+	}
+
+	c.statusInputField = field
+	c.statusInputReady = true
+	return field, nil
+}
+
+func chooseStatusInputField(fields []statusInputField) string {
+	present := map[string]bool{}
+	for _, field := range fields {
+		present[field.Name] = true
+	}
+	for _, candidate := range []string{"status", "statusId", "name"} {
+		if present[candidate] {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
@@ -904,6 +1024,13 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
     }`
 
 	input := buildWorkItemUpdateInput(remoteID, in)
+	if in.StatusID != nil && strings.TrimSpace(*in.StatusID) != "" {
+		widget, err := c.buildStatusWidgetInput(ctx, *in.StatusID)
+		if err != nil {
+			return WorkItem{}, err
+		}
+		input["statusWidget"] = widget
+	}
 
 	var data struct {
 		WorkItemUpdate struct {

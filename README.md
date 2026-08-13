@@ -1232,3 +1232,15 @@ Normal Bubbles text editing, cursor movement and terminal paste remain active.
 Suggestions are prefix-ranked first, then substring/fuzzy matches, limited to
 six entries, deduplicated case-insensitively, and values already present earlier
 in the field are excluded.
+
+
+### GitLab status widget schema compatibility
+
+Issue status remains a post-create `workItemUpdate`, but its nested input field
+is no longer hard-coded to `statusId`. The client introspects
+`WorkItemUpdateInput.statusWidget` and the candidate status input types once per
+GitLab client, caches the result, and supports the schema variants `status`,
+`statusId`, and `name`.
+
+This fixes GitLab instances returning errors such as `Field statusId is not
+defined by type WorkItemWidgetStatusInput`.
