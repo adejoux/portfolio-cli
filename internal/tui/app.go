@@ -592,18 +592,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "i":
-		if m.page != PageMilestones {
-			m.status = "Milestone import is available from the Milestones view"
+		form, err := m.newContextualImportForm()
+		if err != nil {
+			m.err = err
+			m.status = "Cannot import here"
 			return m, nil
 		}
-		if m.remote == "" {
-			m.err = fmt.Errorf("no remote configured")
-			m.status = "Cannot import milestones"
-			return m, nil
-		}
-		m.busy = true
-		m.status = "Loading GitLab milestones…"
-		return m, m.listImportableMilestonesCmd()
+		m.err = nil
+		m.createForm = form
+		m.status = form.Title
 	case "n":
 		form, err := m.newContextualCreateForm()
 		if err != nil {
@@ -847,7 +844,7 @@ func (m Model) render() string {
 	if h <= 0 {
 		h = 30
 	}
-	bodyH := max(8, h-5)
+	bodyH := max(8, h-6)
 	header := m.renderHeader(w)
 
 	var body string
@@ -908,8 +905,9 @@ func (m Model) render() string {
 
 		body = lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", panelGap), right)
 	}
+	statusBar := m.renderStatusBar(w)
 	footer := m.renderFooter(w)
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, statusBar, footer)
 }
 
 func (m Model) renderHeader(width int) string {
@@ -1184,17 +1182,41 @@ func conflictLocalSummary(r row, width int) string {
 	return wrapPlain(strings.Join(parts, "\n"), width)
 }
 
-func (m Model) renderFooter(width int) string {
+func (m Model) renderStatusBar(width int) string {
+	message := strings.TrimSpace(m.status)
+	prefix := "ℹ "
+	style := m.styles.Status
+
 	if m.err != nil {
-		return m.styles.Error.Width(width).Render(truncate("ERROR: "+m.err.Error(), width))
+		message = m.err.Error()
+		prefix = "✕ "
+		style = m.styles.Error
+	} else if m.busy {
+		prefix = "◌ "
 	}
-	if m.busy {
-		return m.styles.Status.Width(width).Render(truncate("◌ "+m.status, width))
+
+	if message == "" {
+		message = "Ready"
+		prefix = "✓ "
 	}
+
+	contentWidth := max(1, width-2)
+	text := truncateANSI(prefix+message, contentWidth)
+	pad := max(0, contentWidth-lipgloss.Width(text))
+
+	// The status occupies its own full-width row and is intentionally separate
+	// from keyboard hints. This makes transient information and errors visible
+	// without visually merging them into the command menu.
+	return style.Inline(true).Render(" " + text + strings.Repeat(" ", pad) + " ")
+}
+
+func (m Model) renderFooter(width int) string {
 	var pairs [][2]string
 	if m.createForm != nil {
 		action := "create"
-		if m.createForm.Editing {
+		if m.createForm.Import {
+			action = "import"
+		} else if m.createForm.Editing {
 			action = "save"
 		}
 		pairs = [][2]string{{"tab", "field"}, {"←/→", "select"}, {"enter", "next/" + action}, {"ctrl+s", action}, {"esc", "cancel"}}
@@ -1207,17 +1229,14 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageSync {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"e", "edit fields"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"i", "import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
+
 	chunks := make([]string, 0, len(pairs))
 	for _, p := range pairs {
 		chunks = append(chunks, m.styles.FooterKey.Render(p[0])+" "+m.styles.FooterText.Render(p[1]))
 	}
-	footer := strings.Join(chunks, "   ")
-	if m.status != "" && width-lipgloss.Width(footer) > 24 {
-		footer += strings.Repeat(" ", max(1, width-lipgloss.Width(footer)-lipgloss.Width(m.status))) + m.styles.Status.Render(m.status)
-	}
-	return truncateANSI(footer, width)
+	return truncateANSI(strings.Join(chunks, "   "), width)
 }
 
 func (m Model) stateBadge(state string) string {

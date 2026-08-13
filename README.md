@@ -1003,3 +1003,18 @@ uses the configured group milestone IID. Project import asks for the GitLab
 
 Each form also exposes the relevant update/skip behavior. After a successful
 import the local data is reloaded and the imported object is selected.
+
+
+### Dedicated TUI status bar
+
+Transient information, progress and errors are no longer appended to the
+keyboard-help footer. The bottom of the TUI is now split into two rows:
+
+```text
+ℹ Imported issue OAuth callback
+j/k navigate   n new   i import   e edit   / search   s plan   q quit
+```
+
+Errors use the same dedicated status row, while keyboard shortcuts remain
+visible underneath. The `i` key now always uses the contextual import form in
+Issues, Epics, Milestones and Projects.
