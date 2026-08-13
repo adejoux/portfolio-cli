@@ -180,6 +180,13 @@ func reconcileAction(item *domain.WorkItem, prev SnapshotItem, known bool, remot
 	}
 }
 
+func remoteSummaryMayHaveChanged(previous SnapshotItem, summary gitlabremote.WorkItem) bool {
+	if previous.RemoteUpdatedAt.IsZero() || summary.UpdatedAt.IsZero() {
+		return true
+	}
+	return summary.UpdatedAt.After(previous.RemoteUpdatedAt)
+}
+
 // RemotePlan compares the last synchronization baseline with both the local
 // Markdown state and the current GitLab state.
 func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items []*domain.WorkItem, store *Store, debug bool, debugOut io.Writer) (Plan, error) {
@@ -196,6 +203,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		return Plan{}, err
 	}
 	client.SetGraphQLDebug(debug, debugOut)
+
 	snapshot, err := store.Load(remoteName)
 	if err != nil {
 		return Plan{}, err
@@ -212,9 +220,42 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			remoteIDs = append(remoteIDs, ref.ID)
 		}
 	}
-	remoteByID, err := client.GetMany(ctx, remoteIDs)
+
+	// Phase 1: cheap summary read for every linked work item. This is enough to
+	// prove most items unchanged without loading description/labels/hierarchy.
+	summaries, err := client.GetManySummary(ctx, remoteIDs)
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, fmt.Errorf("summary batch: %w", err)
+	}
+
+	needsDetails := make(map[string]bool)
+	detailIDs := make([]string, 0)
+	for _, change := range localPlan.Changes {
+		item := index.Item(change.ID)
+		if item == nil {
+			continue
+		}
+		ref, linked := item.Remotes[remoteName]
+		if !linked || strings.TrimSpace(ref.ID) == "" {
+			continue
+		}
+		summary, ok := summaries[ref.ID]
+		if !ok {
+			return Plan{}, fmt.Errorf("plan remote %s %s: GitLab work item %s was not returned by summary batch", item.Kind, item.ID, ref.ID)
+		}
+		prev, known := snapshot.Items[item.ID]
+		localChanged := !known || prev.Checksum != Checksum(item)
+		remoteMayHaveChanged := !known || remoteSummaryMayHaveChanged(prev, summary)
+		if localChanged || remoteMayHaveChanged {
+			needsDetails[item.ID] = true
+			detailIDs = append(detailIDs, ref.ID)
+		}
+	}
+
+	// Phase 2: expensive widgets only for candidate changes/conflicts.
+	details, err := client.GetManyDetails(ctx, detailIDs)
+	if err != nil {
+		return Plan{}, fmt.Errorf("detail batch: %w", err)
 	}
 
 	for i := range localPlan.Changes {
@@ -227,17 +268,31 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.Fields = []string{"milestone"}
-			localState := ItemState{Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Project: item.Project, Parent: index.ItemTitle(item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
+			localState := ItemState{
+				Title: item.Title, Description: normalizeManagedDescription(item.Description),
+				State: strings.ToLower(item.State), Status: item.Status, Project: item.Project,
+				Parent: index.ItemTitle(item.Parent), Milestone: item.Milestone,
+				Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees),
+			}
 			c.Local = &localState
 			continue
 		}
+
 		ref, linked := item.Remotes[remoteName]
-		if !linked || ref.ID == "" {
+		if !linked || strings.TrimSpace(ref.ID) == "" {
 			continue
 		}
-		remoteItem, ok := remoteByID[ref.ID]
+
+		if !needsDetails[item.ID] {
+			c.Action = ActionNoop
+			c.Fields = nil
+			c.Diffs = nil
+			continue
+		}
+
+		remoteItem, ok := details[ref.ID]
 		if !ok {
-			return Plan{}, fmt.Errorf("plan remote %s %s: GitLab work item %s was not returned by batch query", item.Kind, item.ID, ref.ID)
+			return Plan{}, fmt.Errorf("plan remote %s %s: GitLab work item %s was not returned by detail batch", item.Kind, item.ID, ref.ID)
 		}
 		prev, known := snapshot.Items[item.ID]
 		localState, remoteState := workItemStates(item, remoteItem, index)
@@ -252,6 +307,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			c.Fields = nil
 		}
 	}
+
 	localPlan.Offline = false
 	return localPlan, nil
 }

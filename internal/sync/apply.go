@@ -136,13 +136,42 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			selectedRemoteIDs = append(selectedRemoteIDs, ref.ID)
 		}
 	}
-	prefetchedRemote, err := client.GetMany(ctx, selectedRemoteIDs)
+
+	// Phase 1: low-complexity summary read for every linked selected item.
+	summaries, err := client.GetManySummary(ctx, selectedRemoteIDs)
 	if err != nil {
-		return milestoneResult, fmt.Errorf("batch read remote work items: %w", err)
+		return milestoneResult, fmt.Errorf("summary batch: %w", err)
 	}
 
-	// Reconcile linked work items against the actual GitLab state using the
-	// prefetched batch instead of one GET per work item.
+	needsDetails := make(map[string]bool)
+	detailIDs := make([]string, 0)
+	for _, item := range items {
+		if !opts.selected(item.ID) {
+			continue
+		}
+		ref, linked := item.Remotes[remoteName]
+		if !linked || strings.TrimSpace(ref.ID) == "" {
+			continue
+		}
+		summary, ok := summaries[ref.ID]
+		if !ok {
+			return milestoneResult, fmt.Errorf("summary read remote %s %s: GitLab work item %s was not returned", item.Kind, item.ID, ref.ID)
+		}
+		prev, known := snapshot.Items[item.ID]
+		localChanged := !known || prev.Checksum != Checksum(item)
+		remoteMayHaveChanged := !known || remoteSummaryMayHaveChanged(prev, summary)
+		if localChanged || remoteMayHaveChanged {
+			needsDetails[item.ID] = true
+			detailIDs = append(detailIDs, ref.ID)
+		}
+	}
+
+	// Phase 2: full widgets only for actual candidates.
+	detailedRemote, err := client.GetManyDetails(ctx, detailIDs)
+	if err != nil {
+		return milestoneResult, fmt.Errorf("detail batch: %w", err)
+	}
+
 	remoteItems := map[string]gitlabremote.WorkItem{}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
@@ -157,14 +186,24 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			continue
 		}
 		ref, linked := item.Remotes[remoteName]
-		if !linked || ref.ID == "" {
+		if !linked || strings.TrimSpace(ref.ID) == "" {
 			continue
 		}
-		remoteItem, ok := prefetchedRemote[ref.ID]
+
+		if !needsDetails[item.ID] {
+			c := changes[item.ID]
+			c.Action = ActionNoop
+			c.Fields = nil
+			changes[item.ID] = c
+			continue
+		}
+
+		remoteItem, ok := detailedRemote[ref.ID]
 		if !ok {
-			return milestoneResult, fmt.Errorf("read remote %s %s: GitLab work item %s was not returned by batch query", item.Kind, item.ID, ref.ID)
+			return milestoneResult, fmt.Errorf("detail read remote %s %s: GitLab work item %s was not returned", item.Kind, item.ID, ref.ID)
 		}
 		remoteItems[item.ID] = remoteItem
+
 		prev, known := snapshot.Items[item.ID]
 		action := reconcileAction(item, prev, known, remoteItem)
 		if action == ActionConflict {
@@ -178,7 +217,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 					action = ActionUpdate
 				}
 			default:
-				return ApplyResult{}, fmt.Errorf("conflict on %s %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", item.Kind, item.ID)
+				return milestoneResult, fmt.Errorf("conflict on %s %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", item.Kind, item.ID)
 			}
 		}
 		c := changes[item.ID]
@@ -324,11 +363,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 					return result, fmt.Errorf("close newly created %s %s: %w", item.Kind, item.ID, err)
 				}
 			}
-			freshRemote, err := client.Get(ctx, remoteItem.ID)
-			if err != nil {
-				return result, fmt.Errorf("refresh created %s %s: %w", item.Kind, item.ID, err)
-			}
-			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, freshRemote); err != nil {
+			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
 				return result, err
 			}
 			result.Created++
@@ -366,11 +401,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err := a.repo.Save(item); err != nil {
 				return result, err
 			}
-			freshRemote, err := client.Get(ctx, ref.ID)
-			if err != nil {
-				return result, fmt.Errorf("refresh updated %s %s: %w", item.Kind, item.ID, err)
-			}
-			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, freshRemote); err != nil {
+			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
 				return result, err
 			}
 			if change.Action == ActionClose {
@@ -621,15 +652,28 @@ func RemoteSnapshot(ctx context.Context, cfg config.Config, remoteName string, i
 	if err != nil {
 		return Snapshot{}, err
 	}
+
 	snapshot := SnapshotFromItems(remoteName, items)
+	remoteIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
+			remoteIDs = append(remoteIDs, ref.ID)
+		}
+	}
+
+	remoteByID, err := client.GetManyDetails(ctx, remoteIDs)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("snapshot batch: %w", err)
+	}
+
 	for _, item := range items {
 		ref, ok := item.Remotes[remoteName]
-		if !ok || ref.ID == "" {
+		if !ok || strings.TrimSpace(ref.ID) == "" {
 			continue
 		}
-		remoteItem, err := client.Get(ctx, ref.ID)
-		if err != nil {
-			return Snapshot{}, fmt.Errorf("snapshot %s %s: %w", item.Kind, item.ID, err)
+		remoteItem, ok := remoteByID[ref.ID]
+		if !ok {
+			return Snapshot{}, fmt.Errorf("snapshot %s %s: GitLab work item %s was not returned", item.Kind, item.ID, ref.ID)
 		}
 		entry := snapshot.Items[item.ID]
 		entry.RemoteUpdatedAt = remoteItem.UpdatedAt

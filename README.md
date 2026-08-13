@@ -920,3 +920,25 @@ The batch reader now:
 
 This keeps the request count low while adapting automatically to stricter
 private GitLab query-size limits.
+
+
+### Two-phase incremental remote reconciliation
+
+Work item synchronization now separates remote reads into two phases.
+
+1. **Summary phase** for every linked item:
+   `id`, `iid`, `title`, `state`, `updatedAt`, namespace/type and status only.
+   Expensive description, labels, assignees, hierarchy and milestone widgets
+   are deliberately omitted.
+2. **Detail phase** only for items whose local checksum changed, whose GitLab
+   `updatedAt` advanced since the snapshot, or whose synchronization baseline
+   is unknown.
+
+Detailed batches proactively contain at most 4 work items and run with up to
+4 concurrent workers. Both summary and detail batches automatically split when
+GitLab reports query-size or GraphQL-complexity limits.
+
+Create/update mutations now return the full managed work-item state. Their
+response is written directly into the sync snapshot, removing the previous
+post-mutation `Get()` refresh. Initial remote snapshot creation also uses the
+batched detail reader instead of one `Get()` per item.

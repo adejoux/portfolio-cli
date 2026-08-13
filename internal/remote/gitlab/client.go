@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
@@ -229,10 +230,19 @@ func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
 }
 
 const (
-	workItemBatchMaxItems = 20
-	workItemBatchMaxQuery = 48 * 1024
-	workItemBatchMinItems = 1
+	workItemSummaryBatchMaxItems = 50
+	workItemDetailBatchMaxItems  = 4
+	workItemBatchMaxQuery        = 48 * 1024
+	workItemBatchConcurrency     = 4
 )
+
+const workItemSummaryGraphQLFields = `
+        id iid title state updatedAt webUrl
+        namespace { fullPath }
+        workItemType { name }
+        widgets {
+          ... on WorkItemWidgetStatus { status { id name } }
+        }`
 
 const workItemGraphQLFields = `
         id iid title state createdAt updatedAt webUrl
@@ -247,7 +257,7 @@ const workItemGraphQLFields = `
           ... on WorkItemWidgetStatus { status { id name } }
         }`
 
-func buildWorkItemBatchQuery(ids []string) (string, map[string]any) {
+func buildWorkItemBatchQuery(ids []string, fields string) (string, map[string]any) {
 	var query strings.Builder
 	query.WriteString("query WorkItemsBatch(")
 	variables := make(map[string]any, len(ids))
@@ -270,43 +280,46 @@ func buildWorkItemBatchQuery(ids []string) (string, map[string]any) {
 		query.WriteString(": workItem(id: $")
 		query.WriteString(name)
 		query.WriteString(") {")
-		query.WriteString(workItemGraphQLFields)
+		query.WriteString(fields)
 		query.WriteString("\n  }")
 	}
 	query.WriteString("\n}")
 	return query.String(), variables
 }
 
-func workItemBatchChunkEnd(ids []string, start int) int {
-	end := start
-	for end < len(ids) && end-start < workItemBatchMaxItems {
-		candidate := ids[start : end+1]
-		query, _ := buildWorkItemBatchQuery(candidate)
-		if len(query) > workItemBatchMaxQuery && end > start {
-			break
+func workItemBatchChunks(ids []string, fields string, maxItems int) [][]string {
+	var chunks [][]string
+	for start := 0; start < len(ids); {
+		end := start
+		for end < len(ids) && end-start < maxItems {
+			query, _ := buildWorkItemBatchQuery(ids[start:end+1], fields)
+			if len(query) > workItemBatchMaxQuery && end > start {
+				break
+			}
+			end++
 		}
-		end++
+		if end == start {
+			end++
+		}
+		chunks = append(chunks, ids[start:end])
+		start = end
 	}
-	if end == start {
-		end = start + workItemBatchMinItems
-	}
-	return end
+	return chunks
 }
 
-func isQueryTooLarge(err error) bool {
+func isBatchLimitError(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "422") &&
-		(strings.Contains(msg, "query too large") || strings.Contains(msg, "too large"))
+	if strings.Contains(msg, "query too large") || strings.Contains(msg, "http 422") {
+		return true
+	}
+	return strings.Contains(msg, "complexity") &&
+		(strings.Contains(msg, "exceed") || strings.Contains(msg, "maximum") || strings.Contains(msg, "max complexity") || strings.Contains(msg, "limit"))
 }
 
-// GetMany loads work items by global WorkItem ID in bounded GraphQL batches.
-// Batches are limited by both item count and actual GraphQL query size.
-// If GitLab still rejects a query as too large, the batch is split recursively.
-func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem, error) {
-	result := make(map[string]WorkItem, len(ids))
+func uniqueWorkItemIDs(ids []string) []string {
 	unique := make([]string, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
@@ -317,26 +330,40 @@ func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem
 		seen[id] = true
 		unique = append(unique, id)
 	}
+	return unique
+}
 
-	var fetch func([]string) error
-	fetch = func(chunk []string) error {
-		if len(chunk) == 0 {
-			return nil
-		}
+func (c *Client) getManyWithFields(ctx context.Context, ids []string, fields string, maxItems int) (map[string]WorkItem, error) {
+	unique := uniqueWorkItemIDs(ids)
+	result := make(map[string]WorkItem, len(unique))
+	if len(unique) == 0 {
+		return result, nil
+	}
 
-		query, variables := buildWorkItemBatchQuery(chunk)
+	var fetch func([]string) (map[string]WorkItem, error)
+	fetch = func(chunk []string) (map[string]WorkItem, error) {
+		query, variables := buildWorkItemBatchQuery(chunk, fields)
 		var raw map[string]json.RawMessage
 		if err := c.graphql(ctx, query, variables, &raw); err != nil {
-			if isQueryTooLarge(err) && len(chunk) > 1 {
+			if isBatchLimitError(err) && len(chunk) > 1 {
 				mid := len(chunk) / 2
-				if err := fetch(chunk[:mid]); err != nil {
-					return err
+				left, leftErr := fetch(chunk[:mid])
+				if leftErr != nil {
+					return nil, leftErr
 				}
-				return fetch(chunk[mid:])
+				right, rightErr := fetch(chunk[mid:])
+				if rightErr != nil {
+					return nil, rightErr
+				}
+				for id, item := range right {
+					left[id] = item
+				}
+				return left, nil
 			}
-			return fmt.Errorf("batch read GitLab work items (%d items, %d-byte query): %w", len(chunk), len(query), err)
+			return nil, fmt.Errorf("batch read GitLab work items (%d items, %d-byte query): %w", len(chunk), len(query), err)
 		}
 
+		out := make(map[string]WorkItem, len(chunk))
 		for i, requestedID := range chunk {
 			alias := "w" + strconv.Itoa(i)
 			payload, ok := raw[alias]
@@ -345,25 +372,70 @@ func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem
 			}
 			var item gqlWorkItem
 			if err := json.Unmarshal(payload, &item); err != nil {
-				return fmt.Errorf("decode batched work item %s: %w", requestedID, err)
+				return nil, fmt.Errorf("decode batched work item %s: %w", requestedID, err)
 			}
-			result[requestedID] = convertWorkItem(&item)
+			out[requestedID] = convertWorkItem(&item)
 		}
-		return nil
+		return out, nil
 	}
 
-	for start := 0; start < len(unique); {
-		end := workItemBatchChunkEnd(unique, start)
-		if end > len(unique) {
-			end = len(unique)
-		}
-		if err := fetch(unique[start:end]); err != nil {
-			return nil, err
-		}
-		start = end
+	chunks := workItemBatchChunks(unique, fields, maxItems)
+	type chunkResult struct {
+		items map[string]WorkItem
+		err   error
 	}
+	jobs := make(chan []string)
+	results := make(chan chunkResult, len(chunks))
+	workers := workItemBatchConcurrency
+	if workers > len(chunks) {
+		workers = len(chunks)
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for chunk := range jobs {
+				items, err := fetch(chunk)
+				results <- chunkResult{items: items, err: err}
+			}
+		}()
+	}
+	go func() {
+		for _, chunk := range chunks {
+			jobs <- chunk
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
 
+	for r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		for id, item := range r.items {
+			result[id] = item
+		}
+	}
 	return result, nil
+}
+
+// GetManySummary performs a low-complexity read suitable for checking whether
+// a linked item changed remotely. Expensive connection widgets are omitted.
+func (c *Client) GetManySummary(ctx context.Context, ids []string) (map[string]WorkItem, error) {
+	return c.getManyWithFields(ctx, ids, workItemSummaryGraphQLFields, workItemSummaryBatchMaxItems)
+}
+
+// GetManyDetails loads full reconciliation fields only for candidate items that
+// actually need a diff, pull, conflict resolution or update.
+func (c *Client) GetManyDetails(ctx context.Context, ids []string) (map[string]WorkItem, error) {
+	return c.getManyWithFields(ctx, ids, workItemGraphQLFields, workItemDetailBatchMaxItems)
+}
+
+// GetMany remains as the full-detail compatibility entry point.
+func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem, error) {
+	return c.GetManyDetails(ctx, ids)
 }
 
 // GetByIID loads a work item from a namespace by its IID. For epics the
@@ -554,9 +626,10 @@ type CreateInput struct {
 }
 
 func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
-	const q = `mutation CreateWorkItem($input: WorkItemCreateInput!) {
+	q := `mutation CreateWorkItem($input: WorkItemCreateInput!) {
       workItemCreate(input: $input) {
-        workItem { id iid title state updatedAt }
+        workItem {` + workItemGraphQLFields + `
+        }
         errors
       }
     }`
@@ -579,8 +652,8 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 	}
 	var data struct {
 		WorkItemCreate struct {
-			WorkItem *struct{ ID, IID, Title, State, UpdatedAt string } `json:"workItem"`
-			Errors   []string                                           `json:"errors"`
+			WorkItem *gqlWorkItem `json:"workItem"`
+			Errors   []string     `json:"errors"`
 		} `json:"workItemCreate"`
 	}
 	if err := c.graphql(ctx, q, map[string]any{"input": input}, &data); err != nil {
@@ -592,9 +665,7 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 	if data.WorkItemCreate.WorkItem == nil {
 		return WorkItem{}, fmt.Errorf("create work item: GitLab returned no work item")
 	}
-	w := data.WorkItemCreate.WorkItem
-	t, _ := time.Parse(time.RFC3339, w.UpdatedAt)
-	return WorkItem{ID: w.ID, IID: w.IID, Title: w.Title, State: w.State, UpdatedAt: t}, nil
+	return convertWorkItem(data.WorkItemCreate.WorkItem), nil
 }
 
 type UpdateInput struct {
@@ -610,9 +681,10 @@ type UpdateInput struct {
 }
 
 func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
-	const q = `mutation UpdateWorkItem($input: WorkItemUpdateInput!) {
+	q := `mutation UpdateWorkItem($input: WorkItemUpdateInput!) {
       workItemUpdate(input: $input) {
-        workItem { id iid title state updatedAt }
+        workItem {` + workItemGraphQLFields + `
+        }
         errors
       }
     }`
@@ -644,8 +716,8 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 	}
 	var data struct {
 		WorkItemUpdate struct {
-			WorkItem *struct{ ID, IID, Title, State, UpdatedAt string } `json:"workItem"`
-			Errors   []string                                           `json:"errors"`
+			WorkItem *gqlWorkItem `json:"workItem"`
+			Errors   []string     `json:"errors"`
 		} `json:"workItemUpdate"`
 	}
 	if err := c.graphql(ctx, q, map[string]any{"input": input}, &data); err != nil {
@@ -657,9 +729,7 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 	if data.WorkItemUpdate.WorkItem == nil {
 		return WorkItem{}, fmt.Errorf("update work item: GitLab returned no work item")
 	}
-	w := data.WorkItemUpdate.WorkItem
-	t, _ := time.Parse(time.RFC3339, w.UpdatedAt)
-	return WorkItem{ID: w.ID, IID: w.IID, Title: w.Title, State: w.State, UpdatedAt: t}, nil
+	return convertWorkItem(data.WorkItemUpdate.WorkItem), nil
 }
 
 type WorkItemStatus struct {
