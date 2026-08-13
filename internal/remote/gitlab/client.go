@@ -228,7 +228,11 @@ func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
 	return convertWorkItem(data.WorkItem), nil
 }
 
-const workItemBatchSize = 40
+const (
+	workItemBatchMaxItems = 20
+	workItemBatchMaxQuery = 48 * 1024
+	workItemBatchMinItems = 1
+)
 
 const workItemGraphQLFields = `
         id iid title state createdAt updatedAt webUrl
@@ -243,9 +247,64 @@ const workItemGraphQLFields = `
           ... on WorkItemWidgetStatus { status { id name } }
         }`
 
+func buildWorkItemBatchQuery(ids []string) (string, map[string]any) {
+	var query strings.Builder
+	query.WriteString("query WorkItemsBatch(")
+	variables := make(map[string]any, len(ids))
+	for i, id := range ids {
+		if i > 0 {
+			query.WriteString(", ")
+		}
+		name := "id" + strconv.Itoa(i)
+		query.WriteString("$")
+		query.WriteString(name)
+		query.WriteString(": WorkItemID!")
+		variables[name] = id
+	}
+	query.WriteString(") {")
+	for i := range ids {
+		alias := "w" + strconv.Itoa(i)
+		name := "id" + strconv.Itoa(i)
+		query.WriteString("\n  ")
+		query.WriteString(alias)
+		query.WriteString(": workItem(id: $")
+		query.WriteString(name)
+		query.WriteString(") {")
+		query.WriteString(workItemGraphQLFields)
+		query.WriteString("\n  }")
+	}
+	query.WriteString("\n}")
+	return query.String(), variables
+}
+
+func workItemBatchChunkEnd(ids []string, start int) int {
+	end := start
+	for end < len(ids) && end-start < workItemBatchMaxItems {
+		candidate := ids[start : end+1]
+		query, _ := buildWorkItemBatchQuery(candidate)
+		if len(query) > workItemBatchMaxQuery && end > start {
+			break
+		}
+		end++
+	}
+	if end == start {
+		end = start + workItemBatchMinItems
+	}
+	return end
+}
+
+func isQueryTooLarge(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "422") &&
+		(strings.Contains(msg, "query too large") || strings.Contains(msg, "too large"))
+}
+
 // GetMany loads work items by global WorkItem ID in bounded GraphQL batches.
-// It uses aliases because the root workItem field accepts one WorkItemID.
-// The returned map is keyed by the requested global ID.
+// Batches are limited by both item count and actual GraphQL query size.
+// If GitLab still rejects a query as too large, the batch is split recursively.
 func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem, error) {
 	result := make(map[string]WorkItem, len(ids))
 	unique := make([]string, 0, len(ids))
@@ -259,45 +318,23 @@ func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem
 		unique = append(unique, id)
 	}
 
-	for start := 0; start < len(unique); start += workItemBatchSize {
-		end := start + workItemBatchSize
-		if end > len(unique) {
-			end = len(unique)
+	var fetch func([]string) error
+	fetch = func(chunk []string) error {
+		if len(chunk) == 0 {
+			return nil
 		}
-		chunk := unique[start:end]
 
-		var query strings.Builder
-		query.WriteString("query WorkItemsBatch(")
-		variables := make(map[string]any, len(chunk))
-		for i, id := range chunk {
-			if i > 0 {
-				query.WriteString(", ")
-			}
-			name := "id" + strconv.Itoa(i)
-			query.WriteString("$")
-			query.WriteString(name)
-			query.WriteString(": WorkItemID!")
-			variables[name] = id
-		}
-		query.WriteString(") {")
-		for i := range chunk {
-			alias := "w" + strconv.Itoa(i)
-			name := "id" + strconv.Itoa(i)
-			query.WriteString("\n  ")
-			query.WriteString(alias)
-			query.WriteString(": workItem(id: $")
-			query.WriteString(name)
-			query.WriteString(") {")
-			query.WriteString(workItemGraphQLFields)
-			query.WriteString("\n  }")
-		}
-		query.WriteString("\n}")
-
-		// GraphQL aliases produce a dynamic response shape, so decode into raw
-		// messages and then into the existing gqlWorkItem representation.
+		query, variables := buildWorkItemBatchQuery(chunk)
 		var raw map[string]json.RawMessage
-		if err := c.graphql(ctx, query.String(), variables, &raw); err != nil {
-			return nil, fmt.Errorf("batch read GitLab work items: %w", err)
+		if err := c.graphql(ctx, query, variables, &raw); err != nil {
+			if isQueryTooLarge(err) && len(chunk) > 1 {
+				mid := len(chunk) / 2
+				if err := fetch(chunk[:mid]); err != nil {
+					return err
+				}
+				return fetch(chunk[mid:])
+			}
+			return fmt.Errorf("batch read GitLab work items (%d items, %d-byte query): %w", len(chunk), len(query), err)
 		}
 
 		for i, requestedID := range chunk {
@@ -308,10 +345,22 @@ func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem
 			}
 			var item gqlWorkItem
 			if err := json.Unmarshal(payload, &item); err != nil {
-				return nil, fmt.Errorf("decode batched work item %s: %w", requestedID, err)
+				return fmt.Errorf("decode batched work item %s: %w", requestedID, err)
 			}
 			result[requestedID] = convertWorkItem(&item)
 		}
+		return nil
+	}
+
+	for start := 0; start < len(unique); {
+		end := workItemBatchChunkEnd(unique, start)
+		if end > len(unique) {
+			end = len(unique)
+		}
+		if err := fetch(unique[start:end]); err != nil {
+			return nil, err
+		}
+		start = end
 	}
 
 	return result, nil

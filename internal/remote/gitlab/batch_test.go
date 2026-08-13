@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,10 +30,7 @@ func TestGetManyUsesOneRequestForSmallBatch(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := NewWithHTTP(server.URL, "token", server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	client, _ := NewWithHTTP(server.URL, "token", server.Client())
 	items, err := client.GetMany(context.Background(), []string{
 		"gid://gitlab/WorkItem/1",
 		"gid://gitlab/WorkItem/2",
@@ -40,37 +38,68 @@ func TestGetManyUsesOneRequestForSmallBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("HTTP calls = %d, want 1", calls)
-	}
-	if len(items) != 2 {
-		t.Fatalf("items = %d, want 2", len(items))
+	if calls != 1 || len(items) != 2 {
+		t.Fatalf("calls=%d items=%d", calls, len(items))
 	}
 }
 
-func TestGetManyChunksLargeInput(t *testing.T) {
+func TestGetManySplitsOn422QueryTooLarge(t *testing.T) {
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&calls, 1)
+		call := atomic.AddInt32(&calls, 1)
 		var req gqlRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Fatal(err)
 		}
-		// Returning null aliases is sufficient to verify chunk count.
-		_, _ = w.Write([]byte(`{"data":{}}`))
+
+		if call == 1 {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`query too large`))
+			return
+		}
+
+		data := map[string]any{}
+		for i := 0; ; i++ {
+			alias := "w" + strconv.Itoa(i)
+			if !strings.Contains(req.Query, alias+": workItem") {
+				break
+			}
+			data[alias] = map[string]any{
+				"id":           "gid://gitlab/WorkItem/" + strconv.Itoa(i+1),
+				"iid":          strconv.Itoa(i + 1),
+				"title":        "Item",
+				"state":        "OPEN",
+				"workItemType": map[string]any{"name": "Issue"},
+				"widgets":      []any{},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
 	defer server.Close()
 
 	client, _ := NewWithHTTP(server.URL, "token", server.Client())
-	ids := make([]string, workItemBatchSize*2+1)
-	for i := range ids {
-		ids[i] = "gid://gitlab/WorkItem/" + strings.Repeat("x", i+1)
-	}
-	if _, err := client.GetMany(context.Background(), ids); err != nil {
+	_, err := client.GetMany(context.Background(), []string{
+		"gid://gitlab/WorkItem/1",
+		"gid://gitlab/WorkItem/2",
+		"gid://gitlab/WorkItem/3",
+		"gid://gitlab/WorkItem/4",
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 3 {
-		t.Fatalf("HTTP calls = %d, want 3", calls)
+	if calls < 3 {
+		t.Fatalf("expected initial failure + split requests, got %d calls", calls)
+	}
+}
+
+func TestWorkItemBatchChunkHonorsItemLimit(t *testing.T) {
+	ids := make([]string, workItemBatchMaxItems+10)
+	for i := range ids {
+		ids[i] = "gid://gitlab/WorkItem/" + strconv.Itoa(i+1)
+	}
+	end := workItemBatchChunkEnd(ids, 0)
+	if end > workItemBatchMaxItems {
+		t.Fatalf("chunk end %d exceeds max items %d", end, workItemBatchMaxItems)
 	}
 }
 

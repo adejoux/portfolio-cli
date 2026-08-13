@@ -902,3 +902,21 @@ The GitLab client now exposes `GetMany`. It:
 does not perform a second GET immediately before an update. Post-mutation reads
 are intentionally retained because they establish the authoritative remote
 checksum in the sync snapshot.
+
+
+### Adaptive GraphQL batch sizing
+
+Work item batch reads no longer use a fixed 40-item GraphQL query. GitLab
+instances can enforce a query-size limit before execution, and repeating all
+work-item widget selections for 40 aliases can exceed that limit.
+
+The batch reader now:
+
+- caps a proactive batch at 20 work items;
+- also caps the generated GraphQL query at roughly 48 KiB;
+- reports the item count and generated query size on batch errors;
+- if GitLab returns HTTP 422 with `query too large`, recursively splits that
+  batch in half until it succeeds or reaches a single item.
+
+This keeps the request count low while adapting automatically to stricter
+private GitLab query-size limits.
