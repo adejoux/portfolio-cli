@@ -1018,3 +1018,39 @@ j/k navigate   n new   i import   e edit   / search   s plan   q quit
 Errors use the same dedicated status row, while keyboard shortcuts remain
 visible underneath. The `i` key now always uses the contextual import form in
 Issues, Epics, Milestones and Projects.
+
+
+### Persistent TUI operation log
+
+The TUI now writes operational logs outside the alternate terminal screen:
+
+```bash
+portfolio tui --remote gitlab-main
+```
+
+writes INFO-level events to:
+
+```text
+.portfolio/tui.log
+```
+
+Enable detailed GitLab diagnostics with:
+
+```bash
+portfolio tui --remote gitlab-main --debug
+```
+
+In debug mode every GitLab client created by the TUI, import layer or sync
+engine inherits the same debug sink. GraphQL queries, variables and responses,
+plus REST method/path/body/response are written to the log. Authentication
+headers and tokens are never logged.
+
+Choose another path with:
+
+```bash
+portfolio tui --debug --log-file /tmp/portfolio-tui.log
+```
+
+The log rotates at approximately 5 MiB (`tui.log.1`, `tui.log.2`). On a TUI
+error the status bar also displays the log path, making server-side errors such
+as a GitLab HTTP 500 easy to investigate after the operation.

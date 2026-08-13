@@ -23,6 +23,7 @@ import (
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/template"
+	"github.com/example/portfolio-cli/internal/tuilog"
 )
 
 type Page int
@@ -42,6 +43,8 @@ type Options struct {
 	Remote     string
 	Theme      string
 	Markdown   string
+	LogFile    string
+	Debug      bool
 }
 
 type viewState struct {
@@ -104,6 +107,8 @@ type Model struct {
 
 	viewStates      map[Page]viewState
 	issueEpicFilter string
+
+	logger *tuilog.Logger
 }
 
 type row struct {
@@ -177,6 +182,15 @@ type syncApplyMsg struct {
 type editorFinishedMsg struct{ err error }
 
 func Run(opts Options) error {
+	logger, err := tuilog.Open(opts.LogFile, opts.Debug)
+	if err != nil {
+		return err
+	}
+	defer logger.Close()
+	logger.Info("TUI starting", "config", opts.ConfigPath, "remote", opts.Remote, "debug", opts.Debug, "log_file", logger.Path())
+	gitlabremote.SetDefaultDebug(opts.Debug, logger.Writer())
+	defer gitlabremote.SetDefaultDebug(false, nil)
+
 	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
 		return err
@@ -211,10 +225,34 @@ func Run(opts Options) error {
 		theme:            themeByName(opts.Theme),
 		markdownMode:     markdownMode,
 		markdownRenderer: NewMarkdownRenderer(),
+		logger:           logger,
 	}
 	m.styles = stylesFor(m.theme)
 	_, err = tea.NewProgram(m).Run()
+	if err != nil {
+		logger.Error("TUI terminated with error", err)
+	} else {
+		logger.Info("TUI stopped")
+	}
 	return err
+}
+
+func (m Model) logInfo(msg string, args ...any) {
+	if m.logger != nil {
+		m.logger.Info(msg, args...)
+	}
+}
+
+func (m Model) logDebug(msg string, args ...any) {
+	if m.logger != nil {
+		m.logger.Debug(msg, args...)
+	}
+}
+
+func (m Model) logError(msg string, err error, args ...any) {
+	if m.logger != nil {
+		m.logger.Error(msg, err, args...)
+	}
 }
 
 func (m Model) Init() tea.Cmd { return m.loadCmd() }
@@ -254,6 +292,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if msg.err != nil {
 			m.err = msg.err
+			m.logError("sync plan failed", msg.err)
 			m.status = "Sync plan failed"
 			return m, nil
 		}
@@ -268,6 +307,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if msg.err != nil {
 			m.err = msg.err
+			m.logError("sync apply failed", msg.err)
 			m.status = "Sync apply failed"
 			return m, nil
 		}
@@ -286,8 +326,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err != nil {
 			m.err = msg.Err
 			if msg.Imported {
+				m.logError("import failed", msg.Err)
 				m.status = "Import failed"
 			} else {
+				m.logError("create failed", msg.Err)
 				m.status = "Create failed"
 			}
 			if m.createForm != nil {
@@ -300,6 +342,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.justCreated = &createdItem{ID: msg.ID, Kind: msg.Kind, Title: msg.Title, Path: msg.Path}
 		m.selectAfterLoad = msg.ID
 		if msg.Imported {
+			m.logInfo("import completed", "kind", msg.Kind, "id", msg.ID, "title", msg.Title)
 			m.status = fmt.Sprintf("Imported %s %s", msg.Kind, msg.Title)
 		} else {
 			m.status = fmt.Sprintf("Created %s %s", msg.Kind, msg.Title)
@@ -309,6 +352,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if msg.Err != nil {
 			m.err = msg.Err
+			m.logError("edit failed", msg.Err)
 			m.status = "Edit failed"
 			if m.createForm != nil {
 				m.createForm.Submitting = false
@@ -318,6 +362,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = nil
 		m.createForm = nil
 		m.selectAfterLoad = msg.ID
+		m.logInfo("edit completed", "kind", msg.Kind, "id", msg.ID, "title", msg.Title)
 		m.status = fmt.Sprintf("Updated %s %s", msg.Kind, msg.Title)
 		return m, m.loadCmd()
 	case milestoneImportListMsg:
@@ -600,6 +645,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.err = nil
 		m.createForm = form
+		m.logInfo("import form opened", "page", int(m.page), "kind", form.Kind, "project", form.Project)
 		m.status = form.Title
 	case "n":
 		form, err := m.newContextualCreateForm()
@@ -631,6 +677,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.busy = true
+		m.logInfo("sync plan started", "remote", m.remote)
 		m.status = "Building remote sync plan…"
 		return m, m.syncPlanCmd()
 	case "S", "shift+s":
@@ -639,6 +686,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.busy = true
+		m.logInfo("sync apply started", "remote", m.remote)
 		m.status = "Applying sync…"
 		return m, m.syncApplyCmd()
 	case "?":
@@ -1189,6 +1237,9 @@ func (m Model) renderStatusBar(width int) string {
 
 	if m.err != nil {
 		message = m.err.Error()
+		if m.logger != nil && m.logger.Path() != "" {
+			message += "  [log: " + m.logger.Path() + "]"
+		}
 		prefix = "✕ "
 		style = m.styles.Error
 	} else if m.busy {

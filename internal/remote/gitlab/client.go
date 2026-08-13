@@ -27,6 +27,26 @@ type Client struct {
 	debugOut io.Writer
 }
 
+var (
+	defaultDebugMu  sync.RWMutex
+	defaultDebug    bool
+	defaultDebugOut io.Writer = io.Discard
+)
+
+// SetDefaultDebug configures request/response tracing for subsequently created
+// GitLab clients. It is intended for TUI diagnostics so clients created inside
+// sync/import layers inherit the same log destination.
+func SetDefaultDebug(enabled bool, out io.Writer) {
+	defaultDebugMu.Lock()
+	defer defaultDebugMu.Unlock()
+	defaultDebug = enabled
+	if out == nil {
+		defaultDebugOut = io.Discard
+	} else {
+		defaultDebugOut = out
+	}
+}
+
 type WorkItem struct {
 	ID             string
 	IID            string
@@ -71,7 +91,10 @@ func NewWithHTTP(baseURL, token string, hc *http.Client) (*Client, error) {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	return &Client{baseURL: baseURL, token: token, http: hc, debugOut: os.Stderr}, nil
+	defaultDebugMu.RLock()
+	debug, debugOut := defaultDebug, defaultDebugOut
+	defaultDebugMu.RUnlock()
+	return &Client{baseURL: baseURL, token: token, http: hc, debug: debug, debugOut: debugOut}, nil
 }
 
 // SetGraphQLDebug enables GraphQL request/response logging. Authentication
@@ -172,6 +195,35 @@ func (c *Client) debugGraphQLResponse(status int, raw []byte) {
 		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
 	}
 	fmt.Fprintln(out, "--- end GraphQL response ---")
+}
+
+func (c *Client) debugRESTRequest(method, path string, body any) {
+	out := c.debugOut
+	if out == nil {
+		out = io.Discard
+	}
+	fmt.Fprintf(out, "\n--- GitLab REST request %s %s ---\n", method, path)
+	if body != nil {
+		if raw, err := json.MarshalIndent(body, "", "  "); err == nil {
+			fmt.Fprintln(out, string(raw))
+		}
+	}
+	fmt.Fprintln(out, "--- end GitLab REST request ---")
+}
+
+func (c *Client) debugRESTResponse(method, path string, status int, raw []byte) {
+	out := c.debugOut
+	if out == nil {
+		out = io.Discard
+	}
+	fmt.Fprintf(out, "--- GitLab REST response %s %s (HTTP %d) ---\n", method, path, status)
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, raw, "", "  ") == nil {
+		fmt.Fprintln(out, pretty.String())
+	} else {
+		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+	}
+	fmt.Fprintln(out, "--- end GitLab REST response ---")
 }
 
 func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind domain.Kind) (string, error) {
@@ -869,6 +921,9 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.debug {
+		c.debugRESTRequest(method, path, body)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -879,7 +934,7 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 		return err
 	}
 	if c.debug {
-		c.debugGraphQLResponse(resp.StatusCode, raw)
+		c.debugRESTResponse(method, path, resp.StatusCode, raw)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("gitlab REST: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
