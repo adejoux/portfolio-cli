@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
@@ -25,6 +26,9 @@ type Client struct {
 	http     *http.Client
 	debug    bool
 	debugOut io.Writer
+
+	requestSeq uint64
+	debugMu    sync.Mutex
 }
 
 var (
@@ -123,16 +127,13 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 	if err != nil {
 		return err
 	}
-	if c.debug {
-		c.debugGraphQLRequest(query, variables, body)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/graphql", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("PRIVATE-TOKEN", c.token)
-	resp, err := c.http.Do(req)
+	resp, err := c.do(req, body, "graphql")
 	if err != nil {
 		return fmt.Errorf("gitlab graphql: %w", err)
 	}
@@ -140,9 +141,6 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
-	}
-	if c.debug {
-		c.debugGraphQLResponse(resp.StatusCode, raw)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("gitlab graphql: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
@@ -164,6 +162,106 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 		}
 	}
 	return nil
+}
+
+func (c *Client) do(req *http.Request, payload []byte, transport string) (*http.Response, error) {
+	requestID := atomic.AddUint64(&c.requestSeq, 1)
+	if c.debug {
+		c.debugWireRequest(requestID, transport, req, payload)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if c.debug {
+			c.debugWireError(requestID, transport, req, err)
+		}
+		return nil, err
+	}
+
+	if !c.debug {
+		return resp, nil
+	}
+
+	raw, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr != nil {
+		c.debugWireError(requestID, transport, req, readErr)
+		return nil, readErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	c.debugWireResponse(requestID, transport, req, resp.StatusCode, raw)
+	return resp, nil
+}
+
+func (c *Client) debugWireRequest(requestID uint64, transport string, req *http.Request, payload []byte) {
+	out := c.debugOut
+	if out == nil {
+		out = io.Discard
+	}
+
+	var block bytes.Buffer
+	fmt.Fprintf(&block, "level=DEBUG component=gitlab event=request_begin request_id=%d transport=%s method=%s url=%q\n",
+		requestID, transport, req.Method, req.URL.String())
+	if len(payload) == 0 {
+		block.WriteString("payload: <empty>\n")
+	} else {
+		block.WriteString("payload:\n")
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, payload, "", "  ") == nil {
+			block.Write(pretty.Bytes())
+			block.WriteByte('\n')
+		} else {
+			block.Write(payload)
+			block.WriteByte('\n')
+		}
+	}
+	fmt.Fprintf(&block, "level=DEBUG component=gitlab event=request_end request_id=%d\n", requestID)
+
+	c.debugMu.Lock()
+	_, _ = out.Write(block.Bytes())
+	c.debugMu.Unlock()
+}
+
+func (c *Client) debugWireResponse(requestID uint64, transport string, req *http.Request, status int, payload []byte) {
+	out := c.debugOut
+	if out == nil {
+		out = io.Discard
+	}
+
+	var block bytes.Buffer
+	fmt.Fprintf(&block, "level=DEBUG component=gitlab event=response_begin request_id=%d transport=%s method=%s url=%q http_status=%d\n",
+		requestID, transport, req.Method, req.URL.String(), status)
+	if len(payload) == 0 {
+		block.WriteString("payload: <empty>\n")
+	} else {
+		block.WriteString("payload:\n")
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, payload, "", "  ") == nil {
+			block.Write(pretty.Bytes())
+			block.WriteByte('\n')
+		} else {
+			block.Write(payload)
+			block.WriteByte('\n')
+		}
+	}
+	fmt.Fprintf(&block, "level=DEBUG component=gitlab event=response_end request_id=%d http_status=%d\n", requestID, status)
+
+	c.debugMu.Lock()
+	_, _ = out.Write(block.Bytes())
+	c.debugMu.Unlock()
+}
+
+func (c *Client) debugWireError(requestID uint64, transport string, req *http.Request, err error) {
+	out := c.debugOut
+	if out == nil {
+		out = io.Discard
+	}
+	var block bytes.Buffer
+	fmt.Fprintf(&block, "level=DEBUG component=gitlab event=transport_error request_id=%d transport=%s method=%s url=%q error=%q\n",
+		requestID, transport, req.Method, req.URL.String(), err.Error())
+	c.debugMu.Lock()
+	_, _ = out.Write(block.Bytes())
+	c.debugMu.Unlock()
 }
 
 func (c *Client) debugGraphQLRequest(query string, variables any, payload []byte) {
@@ -937,10 +1035,7 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.debug {
-		c.debugRESTRequest(method, path, payload)
-	}
-	resp, err := c.http.Do(req)
+	resp, err := c.do(req, payload, "rest")
 	if err != nil {
 		return err
 	}
@@ -948,9 +1043,6 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
-	}
-	if c.debug {
-		c.debugRESTResponse(method, path, resp.StatusCode, raw)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("gitlab REST: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))

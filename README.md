@@ -1110,3 +1110,29 @@ could appear only as an INFO/ERROR line with no preceding request payload.
 Both global and per-item TUI apply commands now pass the active debug flag and
 log writer explicitly. The Applier also no longer overrides inherited GitLab
 debug settings unless the caller explicitly provides debug options.
+
+
+### HTTP wire-level GitLab tracing
+
+GitLab debug logging is now enforced at the single HTTP send point rather than
+at GraphQL/REST helper call sites. Every outgoing request receives a local
+`request_id`. The complete request block is written atomically immediately
+before `http.Client.Do`, and the response uses the same ID.
+
+Example:
+
+```text
+level=DEBUG component=gitlab event=request_begin request_id=17 transport=graphql method=POST url=".../api/graphql"
+payload:
+{ ... }
+level=DEBUG component=gitlab event=request_end request_id=17
+
+level=DEBUG component=gitlab event=response_begin request_id=17 transport=graphql method=POST url=".../api/graphql" http_status=500
+payload:
+{ ... }
+level=DEBUG component=gitlab event=response_end request_id=17 http_status=500
+```
+
+This also makes concurrent batch requests unambiguous. A response produced by
+this GitLab client cannot be logged without its corresponding request block
+having already been written.
