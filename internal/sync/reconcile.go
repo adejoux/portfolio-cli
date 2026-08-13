@@ -17,10 +17,10 @@ import (
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
 
-func workItemStates(item *domain.WorkItem, remote gitlabremote.WorkItem, items []*domain.WorkItem, milestones []*domain.Milestone, remoteName string) (ItemState, ItemState) {
-	localParent := resolveLocalItemTitle(items, item.Parent)
-	remoteParent := resolveRemoteItemTitle(items, remoteName, remote.ParentID)
-	localMilestone := resolveLocalMilestoneTitle(milestones, item.Milestone)
+func workItemStates(item *domain.WorkItem, remote gitlabremote.WorkItem, index *PortfolioIndex) (ItemState, ItemState) {
+	localParent := index.ItemTitle(item.Parent)
+	remoteParent := index.RemoteItemTitle(remote.ParentID)
+	localMilestone := index.MilestoneTitle(item.Milestone)
 	remoteMilestone := strings.TrimSpace(remote.MilestoneTitle)
 	if remoteMilestone == "" && remote.MilestoneID != "" {
 		remoteMilestone = remote.MilestoneID
@@ -79,42 +79,6 @@ func sortedCopy(values []string) []string {
 	out := append([]string(nil), values...)
 	sort.Strings(out)
 	return out
-}
-
-func resolveLocalItemTitle(items []*domain.WorkItem, ref string) string {
-	if strings.TrimSpace(ref) == "" {
-		return ""
-	}
-	for _, candidate := range items {
-		if candidate.ID == ref || candidate.Slug == ref || strings.EqualFold(candidate.Title, ref) {
-			return candidate.Title
-		}
-	}
-	return ref
-}
-
-func resolveRemoteItemTitle(items []*domain.WorkItem, remoteName, remoteID string) string {
-	if strings.TrimSpace(remoteID) == "" {
-		return ""
-	}
-	for _, candidate := range items {
-		if ref, ok := candidate.Remotes[remoteName]; ok && ref.ID == remoteID {
-			return candidate.Title
-		}
-	}
-	return remoteID
-}
-
-func resolveLocalMilestoneTitle(milestones []*domain.Milestone, ref string) string {
-	if strings.TrimSpace(ref) == "" {
-		return ""
-	}
-	for _, m := range milestones {
-		if m.ID == ref || m.Slug == ref || strings.EqualFold(m.Title, ref) {
-			return m.Title
-		}
-	}
-	return ref
 }
 
 func findMilestoneByRef(milestones []*domain.Milestone, ref string) *domain.Milestone {
@@ -240,15 +204,10 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 	if err != nil {
 		return Plan{}, err
 	}
+	index := NewPortfolioIndex(items, milestones, nil, remoteName)
 	for i := range localPlan.Changes {
 		c := &localPlan.Changes[i]
-		var item *domain.WorkItem
-		for _, candidate := range items {
-			if candidate.ID == c.ID {
-				item = candidate
-				break
-			}
-		}
+		item := index.Item(c.ID)
 		if item == nil {
 			continue
 		}
@@ -256,7 +215,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.Fields = []string{"milestone"}
-			localState := ItemState{Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Project: item.Project, Parent: resolveLocalItemTitle(items, item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
+			localState := ItemState{Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Project: item.Project, Parent: index.ItemTitle(item.Parent), Milestone: item.Milestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees)}
 			c.Local = &localState
 			continue
 		}
@@ -269,7 +228,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 			return Plan{}, fmt.Errorf("plan remote %s %s: %w", item.Kind, item.ID, err)
 		}
 		prev, known := snapshot.Items[item.ID]
-		localState, remoteState := workItemStates(item, remoteItem, items, milestones, remoteName)
+		localState, remoteState := workItemStates(item, remoteItem, index)
 		c.Local = &localState
 		c.RemoteState = &remoteState
 		c.Diffs = DiffStates(localState, remoteState, item.Kind)
@@ -300,15 +259,10 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 		return nil, err
 	}
 	client.SetGraphQLDebug(debug, debugOut)
+	index := NewPortfolioIndex(nil, milestones, nil, remoteName)
 	for i := range changes {
 		c := &changes[i]
-		var m *domain.Milestone
-		for _, candidate := range milestones {
-			if candidate.ID == c.ID {
-				m = candidate
-				break
-			}
-		}
+		m := index.Milestone(c.ID)
 		if m == nil {
 			continue
 		}

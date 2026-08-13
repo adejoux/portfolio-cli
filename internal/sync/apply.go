@@ -97,6 +97,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		return ApplyResult{}, err
 	}
 	client.SetGraphQLDebug(opts.DebugGraphQL, opts.DebugOut)
+	resolvers := newResolverCache(client)
 
 	snapshot, err := a.store.Load(remoteName)
 	if err != nil {
@@ -115,23 +116,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		return ApplyResult{}, err
 	}
 
-	byID := map[string]*domain.WorkItem{}
-	byRemoteID := map[string]*domain.WorkItem{}
-	for _, item := range items {
-		byID[item.ID] = item
-		if ref, ok := item.Remotes[remoteName]; ok && ref.ID != "" {
-			byRemoteID[ref.ID] = item
-		}
-	}
-
-	projectByID := map[string]*domain.Project{}
 	projects, err := a.projects.List()
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	for _, p := range projects {
-		projectByID[p.ID] = p
-	}
+	index := NewPortfolioIndex(items, nil, projects, remoteName)
 
 	changes := map[string]Change{}
 	for _, c := range plan.Changes {
@@ -242,7 +231,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		if change.Action == ActionPull {
 			remoteItem := remoteItems[item.ID]
-			if err := pullWorkItem(item, remoteItem, remoteName, byRemoteID, milestoneByRef); err != nil {
+			if err := pullWorkItem(item, remoteItem, remoteName, index, milestoneByRef); err != nil {
 				return result, fmt.Errorf("pull %s %s: %w", item.Kind, item.ID, err)
 			}
 			if err := a.repo.Save(item); err != nil {
@@ -257,7 +246,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 		var project *domain.Project
 		if item.Kind == domain.KindIssue {
-			project = projectByID[item.Project]
+			project = index.Project(item.Project)
 		}
 		target, err := ResolveTarget(a.cfg, remoteName, item, project)
 		if err != nil {
@@ -266,7 +255,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 		parentID := ""
 		if item.Parent != "" {
-			parent := resolveItemRef(byID, items, item.Parent)
+			parent := index.Item(item.Parent)
 			if parent == nil {
 				return result, fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
 			}
@@ -282,17 +271,17 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			return result, fmt.Errorf("resolve milestone for %s %s: %w", item.Kind, item.ID, err)
 		}
 
-		labelIDs, err := client.ResolveLabels(ctx, string(target.Scope), target.Path, item.Labels)
+		labelIDs, err := resolvers.ResolveLabels(ctx, string(target.Scope), target.Path, item.Labels)
 		if err != nil {
 			return result, fmt.Errorf("resolve labels for %s %s: %w", item.Kind, item.ID, err)
 		}
-		assigneeIDs, err := client.ResolveUsers(ctx, item.Assignees)
+		assigneeIDs, err := resolvers.ResolveUsers(ctx, item.Assignees)
 		if err != nil {
 			return result, fmt.Errorf("resolve assignees for %s %s: %w", item.Kind, item.ID, err)
 		}
 		statusID := ""
 		if item.Kind == domain.KindIssue && strings.TrimSpace(item.Status) != "" {
-			statusID, err = client.ResolveStatus(ctx, item.Status)
+			statusID, err = resolvers.ResolveStatus(ctx, item.Status)
 			if err != nil {
 				return result, fmt.Errorf("resolve status for %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -300,7 +289,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 		switch change.Action {
 		case ActionCreate:
-			typeID, err := client.WorkItemTypeID(ctx, target.Path, item.Kind)
+			typeID, err := resolvers.WorkItemTypeID(ctx, target.Path, item.Kind)
 			if err != nil {
 				return result, fmt.Errorf("resolve work item type for %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -414,7 +403,7 @@ func saveProgressWithRemote(store *Store, remote string, snapshot *Snapshot, ite
 	return store.Save(*snapshot)
 }
 
-func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remoteName string, byRemoteID map[string]*domain.WorkItem, milestoneByRef map[string]*domain.Milestone) error {
+func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remoteName string, index *PortfolioIndex, milestoneByRef map[string]*domain.Milestone) error {
 	item.Title = remoteItem.Title
 	item.Description = remoteItem.Description
 	item.State = strings.ToLower(remoteItem.State)
@@ -425,7 +414,7 @@ func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remot
 
 	if remoteItem.ParentID == "" {
 		item.Parent = ""
-	} else if parent := byRemoteID[remoteItem.ParentID]; parent != nil {
+	} else if parent := index.ItemByRemoteID(remoteItem.ParentID); parent != nil {
 		item.Parent = parent.ID
 	} else {
 		return fmt.Errorf("GitLab parent %s is not mapped locally", remoteItem.ParentID)
@@ -517,26 +506,11 @@ func labelDiff(current, desired []string) (add, remove []string) {
 	return
 }
 
-func resolveItemRef(byID map[string]*domain.WorkItem, all []*domain.WorkItem, ref string) *domain.WorkItem {
-	if v := byID[ref]; v != nil {
-		return v
-	}
-	for _, i := range all {
-		if i.Slug == ref || strings.EqualFold(i.Title, ref) {
-			return i
-		}
-	}
-	return nil
-}
-
 func topologicalApplyOrder(items []*domain.WorkItem, opts ApplyOptions) ([]*domain.WorkItem, error) {
 	if len(opts.ItemIDs) == 0 {
 		return topologicalOrder(items)
 	}
-	byID := map[string]*domain.WorkItem{}
-	for _, item := range items {
-		byID[item.ID] = item
-	}
+	index := NewPortfolioIndex(items, nil, nil, "")
 	selected := map[string]bool{}
 	for _, id := range opts.ItemIDs {
 		selected[id] = true
@@ -553,7 +527,7 @@ func topologicalApplyOrder(items []*domain.WorkItem, opts ApplyOptions) ([]*doma
 		}
 		state[item.ID] = 1
 		if item.Parent != "" {
-			parent := resolveItemRef(byID, items, item.Parent)
+			parent := index.Item(item.Parent)
 			if parent == nil {
 				return fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
 			}
@@ -578,34 +552,32 @@ func topologicalApplyOrder(items []*domain.WorkItem, opts ApplyOptions) ([]*doma
 }
 
 func topologicalOrder(items []*domain.WorkItem) ([]*domain.WorkItem, error) {
-	byID := map[string]*domain.WorkItem{}
-	for _, i := range items {
-		byID[i.ID] = i
-	}
+	index := NewPortfolioIndex(items, nil, nil, "")
 	state := map[string]int{}
 	out := make([]*domain.WorkItem, 0, len(items))
 	var visit func(*domain.WorkItem) error
-	visit = func(i *domain.WorkItem) error {
-		if state[i.ID] == 2 {
+	visit = func(item *domain.WorkItem) error {
+		if state[item.ID] == 2 {
 			return nil
 		}
-		if state[i.ID] == 1 {
-			return fmt.Errorf("cycle detected in parent hierarchy at %s", i.ID)
+		if state[item.ID] == 1 {
+			return fmt.Errorf("cycle detected in parent hierarchy at %s", item.ID)
 		}
-		state[i.ID] = 1
-		if i.Parent != "" {
-			p := resolveItemRef(byID, items, i.Parent)
-			if p == nil {
-				return fmt.Errorf("%s %s references unknown parent %q", i.Kind, i.ID, i.Parent)
+		state[item.ID] = 1
+		if item.Parent != "" {
+			parent := index.Item(item.Parent)
+			if parent == nil {
+				return fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
 			}
-			if err := visit(p); err != nil {
+			if err := visit(parent); err != nil {
 				return err
 			}
 		}
-		state[i.ID] = 2
-		out = append(out, i)
+		state[item.ID] = 2
+		out = append(out, item)
 		return nil
 	}
+
 	// Epics first when no explicit relation, then issues, for deterministic creation.
 	sorted := append([]*domain.WorkItem(nil), items...)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -614,8 +586,8 @@ func topologicalOrder(items []*domain.WorkItem) ([]*domain.WorkItem, error) {
 		}
 		return sorted[i].Title < sorted[j].Title
 	})
-	for _, i := range sorted {
-		if err := visit(i); err != nil {
+	for _, item := range sorted {
+		if err := visit(item); err != nil {
 			return nil, err
 		}
 	}

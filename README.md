@@ -851,3 +851,35 @@ s/S  sync plan/apply (same global shortcuts)
 
 On wide terminals the board shows up to four status columns; narrower layouts
 show fewer columns and scroll horizontally with `h/l`.
+
+
+### Per-apply GitLab resolver cache
+
+`sync apply` now creates an in-memory metadata cache for the duration of one
+apply operation. Repeated issues reuse previously resolved metadata:
+
+- labels are cached by `scope + namespace/project path + label name`;
+- users are cached by username;
+- work item statuses are cached by status name;
+- work item type IDs are cached by `namespace path + kind`.
+
+The cache is discarded after the apply completes, so a later synchronization
+still sees metadata changes made in GitLab.
+
+
+### PortfolioIndex
+
+Synchronization now builds an immutable in-memory `PortfolioIndex` once per
+plan/apply operation. Repeated reference resolution no longer scans the complete
+portfolio.
+
+The index provides constant-time lookup for:
+
+- work items by stable ID, slug and exact case-insensitive title;
+- work items by GitLab remote ID;
+- milestones by stable ID, slug and exact case-insensitive title;
+- projects by stable ID.
+
+The reconciler and apply path use the same index for parent, remote-parent,
+milestone and project resolution. Duplicate-title behavior remains compatible
+with the previous linear lookup: the first item in portfolio order wins.
