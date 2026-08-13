@@ -1161,3 +1161,51 @@ Unchanged `descriptionWidget`, `hierarchyWidget`, `milestoneWidget`,
 `assigneesWidget` and `statusWidget` are omitted. Empty label add/remove arrays
 are also omitted. A `null` parent or milestone is sent only when the local state
 actually requests clearing an existing remote relation.
+
+
+### Two-phase issue status creation
+
+`workItemCreate` no longer sends `statusWidget`. GitLab applies the lifecycle's
+default open status when the issue is created. If the local issue specifies an
+explicit status, the applier immediately follows creation with a minimal
+`workItemUpdate` containing only:
+
+```json
+{
+  "id": "gid://gitlab/WorkItem/...",
+  "statusWidget": {
+    "statusId": "gid://gitlab/..."
+  }
+}
+```
+
+If the item must also be closed, the same post-create update carries the
+`stateEvent`. This avoids schema-validation failures on GitLab instances whose
+create-side `WorkItemWidgetStatusInput` does not accept the status field while
+preserving explicit local status selection.
+
+
+### Form input and searchable pickers
+
+TUI forms now use the Bubbles v2 `textinput` component for free-text fields.
+The focused field has a visible cursor and receives the keyboard event directly,
+so normal editing behavior is available: left/right cursor movement, Home/End,
+Delete/Backspace and terminal paste handling.
+
+Large relations use a reusable searchable picker instead of cycling through
+values:
+
+- Project
+- Parent epic
+- Milestone
+
+Press `Enter` on one of these fields to open the picker, type to filter, use
+`Up/Down` to navigate and `Enter` to select. Filtering searches labels, local
+IDs and relevant metadata such as GitLab project paths. A lightweight
+subsequence matcher is used in addition to normal substring matching.
+
+Small enums such as status, state and yes/no remain compact left/right selects.
+
+Description editing remains deliberately outside the form. `E` continues to
+open the item's Markdown file in the external editor configured by `VISUAL` or
+`EDITOR`.

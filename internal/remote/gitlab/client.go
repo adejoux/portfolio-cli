@@ -786,7 +786,11 @@ type CreateInput struct {
 	LabelIDs      []string
 	AssigneeIDs   []string
 	MilestoneID   string
-	StatusID      string
+}
+
+func buildWorkItemCreateInput(in CreateInput) map[string]any {
+	input := buildWorkItemCreateInput(in)
+	return input
 }
 
 func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
@@ -810,9 +814,6 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 	}
 	if in.MilestoneID != "" {
 		input["milestoneWidget"] = map[string]any{"milestoneId": in.MilestoneID}
-	}
-	if in.StatusID != "" {
-		input["statusWidget"] = map[string]any{"statusId": in.StatusID}
 	}
 	var data struct {
 		WorkItemCreate struct {

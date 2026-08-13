@@ -637,6 +637,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				}
 				m.err = nil
 				m.createForm = form
+				_ = prepareCreateForm(form)
 				m.status = "Resolve milestone dependency"
 				return m, nil
 			}
@@ -650,6 +651,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.err = nil
 		m.createForm = form
+		_ = prepareCreateForm(form)
 		m.logInfo("import form opened", "page", int(m.page), "kind", form.Kind, "project", form.Project)
 		m.status = form.Title
 	case "n":
@@ -661,6 +663,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.err = nil
 		m.createForm = form
+		_ = prepareCreateForm(form)
 		m.status = form.Title
 	case "e":
 		form, err := m.newContextualEditForm()
@@ -671,6 +674,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.err = nil
 		m.createForm = form
+		_ = prepareCreateForm(form)
 		m.status = form.Title
 	case "E", "shift+e":
 		if r, ok := m.selected(); ok && r.Path != "" {
@@ -1275,7 +1279,11 @@ func (m Model) renderFooter(width int) string {
 		} else if m.createForm.Editing {
 			action = "save"
 		}
-		pairs = [][2]string{{"tab", "field"}, {"←/→", "select"}, {"enter", "next/" + action}, {"ctrl+s", action}, {"esc", "cancel"}}
+		if m.createForm.Picker != nil {
+			pairs = [][2]string{{"type", "filter"}, {"↑/↓", "navigate"}, {"enter", "select"}, {"esc", "cancel picker"}}
+		} else {
+			pairs = [][2]string{{"tab", "field"}, {"shift+tab", "previous"}, {"enter", "choose/next"}, {"ctrl+s", action}, {"E", "external description"}, {"esc", "cancel"}}
+		}
 	} else if m.justCreated != nil {
 		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
 	} else if m.width < 80 && m.narrowDetail {

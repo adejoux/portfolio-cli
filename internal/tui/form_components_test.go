@@ -1,0 +1,74 @@
+package tui
+
+import (
+	"testing"
+
+	"github.com/example/portfolio-cli/internal/domain"
+)
+
+func TestIssueFormUsesPickersForLargeCollections(t *testing.T) {
+	m := Model{
+		projects: []*domain.Project{{ID: "api", Name: "API"}},
+		epics: []*domain.WorkItem{
+			{ID: "epc_1", Kind: domain.KindEpic, Title: "Authentication", Slug: "authentication"},
+		},
+		milestones: []*domain.Milestone{{ID: "mil_1", Title: "Q3", Slug: "q3"}},
+	}
+	form := m.newIssueForm("api", "", "")
+	byKey := map[string]createFieldKind{}
+	for _, field := range form.Fields {
+		byKey[field.Key] = field.Kind
+	}
+	for _, key := range []string{"project", "parent", "milestone"} {
+		if byKey[key] != createPicker {
+			t.Fatalf("%s kind=%v, want picker", key, byKey[key])
+		}
+	}
+	if byKey["status"] != createSelect {
+		t.Fatalf("status should remain compact select")
+	}
+}
+
+func TestFuzzyContainsSupportsSubsequence(t *testing.T) {
+	if !fuzzyContains("authentication platform epic", "auth") {
+		t.Fatal("expected direct match")
+	}
+	if !fuzzyContains("authentication platform epic", "atpf") {
+		t.Fatal("expected subsequence match")
+	}
+	if fuzzyContains("authentication", "xyz") {
+		t.Fatal("unexpected fuzzy match")
+	}
+}
+
+func TestPickerFilterSearchesIDAndTitle(t *testing.T) {
+	form := &createForm{
+		Fields: []createField{
+			pickerField("parent", "Parent epic", []createOption{
+				{Label: "Authentication", Value: "epc_auth", SearchText: "epc_auth authentication"},
+				{Label: "Billing", Value: "epc_bill", SearchText: "epc_bill billing"},
+			}, "", false),
+		},
+	}
+	form.Cursor = 0
+	_ = prepareCreateForm(form)
+	_ = openFieldPicker(form)
+	form.Picker.Query.SetValue("epc_bill")
+	filterPicker(form)
+	if len(form.Picker.Filtered) != 1 || form.Picker.Filtered[0] != 1 {
+		t.Fatalf("unexpected filtered indices: %#v", form.Picker.Filtered)
+	}
+}
+
+func TestTextFieldsUseBubblesTextInput(t *testing.T) {
+	form := &createForm{
+		Fields: []createField{{Key: "title", Label: "Title", Kind: createText, Value: "hello"}},
+	}
+	_ = prepareCreateForm(form)
+	if got := form.Fields[0].Input.Value(); got != "hello" {
+		t.Fatalf("text input value=%q", got)
+	}
+	if !form.Fields[0].Input.Focused() {
+		t.Fatal("active text field should be focused so cursor is visible")
+	}
+}

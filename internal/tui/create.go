@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/example/portfolio-cli/internal/domain"
@@ -24,11 +24,14 @@ type createFieldKind int
 const (
 	createText createFieldKind = iota
 	createSelect
+	createPicker
 )
 
 type createOption struct {
-	Label string
-	Value string
+	Label       string
+	Value       string
+	Description string
+	SearchText  string
 }
 
 type createField struct {
@@ -40,6 +43,14 @@ type createField struct {
 	Selected int
 	Required bool
 	Hint     string
+	Input    textinput.Model
+}
+
+type pickerState struct {
+	FieldIndex int
+	Query      textinput.Model
+	Filtered   []int
+	Cursor     int
 }
 
 type createForm struct {
@@ -55,6 +66,7 @@ type createForm struct {
 	Cursor        int
 	Context       string
 	Submitting    bool
+	Picker        *pickerState
 }
 
 type createResultMsg struct {
@@ -87,16 +99,7 @@ func (m Model) newContextualImportForm() (*createForm, error) {
 	}
 	switch m.page {
 	case PageIssues:
-		projects := make([]createOption, 0, len(m.projects))
-		for _, p := range m.projects {
-			if strings.TrimSpace(p.GitLab.Path) == "" {
-				continue
-			}
-			if p.GitLab.Remote != "" && p.GitLab.Remote != m.remote {
-				continue
-			}
-			projects = append(projects, createOption{Label: p.Name + "  (" + p.ID + ")", Value: p.ID})
-		}
+		projects := projectOptions(m.projects, m.remote, true)
 		if len(projects) == 0 {
 			return nil, fmt.Errorf("no local project mapped to remote %q; import a project first", m.remote)
 		}
@@ -104,7 +107,7 @@ func (m Model) newContextualImportForm() (*createForm, error) {
 			Title: "Import issue", Kind: domain.KindIssue, Import: true,
 			Fields: []createField{
 				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "for example 123 for #123"},
-				selectField("project", "Project", projects, projects[0].Value, true),
+				pickerField("project", "Project", projects, projects[0].Value, true),
 				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
 			},
 			Context: "Imports the GitLab issue into the selected local project.",
@@ -204,19 +207,16 @@ func (m Model) newContextualCreateForm() (*createForm, error) {
 }
 
 func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm {
-	projects := []createOption{}
-	for _, p := range m.projects {
-		projects = append(projects, createOption{Label: p.Name + "  (" + p.ID + ")", Value: p.ID})
-	}
+	projects := projectOptions(m.projects, m.remote, false)
 	parents := append([]createOption{{Label: "— none —", Value: ""}}, epicOptions(m.epics)...)
 	milestones := append([]createOption{{Label: "— none —", Value: ""}}, milestoneOptions(m.milestones)...)
 	templates := append([]createOption{{Label: "— project default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.IssuesDir)...)
 
 	fields := []createField{
 		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Issue title"},
-		selectField("project", "Project", projects, projectID, true),
-		selectField("parent", "Parent epic", parents, parentID, false),
-		selectField("milestone", "Milestone", milestones, milestoneID, false),
+		pickerField("project", "Project", projects, projectID, true),
+		pickerField("parent", "Parent epic", parents, parentID, false),
+		pickerField("milestone", "Milestone", milestones, milestoneID, false),
 		selectField("status", "Status", m.issueStatusOptions(), "To do", false),
 		selectField("template", "Template", templates, "", false),
 		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
@@ -231,8 +231,8 @@ func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
 	templates := append([]createOption{{Label: "— global default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.EpicsDir)...)
 	fields := []createField{
 		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Epic title"},
-		selectField("parent", "Parent epic", parents, parentID, false),
-		selectField("milestone", "Milestone", milestones, milestoneID, false),
+		pickerField("parent", "Parent epic", parents, parentID, false),
+		pickerField("milestone", "Milestone", milestones, milestoneID, false),
 		selectField("template", "Template", templates, "", false),
 		{Key: "labels", Label: "Labels", Kind: createText, Hint: "comma-separated"},
 		{Key: "assignees", Label: "Assignees", Kind: createText, Hint: "comma-separated usernames"},
@@ -295,10 +295,165 @@ func selectField(key, label string, options []createOption, value string, requir
 	return f
 }
 
+func pickerField(key, label string, options []createOption, value string, required bool) createField {
+	f := createField{Key: key, Label: label, Kind: createPicker, Options: options, Required: required}
+	for i, o := range options {
+		if o.Value == value {
+			f.Selected = i
+			return f
+		}
+	}
+	if len(options) > 0 {
+		f.Selected = 0
+	}
+	return f
+}
+
+func prepareCreateForm(f *createForm) tea.Cmd {
+	if f == nil || len(f.Fields) == 0 {
+		return nil
+	}
+	var cmds []tea.Cmd
+	for i := range f.Fields {
+		field := &f.Fields[i]
+		if field.Kind != createText {
+			continue
+		}
+		ti := textinput.New()
+		ti.Prompt = ""
+		ti.Placeholder = field.Hint
+		ti.SetValue(field.Value)
+		ti.CharLimit = 0
+		ti.SetWidth(48)
+		field.Input = ti
+	}
+	cmd := focusCreateField(f)
+	if cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
+}
+
+func focusCreateField(f *createForm) tea.Cmd {
+	if f == nil || len(f.Fields) == 0 {
+		return nil
+	}
+	var cmds []tea.Cmd
+	for i := range f.Fields {
+		field := &f.Fields[i]
+		if field.Kind != createText {
+			continue
+		}
+		if i == f.Cursor && f.Picker == nil {
+			cmds = append(cmds, field.Input.Focus())
+		} else {
+			field.Input.Blur()
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+func moveCreateCursor(f *createForm, delta int) tea.Cmd {
+	if f == nil || len(f.Fields) == 0 {
+		return nil
+	}
+	f.Cursor = (f.Cursor + delta + len(f.Fields)) % len(f.Fields)
+	return focusCreateField(f)
+}
+
+func openFieldPicker(f *createForm) tea.Cmd {
+	if f == nil || f.Cursor < 0 || f.Cursor >= len(f.Fields) {
+		return nil
+	}
+	field := &f.Fields[f.Cursor]
+	if field.Kind != createPicker {
+		return nil
+	}
+	q := textinput.New()
+	q.Prompt = ""
+	q.Placeholder = "type to filter…"
+	q.CharLimit = 0
+	q.SetWidth(52)
+	ps := &pickerState{FieldIndex: f.Cursor, Query: q}
+	f.Picker = ps
+	filterPicker(f)
+	return ps.Query.Focus()
+}
+
+func filterPicker(f *createForm) {
+	if f == nil || f.Picker == nil {
+		return
+	}
+	ps := f.Picker
+	field := &f.Fields[ps.FieldIndex]
+	query := strings.ToLower(strings.TrimSpace(ps.Query.Value()))
+	ps.Filtered = ps.Filtered[:0]
+	for i, option := range field.Options {
+		haystack := strings.ToLower(strings.Join([]string{option.Label, option.Value, option.Description, option.SearchText}, " "))
+		if query == "" || fuzzyContains(haystack, query) {
+			ps.Filtered = append(ps.Filtered, i)
+		}
+	}
+	if ps.Cursor >= len(ps.Filtered) {
+		ps.Cursor = max(0, len(ps.Filtered)-1)
+	}
+}
+
+func fuzzyContains(haystack, needle string) bool {
+	haystack = strings.ToLower(haystack)
+	needle = strings.ToLower(strings.TrimSpace(needle))
+	if needle == "" || strings.Contains(haystack, needle) {
+		return true
+	}
+	// Lightweight subsequence match: "auth api" can still find a long label
+	// without adding another dependency to the TUI.
+	hi := 0
+	for _, r := range needle {
+		if r == ' ' {
+			continue
+		}
+		found := false
+		for hi < len(haystack) {
+			if rune(haystack[hi]) == r {
+				hi++
+				found = true
+				break
+			}
+			hi++
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func projectOptions(items []*domain.Project, remote string, mappedOnly bool) []createOption {
+	out := make([]createOption, 0, len(items))
+	for _, p := range items {
+		if mappedOnly {
+			if strings.TrimSpace(p.GitLab.Path) == "" {
+				continue
+			}
+			if p.GitLab.Remote != "" && p.GitLab.Remote != remote {
+				continue
+			}
+		}
+		out = append(out, createOption{
+			Label:       p.Name + "  (" + p.ID + ")",
+			Value:       p.ID,
+			Description: p.GitLab.Path,
+			SearchText:  strings.Join([]string{p.Name, p.ID, p.GitLab.Path}, " "),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
+	return out
+}
+
 func epicOptions(items []*domain.WorkItem) []createOption {
 	out := make([]createOption, 0, len(items))
 	for _, e := range items {
-		out = append(out, createOption{Label: e.Title, Value: e.ID})
+		out = append(out, createOption{Label: e.Title, Value: e.ID, SearchText: strings.Join([]string{e.ID, e.Slug, e.Title}, " ")})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
 	return out
@@ -307,7 +462,7 @@ func epicOptions(items []*domain.WorkItem) []createOption {
 func milestoneOptions(items []*domain.Milestone) []createOption {
 	out := make([]createOption, 0, len(items))
 	for _, milestone := range items {
-		out = append(out, createOption{Label: milestone.Title, Value: milestone.ID})
+		out = append(out, createOption{Label: milestone.Title, Value: milestone.ID, SearchText: strings.Join([]string{milestone.ID, milestone.Slug, milestone.Title, milestone.State}, " ")})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
 	return out
@@ -380,13 +535,13 @@ func (f *createForm) fieldValue(key string) string {
 		if field.Key != key {
 			continue
 		}
-		if field.Kind == createSelect {
+		if field.Kind == createSelect || field.Kind == createPicker {
 			if len(field.Options) == 0 || field.Selected < 0 || field.Selected >= len(field.Options) {
 				return ""
 			}
 			return field.Options[field.Selected].Value
 		}
-		return strings.TrimSpace(field.Value)
+		return strings.TrimSpace(field.Input.Value())
 	}
 	return ""
 }
@@ -411,85 +566,140 @@ func (f *createForm) validate() error {
 }
 
 func (f *createForm) valueFor(field createField) string {
-	if field.Kind == createSelect {
+	if field.Kind == createSelect || field.Kind == createPicker {
 		if len(field.Options) == 0 || field.Selected < 0 || field.Selected >= len(field.Options) {
 			return ""
 		}
 		return field.Options[field.Selected].Value
 	}
-	return field.Value
+	return field.Input.Value()
 }
 
 func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.createForm == nil {
 		return m, nil
 	}
-	key := msg.String()
 	f := m.createForm
+
+	if f.Picker != nil {
+		return m.handlePickerKey(msg)
+	}
+
+	key := msg.String()
 	field := &f.Fields[f.Cursor]
 
 	switch key {
 	case "esc":
 		m.createForm = nil
-		m.status = "Creation cancelled"
+		m.status = "Form cancelled"
 		return m, nil
-	case "tab", "down":
-		f.Cursor = (f.Cursor + 1) % len(f.Fields)
-		return m, nil
-	case "shift+tab", "up":
-		f.Cursor = (f.Cursor - 1 + len(f.Fields)) % len(f.Fields)
-		return m, nil
+	case "tab":
+		return m, moveCreateCursor(f, 1)
+	case "shift+tab":
+		return m, moveCreateCursor(f, -1)
+	case "up":
+		if field.Kind != createText {
+			return m, moveCreateCursor(f, -1)
+		}
+	case "down":
+		if field.Kind != createText {
+			return m, moveCreateCursor(f, 1)
+		}
 	case "left":
 		if field.Kind == createSelect && len(field.Options) > 0 {
 			field.Selected = (field.Selected - 1 + len(field.Options)) % len(field.Options)
+			return m, nil
 		}
-		return m, nil
-	case "right", "space":
+	case "right":
 		if field.Kind == createSelect && len(field.Options) > 0 {
 			field.Selected = (field.Selected + 1) % len(field.Options)
-		} else if field.Kind == createText && key == "space" {
-			field.Value += " "
+			return m, nil
+		}
+	case "space":
+		if field.Kind == createSelect && len(field.Options) > 0 {
+			field.Selected = (field.Selected + 1) % len(field.Options)
+			return m, nil
+		}
+	case "enter":
+		if field.Kind == createPicker {
+			return m, openFieldPicker(f)
+		}
+		if f.Cursor < len(f.Fields)-1 {
+			return m, moveCreateCursor(f, 1)
+		}
+		return m.submitCreateForm()
+	case "ctrl+s":
+		return m.submitCreateForm()
+	}
+
+	if field.Kind == createText {
+		var cmd tea.Cmd
+		field.Input, cmd = field.Input.Update(msg)
+		field.Value = field.Input.Value()
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	f := m.createForm
+	if f == nil || f.Picker == nil {
+		return m, nil
+	}
+	ps := f.Picker
+	field := &f.Fields[ps.FieldIndex]
+
+	switch msg.String() {
+	case "esc":
+		f.Picker = nil
+		return m, focusCreateField(f)
+	case "up", "ctrl+p":
+		if len(ps.Filtered) > 0 {
+			ps.Cursor = (ps.Cursor - 1 + len(ps.Filtered)) % len(ps.Filtered)
 		}
 		return m, nil
-	case "backspace":
-		if field.Kind == createText && field.Value != "" {
-			_, size := utf8.DecodeLastRuneInString(field.Value)
-			field.Value = field.Value[:len(field.Value)-size]
+	case "down", "ctrl+n":
+		if len(ps.Filtered) > 0 {
+			ps.Cursor = (ps.Cursor + 1) % len(ps.Filtered)
 		}
 		return m, nil
 	case "enter":
-		if f.Cursor < len(f.Fields)-1 {
-			f.Cursor++
-			return m, nil
+		if len(ps.Filtered) > 0 {
+			field.Selected = ps.Filtered[ps.Cursor]
 		}
-		fallthrough
-	case "ctrl+s":
-		if err := f.validate(); err != nil {
-			m.err = err
-			m.status = map[bool]string{true: "Cannot save changes", false: "Cannot create item"}[f.Editing]
-			return m, nil
-		}
-		f.Submitting = true
-		m.busy = true
-		m.err = nil
-		if f.Editing {
-			m.status = "Saving changes…"
-			return m, m.editCmd(*f)
-		}
-		if f.Import {
-			m.status = f.Title + "…"
-			return m, m.importCmd(*f)
-		}
-		m.status = "Creating " + strings.ToLower(f.Title) + "…"
-		return m, m.createCmd(*f)
-	default:
-		if field.Kind == createText {
-			if text := msg.Key().Text; text != "" {
-				field.Value += text
-			}
-		}
+		f.Picker = nil
+		return m, focusCreateField(f)
 	}
-	return m, nil
+
+	var cmd tea.Cmd
+	ps.Query, cmd = ps.Query.Update(msg)
+	filterPicker(f)
+	return m, cmd
+}
+
+func (m Model) submitCreateForm() (tea.Model, tea.Cmd) {
+	f := m.createForm
+	if f == nil {
+		return m, nil
+	}
+	if err := f.validate(); err != nil {
+		m.err = err
+		m.status = map[bool]string{true: "Cannot save changes", false: "Cannot create item"}[f.Editing]
+		return m, nil
+	}
+	f.Submitting = true
+	m.busy = true
+	m.err = nil
+	if f.Editing {
+		m.status = "Saving changes…"
+		return m, m.editCmd(*f)
+	}
+	if f.Import {
+		m.status = f.Title + "…"
+		return m, m.importCmd(*f)
+	}
+	m.status = "Creating " + strings.ToLower(f.Title) + "…"
+	return m, m.createCmd(*f)
 }
 
 func (m Model) importCmd(form createForm) tea.Cmd {
@@ -743,7 +953,7 @@ func setFormValue(f *createForm, key, value string) {
 		if field.Key != key {
 			continue
 		}
-		if field.Kind == createSelect {
+		if field.Kind == createSelect || field.Kind == createPicker {
 			for j, option := range field.Options {
 				if option.Value == value {
 					field.Selected = j
@@ -752,6 +962,9 @@ func setFormValue(f *createForm, key, value string) {
 			}
 		} else {
 			field.Value = value
+			if field.Input.Focused() {
+				field.Input.SetValue(value)
+			}
 		}
 		return
 	}
@@ -871,23 +1084,37 @@ func (m Model) renderCreateForm(width, height int) string {
 		return ""
 	}
 	f := m.createForm
-	contentW := max(28, min(78, width-8))
+	if f.Picker != nil {
+		return m.renderFieldPicker(width, height)
+	}
+	contentW := max(28, min(88, width-8))
 	lines := []string{m.styles.Title.Render(f.Title), m.styles.Muted.Render(f.Context), ""}
-	for i, field := range f.Fields {
+	for i := range f.Fields {
+		field := &f.Fields[i]
 		label := field.Label
 		if field.Required {
 			label += " *"
 		}
-		value := field.Value
-		if field.Kind == createSelect {
+
+		value := ""
+		switch field.Kind {
+		case createText:
+			field.Input.SetWidth(max(18, contentW-24))
+			value = field.Input.View()
+		case createSelect:
 			if len(field.Options) == 0 {
 				value = "(no options available)"
 			} else {
-				value = "‹ " + field.Options[field.Selected].Label + " ›"
+				value = "‹ " + field.Options[field.Selected].Label + " ›  [←/→]"
 			}
-		} else if value == "" {
-			value = field.Hint
+		case createPicker:
+			if len(field.Options) == 0 {
+				value = "(no options available)"
+			} else {
+				value = field.Options[field.Selected].Label + "  [Enter to choose]"
+			}
 		}
+
 		line := fmt.Sprintf("%-18s %s", label, value)
 		if i == f.Cursor {
 			line = m.styles.Selected.Width(contentW).Render("▌ " + truncateANSI(line, contentW-2))
@@ -896,11 +1123,71 @@ func (m Model) renderCreateForm(width, height int) string {
 		}
 		lines = append(lines, line)
 	}
+
 	action := "create"
-	if f.Editing {
+	if f.Import {
+		action = "import"
+	} else if f.Editing {
 		action = "save"
 	}
-	lines = append(lines, "", m.styles.FooterKey.Render("tab/↑↓")+" field   "+m.styles.FooterKey.Render("←/→")+" select   "+m.styles.FooterKey.Render("enter")+" next/"+action+"   "+m.styles.FooterKey.Render("ctrl+s")+" "+action+"   "+m.styles.FooterKey.Render("esc")+" cancel")
+	lines = append(lines, "",
+		m.styles.FooterKey.Render("tab")+" next   "+
+			m.styles.FooterKey.Render("shift+tab")+" previous   "+
+			m.styles.FooterKey.Render("enter")+" choose/next   "+
+			m.styles.FooterKey.Render("ctrl+s")+" "+action+"   "+
+			m.styles.FooterKey.Render("esc")+" cancel",
+	)
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) renderFieldPicker(width, height int) string {
+	f := m.createForm
+	if f == nil || f.Picker == nil {
+		return ""
+	}
+	ps := f.Picker
+	field := &f.Fields[ps.FieldIndex]
+	contentW := max(28, min(88, width-8))
+	ps.Query.SetWidth(max(20, contentW-12))
+
+	lines := []string{
+		m.styles.Title.Render("Select " + strings.ToLower(field.Label)),
+		m.styles.Muted.Render("Type to filter by title, ID or metadata."),
+		"",
+		"Search  " + ps.Query.View(),
+		"",
+	}
+
+	maxRows := max(3, height-9)
+	start := 0
+	if ps.Cursor >= maxRows {
+		start = ps.Cursor - maxRows + 1
+	}
+	end := min(len(ps.Filtered), start+maxRows)
+	for visibleIndex := start; visibleIndex < end; visibleIndex++ {
+		optionIndex := ps.Filtered[visibleIndex]
+		option := field.Options[optionIndex]
+		line := option.Label
+		if option.Description != "" {
+			line += "  " + m.styles.Muted.Render(option.Description)
+		}
+		if visibleIndex == ps.Cursor {
+			line = m.styles.Selected.Width(contentW).Render("▌ " + truncateANSI(line, contentW-2))
+		} else {
+			line = "  " + truncateANSI(line, contentW-2)
+		}
+		lines = append(lines, line)
+	}
+	if len(ps.Filtered) == 0 {
+		lines = append(lines, m.styles.Muted.Render("  No matching options"))
+	}
+	lines = append(lines, "",
+		m.styles.Muted.Render(fmt.Sprintf("%d / %d matches", len(ps.Filtered), len(field.Options))),
+		m.styles.FooterKey.Render("type")+" filter   "+
+			m.styles.FooterKey.Render("↑/↓")+" navigate   "+
+			m.styles.FooterKey.Render("enter")+" select   "+
+			m.styles.FooterKey.Render("esc")+" cancel",
+	)
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

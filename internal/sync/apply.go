@@ -364,7 +364,15 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err != nil {
 				return result, fmt.Errorf("resolve work item type for %s %s: %w", item.Kind, item.ID, err)
 			}
-			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{NamespacePath: target.Path, TypeID: typeID, Item: item, ParentID: parentID, LabelIDs: labelIDs, AssigneeIDs: assigneeIDs, MilestoneID: milestoneID, StatusID: statusID})
+			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{
+				NamespacePath: target.Path,
+				TypeID:        typeID,
+				Item:          item,
+				ParentID:      parentID,
+				LabelIDs:      labelIDs,
+				AssigneeIDs:   assigneeIDs,
+				MilestoneID:   milestoneID,
+			})
 			if err != nil {
 				return result, fmt.Errorf("create %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -375,11 +383,24 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err := a.repo.Save(item); err != nil {
 				return result, fmt.Errorf("save remote reference for %s %s: %w", item.Kind, item.ID, err)
 			}
+			// GitLab status creation support differs across WorkItemCreateInput
+			// schemas. Let GitLab apply its lifecycle default during create and
+			// then patch an explicitly requested issue status with WorkItemUpdate.
+			postCreate := gitlabremote.UpdateInput{}
+			needsPostCreateUpdate := false
+			if item.Kind == domain.KindIssue && strings.TrimSpace(item.Status) != "" && strings.TrimSpace(statusID) != "" {
+				status := statusID
+				postCreate.StatusID = &status
+				needsPostCreateUpdate = true
+			}
 			if item.State == "closed" {
-				parent := parentID
-				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{ParentID: &parent, StateEvent: "CLOSE", MilestoneID: &milestoneID, StatusID: &statusID})
+				postCreate.StateEvent = "CLOSE"
+				needsPostCreateUpdate = true
+			}
+			if needsPostCreateUpdate {
+				remoteItem, err = client.Update(ctx, remoteItem.ID, postCreate)
 				if err != nil {
-					return result, fmt.Errorf("close newly created %s %s: %w", item.Kind, item.ID, err)
+					return result, fmt.Errorf("finalize newly created %s %s: %w", item.Kind, item.ID, err)
 				}
 			}
 			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
