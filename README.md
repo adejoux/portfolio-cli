@@ -960,3 +960,46 @@ YAML/JSON import moved to `portfolio import file --file ...`.
 
 `milestone import` has been removed from the milestone management command so
 creation/editing and importing no longer use opposite command orders.
+
+
+### Dedicated Portfolio, Epics and Issues views
+
+The TUI now separates hierarchy browsing from day-to-day work-item management:
+
+```text
+1 Portfolio   2 Epics   3 Issues   4 Milestones   5 Projects   6 Sync   7 Board
+```
+
+- **Portfolio** keeps the complete epic/issue hierarchy and remains the
+  overview/navigation screen.
+- **Epics** shows only the epic hierarchy. `n` always creates an epic.
+  `Enter` on an epic opens **Issues** scoped to that epic, including issues
+  belonging to descendant epics.
+- **Issues** is a flat operational list sorted by project then title. `n`
+  always creates an issue. When opened from an epic, a scope banner is shown;
+  `Esc` removes that scope and returns to all issues.
+- Each regular view remembers its cursor, search query and detail scroll offset
+  when switching tabs.
+
+The existing Milestones, Projects, Sync and Milestone Board behavior is kept,
+but their numeric shortcuts move to 4, 5, 6 and 7 respectively.
+
+
+### Contextual GitLab import in the TUI
+
+The `i` key is now contextual in the dedicated object views:
+
+```text
+Issues      i → import GitLab issue
+Epics       i → import GitLab epic
+Milestones  i → import GitLab milestone
+Projects    i → import GitLab project
+```
+
+Issue import asks for the GitLab IID and an existing local project mapped to
+the active remote. Epic import supports recursive child import. Milestone import
+uses the configured group milestone IID. Project import asks for the GitLab
+`path_with_namespace` and optionally a local ID.
+
+Each form also exposes the relevant update/skip behavior. After a successful
+import the local data is reloaded and the imported object is selected.

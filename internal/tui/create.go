@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +14,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	portfolioimport "github.com/example/portfolio-cli/internal/importer"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
 )
 
@@ -42,6 +46,7 @@ type createForm struct {
 	Title         string
 	Kind          domain.Kind
 	Project       bool
+	Import        bool
 	Editing       bool
 	OriginalID    string
 	OriginalTitle string
@@ -53,11 +58,12 @@ type createForm struct {
 }
 
 type createResultMsg struct {
-	ID    string
-	Kind  domain.Kind
-	Title string
-	Path  string
-	Err   error
+	ID       string
+	Kind     domain.Kind
+	Title    string
+	Path     string
+	Imported bool
+	Err      error
 }
 
 type editResultMsg struct {
@@ -75,6 +81,79 @@ type createdItem struct {
 	Path  string
 }
 
+func (m Model) newContextualImportForm() (*createForm, error) {
+	if strings.TrimSpace(m.remote) == "" {
+		return nil, fmt.Errorf("no GitLab remote configured")
+	}
+	switch m.page {
+	case PageIssues:
+		projects := make([]createOption, 0, len(m.projects))
+		for _, p := range m.projects {
+			if strings.TrimSpace(p.GitLab.Path) == "" {
+				continue
+			}
+			if p.GitLab.Remote != "" && p.GitLab.Remote != m.remote {
+				continue
+			}
+			projects = append(projects, createOption{Label: p.Name + "  (" + p.ID + ")", Value: p.ID})
+		}
+		if len(projects) == 0 {
+			return nil, fmt.Errorf("no local project mapped to remote %q; import a project first", m.remote)
+		}
+		return &createForm{
+			Title: "Import issue", Kind: domain.KindIssue, Import: true,
+			Fields: []createField{
+				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "for example 123 for #123"},
+				selectField("project", "Project", projects, projects[0].Value, true),
+				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
+			},
+			Context: "Imports the GitLab issue into the selected local project.",
+		}, nil
+	case PageEpics:
+		return &createForm{
+			Title: "Import epic", Kind: domain.KindEpic, Import: true,
+			Fields: []createField{
+				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "epic/work-item IID"},
+				selectField("children", "Children", yesNoOptions("No", "Recursive"), "true", true),
+				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
+			},
+			Context: "Imports a group-level epic. Recursive mode also imports mapped descendants.",
+		}, nil
+	case PageMilestones:
+		return &createForm{
+			Title: "Import milestone", Kind: domain.KindMilestone, Import: true,
+			Fields: []createField{
+				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "group milestone IID"},
+				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
+			},
+			Context: "Imports a global milestone from the configured GitLab group.",
+		}, nil
+	case PageProjects:
+		return &createForm{
+			Title: "Import project", Project: true, Import: true,
+			Fields: []createField{
+				{Key: "path", Label: "GitLab path", Kind: createText, Required: true, Hint: "group/subgroup/project"},
+				{Key: "id", Label: "Local ID", Kind: createText, Hint: "optional; defaults to project-name slug"},
+				selectField("update", "Existing project", yesNoOptions("Fail", "Update"), "false", true),
+			},
+			Context: "Imports GitLab project metadata and stores its path/remote mapping locally.",
+		}, nil
+	default:
+		return nil, fmt.Errorf("import is available from Issues, Epics, Milestones and Projects views")
+	}
+}
+
+func yesNoOptions(noLabel, yesLabel string) []createOption {
+	return []createOption{
+		{Label: noLabel, Value: "false"},
+		{Label: yesLabel, Value: "true"},
+	}
+}
+
+func formBool(form createForm, key string) bool {
+	return strings.EqualFold(strings.TrimSpace(form.fieldValue(key)), "true")
+}
+
 func (m Model) newContextualCreateForm() (*createForm, error) {
 	switch m.page {
 	case PageMilestones:
@@ -90,6 +169,22 @@ func (m Model) newContextualCreateForm() (*createForm, error) {
 			setFormValue(f, "status", cols[m.boardColumn].Name)
 		}
 		return f, nil
+	case PageEpics:
+		r, ok := m.selected()
+		if ok && r.Kind == domain.KindEpic {
+			return m.newEpicForm(r.ID, milestoneIDForRef(m.milestones, r.Milestone)), nil
+		}
+		return m.newEpicForm("", ""), nil
+	case PageIssues:
+		r, ok := m.selected()
+		if ok && r.Kind == domain.KindIssue {
+			return m.newIssueForm(r.Project, epicIDForRef(m.epics, r.Parent), milestoneIDForRef(m.milestones, r.Milestone)), nil
+		}
+		parent := ""
+		if m.issueEpicFilter != "" {
+			parent = m.issueEpicFilter
+		}
+		return m.newIssueForm("", parent, ""), nil
 	case PagePortfolio:
 		r, ok := m.selected()
 		if !ok || r.Synthetic {
@@ -381,6 +476,10 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = "Saving changes…"
 			return m, m.editCmd(*f)
 		}
+		if f.Import {
+			m.status = f.Title + "…"
+			return m, m.importCmd(*f)
+		}
 		m.status = "Creating " + strings.ToLower(f.Title) + "…"
 		return m, m.createCmd(*f)
 	default:
@@ -391,6 +490,109 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m Model) importCmd(form createForm) tea.Cmd {
+	return func() tea.Msg {
+		remoteCfg, ok := m.cfg.Remotes[m.remote]
+		if !ok {
+			return createResultMsg{Err: fmt.Errorf("remote %q is not configured", m.remote)}
+		}
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return createResultMsg{Err: err}
+		}
+
+		if form.Project {
+			remoteProject, err := client.GetProject(context.Background(), form.fieldValue("path"))
+			if err != nil {
+				return createResultMsg{Err: err}
+			}
+			id := strings.TrimSpace(form.fieldValue("id"))
+			if id == "" {
+				id = service.Slug(remoteProject.Name)
+			}
+			existing, findErr := m.projectRepo.Find(id)
+			if findErr == nil && !formBool(form, "update") {
+				return createResultMsg{Err: fmt.Errorf("project %q already exists; select Update to refresh it", id)}
+			}
+			now := time.Now().UTC()
+			project := existing
+			if findErr != nil {
+				project = &domain.Project{ID: id, CreatedAt: now}
+			}
+			project.Name = remoteProject.Name
+			project.Description = remoteProject.Description
+			project.GitLab = domain.ProjectGitLab{Remote: m.remote, Path: remoteProject.PathWithNamespace}
+			project.UpdatedAt = now
+			if err := m.projectRepo.Save(project); err != nil {
+				return createResultMsg{Err: err}
+			}
+			return createResultMsg{Imported: true, ID: project.ID, Kind: "project", Title: project.Name, Path: project.Path}
+		}
+
+		if form.Kind == domain.KindMilestone {
+			if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+				return createResultMsg{Err: fmt.Errorf("remote %q has no group_path", m.remote)}
+			}
+			iid, err := strconv.Atoi(strings.TrimSpace(form.fieldValue("iid")))
+			if err != nil || iid <= 0 {
+				return createResultMsg{Err: fmt.Errorf("invalid milestone IID %q", form.fieldValue("iid"))}
+			}
+			imp := portfolioimport.NewMilestoneGitLab(client, m.milestoneRepo)
+			ms, _, err := imp.ImportByIID(context.Background(), m.remote, remoteCfg.GroupPath, iid, formBool(form, "update"), false)
+			if err != nil {
+				return createResultMsg{Err: err}
+			}
+			return createResultMsg{Imported: true, ID: ms.ID, Kind: domain.KindMilestone, Title: ms.Title, Path: ms.Path}
+		}
+
+		imp := portfolioimport.NewGitLab(client, m.itemsRepo, m.projectRepo, m.milestoneRepo)
+		opts := portfolioimport.GitLabOptions{
+			RemoteName: m.remote,
+			GroupPath:  remoteCfg.GroupPath,
+			Update:     formBool(form, "update"),
+		}
+		var results []portfolioimport.Result
+		switch form.Kind {
+		case domain.KindIssue:
+			project, err := m.projectRepo.Find(form.fieldValue("project"))
+			if err != nil {
+				return createResultMsg{Err: err}
+			}
+			if strings.TrimSpace(project.GitLab.Path) == "" {
+				return createResultMsg{Err: fmt.Errorf("project %s has no gitlab.path", project.ID)}
+			}
+			opts.ProjectID = project.ID
+			opts.ProjectPath = project.GitLab.Path
+			results, err = imp.ImportIssue(context.Background(), form.fieldValue("iid"), opts)
+			if err != nil {
+				return createResultMsg{Err: err}
+			}
+		case domain.KindEpic:
+			opts.WithChildren = formBool(form, "children")
+			results, err = imp.ImportEpic(context.Background(), form.fieldValue("iid"), opts)
+			if err != nil {
+				return createResultMsg{Err: err}
+			}
+		default:
+			return createResultMsg{Err: fmt.Errorf("unsupported import kind %q", form.Kind)}
+		}
+
+		if len(results) == 0 {
+			return createResultMsg{Err: fmt.Errorf("GitLab import returned no result")}
+		}
+		// Prefer the explicitly requested root item; recursive epic imports may
+		// contain additional child results.
+		result := results[0]
+		for _, candidate := range results {
+			if candidate.Kind == form.Kind && candidate.LocalID != "" {
+				result = candidate
+				break
+			}
+		}
+		return createResultMsg{Imported: true, ID: result.LocalID, Kind: result.Kind, Title: result.Title, Path: result.Path}
+	}
 }
 
 func (m Model) createCmd(form createForm) tea.Cmd {

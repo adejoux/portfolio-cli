@@ -29,6 +29,8 @@ type Page int
 
 const (
 	PagePortfolio Page = iota
+	PageEpics
+	PageIssues
 	PageMilestones
 	PageProjects
 	PageSync
@@ -40,6 +42,12 @@ type Options struct {
 	Remote     string
 	Theme      string
 	Markdown   string
+}
+
+type viewState struct {
+	Cursor       int
+	Query        string
+	DetailOffset int
 }
 
 type Model struct {
@@ -93,6 +101,9 @@ type Model struct {
 	boardColumn    int
 	boardCursor    int
 	boardStatuses  []gitlabremote.WorkItemStatus
+
+	viewStates      map[Page]viewState
+	issueEpicFilter string
 }
 
 type row struct {
@@ -195,6 +206,7 @@ func Run(opts Options) error {
 		page:             PagePortfolio,
 		expanded:         map[string]bool{},
 		resolutions:      map[string]portfoliosync.ConflictPolicy{},
+		viewStates:       map[Page]viewState{},
 		status:           "Loading portfolio…",
 		theme:            themeByName(opts.Theme),
 		markdownMode:     markdownMode,
@@ -246,7 +258,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.syncChanges = msg.changes
-		m.page = PageSync
+		m.switchPage(PageSync)
 		m.cursor = 0
 		m.status = fmt.Sprintf("Sync plan: %d changes", countNonNoop(msg.changes))
 		m.err = nil
@@ -273,7 +285,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if msg.Err != nil {
 			m.err = msg.Err
-			m.status = "Create failed"
+			if msg.Imported {
+				m.status = "Import failed"
+			} else {
+				m.status = "Create failed"
+			}
 			if m.createForm != nil {
 				m.createForm.Submitting = false
 			}
@@ -283,7 +299,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.createForm = nil
 		m.justCreated = &createdItem{ID: msg.ID, Kind: msg.Kind, Title: msg.Title, Path: msg.Path}
 		m.selectAfterLoad = msg.ID
-		m.status = fmt.Sprintf("Created %s %s", msg.Kind, msg.Title)
+		if msg.Imported {
+			m.status = fmt.Sprintf("Imported %s %s", msg.Kind, msg.Title)
+		} else {
+			m.status = fmt.Sprintf("Created %s %s", msg.Kind, msg.Title)
+		}
 		return m, m.loadCmd()
 	case editResultMsg:
 		m.busy = false
@@ -338,6 +358,50 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) switchPage(page Page) {
+	if m.page == page {
+		return
+	}
+	if m.viewStates == nil {
+		m.viewStates = map[Page]viewState{}
+	}
+	m.viewStates[m.page] = viewState{
+		Cursor:       m.cursor,
+		Query:        m.query,
+		DetailOffset: m.detailOffset,
+	}
+	m.page = page
+	state := m.viewStates[page]
+	m.cursor = state.Cursor
+	m.query = state.Query
+	m.detailOffset = state.DetailOffset
+	m.searching = false
+	m.narrowDetail = false
+	m.diffView = false
+	m.rebuildRows()
+}
+
+func (m *Model) showIssuesForEpic(epicID string) {
+	m.issueEpicFilter = epicID
+	m.switchPage(PageIssues)
+	m.cursor = 0
+	m.query = ""
+	m.rebuildRows()
+	if epic := m.findWorkItem(epicID); epic != nil {
+		m.status = "Issues for epic: " + epic.Title
+	}
+}
+
+func (m *Model) clearIssueEpicFilter() {
+	if m.issueEpicFilter == "" {
+		return
+	}
+	m.issueEpicFilter = ""
+	m.cursor = 0
+	m.rebuildRows()
+	m.status = "Showing all issues"
+}
+
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.milestoneImport != nil {
 		return m.handleMilestoneImportKey(msg)
@@ -377,22 +441,22 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 	case "1":
-		m.page, m.cursor = PagePortfolio, 0
-		m.rebuildRows()
+		m.switchPage(PagePortfolio)
 	case "2":
-		m.page, m.cursor = PageMilestones, 0
-		m.rebuildRows()
+		m.switchPage(PageEpics)
 	case "3":
-		m.page, m.cursor = PageProjects, 0
-		m.rebuildRows()
+		m.switchPage(PageIssues)
 	case "4":
-		m.page, m.cursor = PageSync, 0
-		m.rebuildRows()
+		m.switchPage(PageMilestones)
 	case "5":
-		m.page = PageBoard
+		m.switchPage(PageProjects)
+	case "6":
+		m.switchPage(PageSync)
+	case "7":
+		m.switchPage(PageBoard)
 		m.ensureBoardMilestone()
 		m.status = "Milestone board"
-		if m.remote != "" {
+		if m.remote != "" && len(m.boardStatuses) == 0 {
 			m.busy = true
 			return m, m.boardStatusesCmd()
 		}
@@ -431,6 +495,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if issue := m.boardSelectedIssue(); issue != nil {
 				m.status = issue.Title + " · " + issue.Status
 			}
+		} else if m.page == PageEpics {
+			if r, ok := m.selected(); ok && r.Kind == domain.KindEpic {
+				m.showIssuesForEpic(r.ID)
+			}
 		} else if m.page == PageSync {
 			if _, ok := m.selected(); ok {
 				m.diffView = true
@@ -468,6 +536,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.detailOffset = 0
 		} else if m.narrowDetail {
 			m.narrowDetail = false
+		} else if m.page == PageIssues && m.issueEpicFilter != "" {
+			m.clearIssueEpicFilter()
 		} else if m.query != "" {
 			m.query = ""
 			m.rebuildRows()
@@ -575,7 +645,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Applying sync…"
 		return m, m.syncApplyCmd()
 	case "?":
-		m.status = "1 portfolio · 2 milestones · 3 projects · 4 sync · 5 board · j/k move · h/l collapse/expand · ctrl+d/u details · / search · n new · i import milestone · e edit fields · E description · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter epic→issues · / search · n new · e edit · E description · s plan · S apply · q quit"
 	}
 	return m, nil
 }
@@ -865,9 +935,9 @@ func (m Model) renderHeader(width int) string {
 	gap := max(1, width-lipgloss.Width(top)-lipgloss.Width(state))
 	top += strings.Repeat(" ", gap) + state
 
-	tabs := []string{"1 Portfolio", "2 Milestones", "3 Projects", "4 Sync", "5 Board"}
-	if width < 80 {
-		tabs = []string{"1 Portfolio", "2 Miles", "3 Projects", "4 Sync", "5 Board"}
+	tabs := []string{"1 Portfolio", "2 Epics", "3 Issues", "4 Milestones", "5 Projects", "6 Sync", "7 Board"}
+	if width < 100 {
+		tabs = []string{"1 Port", "2 Epics", "3 Issues", "4 Miles", "5 Proj", "6 Sync", "7 Board"}
 	}
 	parts := make([]string, len(tabs))
 	for i, tab := range tabs {
@@ -881,13 +951,22 @@ func (m Model) renderHeader(width int) string {
 }
 
 func (m Model) renderList(width, height int) string {
+	prefix := ""
+	if m.page == PageIssues && m.issueEpicFilter != "" {
+		label := m.issueEpicFilter
+		if epic := m.findWorkItem(m.issueEpicFilter); epic != nil {
+			label = epic.Title
+		}
+		prefix = m.styles.Muted.Render("Epic: "+label+"  [esc all issues]") + "\n"
+		height--
+	}
 	if m.searching {
-		return m.styles.Search.Render("Search: "+m.query+"_") + "\n" + m.renderRows(width, height-1)
+		return prefix + m.styles.Search.Render("Search: "+m.query+"_") + "\n" + m.renderRows(width, height-1)
 	}
 	if m.query != "" {
-		return m.styles.Muted.Render("Filter: "+m.query+"  [esc clear]") + "\n" + m.renderRows(width, height-1)
+		return prefix + m.styles.Muted.Render("Filter: "+m.query+"  [esc clear]") + "\n" + m.renderRows(width, height-1)
 	}
-	return m.renderRows(width, height)
+	return prefix + m.renderRows(width, height)
 }
 
 func (m Model) renderRows(width, height int) string {
@@ -1153,6 +1232,10 @@ func (m *Model) rebuildRows() {
 	switch m.page {
 	case PagePortfolio:
 		rows = m.portfolioRows()
+	case PageEpics:
+		rows = m.epicRows()
+	case PageIssues:
+		rows = m.issueRows()
 	case PageMilestones:
 		rows = m.milestoneRows()
 	case PageProjects:
@@ -1222,6 +1305,68 @@ func (m Model) portfolioRows() []row {
 		}
 	}
 	return out
+}
+
+func (m Model) epicRows() []row {
+	tree, err := portfolio.Build(m.epics, nil, portfolio.BuildOptions{IncludeClosed: true})
+	if err != nil {
+		return []row{{Title: "Invalid epic hierarchy: " + err.Error(), Synthetic: true}}
+	}
+	var out []row
+	var walk func(*portfolio.EpicNode, int)
+	walk = func(n *portfolio.EpicNode, depth int) {
+		key := "epics-view:" + n.Epic.ID
+		expanded := m.expandedValue(key, true)
+		hasChildren := len(n.Children) > 0
+		out = append(out, workItemRow(n.Epic, depth, hasChildren, expanded, m.remote))
+		if !expanded {
+			return
+		}
+		for _, child := range n.Children {
+			walk(child, depth+1)
+		}
+	}
+	for _, root := range tree.Roots {
+		walk(root, 0)
+	}
+	return out
+}
+
+func (m Model) issueRows() []row {
+	out := make([]row, 0, len(m.issues))
+	for _, issue := range m.issues {
+		if m.issueEpicFilter != "" && !m.issueBelongsToEpic(issue, m.issueEpicFilter) {
+			continue
+		}
+		out = append(out, workItemRow(issue, 0, false, false, m.remote))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Project != out[j].Project {
+			return strings.ToLower(out[i].Project) < strings.ToLower(out[j].Project)
+		}
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+	return out
+}
+
+func (m Model) issueBelongsToEpic(issue *domain.WorkItem, epicID string) bool {
+	if issue == nil || strings.TrimSpace(epicID) == "" {
+		return false
+	}
+	parent := strings.TrimSpace(issue.Parent)
+	seen := map[string]bool{}
+	for parent != "" && !seen[parent] {
+		seen[parent] = true
+		epic := m.findWorkItem(parent)
+		if epic == nil || epic.Kind != domain.KindEpic {
+			return false
+		}
+		if epic.ID == epicID {
+			return true
+		}
+		parent = strings.TrimSpace(epic.Parent)
+	}
+	return false
 }
 
 func (m Model) milestoneRows() []row {
