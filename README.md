@@ -1092,3 +1092,8 @@ level=DEBUG component=gitlab transport=graphql direction=response http_status=50
 
 A startup line `level=DEBUG msg="debug logging enabled"` makes it immediately
 visible whether the binary was actually started with `--debug`.
+
+
+### Exact GitLab request payload logging
+
+With `portfolio tui --debug`, GitLab GraphQL and REST traces now include the exact JSON body passed to the HTTP request before `http.Do`. For GraphQL this is the full `{"query": "...", "variables": {...}}` envelope. Authentication headers are not logged.

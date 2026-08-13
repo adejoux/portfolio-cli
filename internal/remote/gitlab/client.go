@@ -124,7 +124,7 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 		return err
 	}
 	if c.debug {
-		c.debugGraphQLRequest(query, variables)
+		c.debugGraphQLRequest(query, variables, body)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/graphql", bytes.NewReader(body))
 	if err != nil {
@@ -166,16 +166,24 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 	return nil
 }
 
-func (c *Client) debugGraphQLRequest(query string, variables any) {
+func (c *Client) debugGraphQLRequest(query string, variables any, payload []byte) {
 	out := c.debugOut
 	if out == nil {
-		out = os.Stderr
+		out = io.Discard
 	}
 	fmt.Fprintln(out, "\nlevel=DEBUG component=gitlab transport=graphql direction=request")
+	fmt.Fprintln(out, "payload:")
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, payload, "", "  ") == nil {
+		fmt.Fprintln(out, pretty.String())
+	} else {
+		fmt.Fprintln(out, string(payload))
+	}
+	fmt.Fprintln(out, "query:")
 	fmt.Fprintln(out, strings.TrimSpace(query))
 	if variables != nil {
 		if raw, err := json.MarshalIndent(variables, "", "  "); err == nil {
-			fmt.Fprintln(out, "Variables:")
+			fmt.Fprintln(out, "variables:")
 			fmt.Fprintln(out, string(raw))
 		}
 	}
@@ -197,16 +205,22 @@ func (c *Client) debugGraphQLResponse(status int, raw []byte) {
 	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=graphql direction=response_end")
 }
 
-func (c *Client) debugRESTRequest(method, path string, body any) {
+func (c *Client) debugRESTRequest(method, path string, payload []byte) {
 	out := c.debugOut
 	if out == nil {
 		out = io.Discard
 	}
 	fmt.Fprintf(out, "\nlevel=DEBUG component=gitlab transport=rest direction=request method=%s path=%q\n", method, path)
-	if body != nil {
-		if raw, err := json.MarshalIndent(body, "", "  "); err == nil {
-			fmt.Fprintln(out, string(raw))
+	if len(payload) > 0 {
+		fmt.Fprintln(out, "payload:")
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, payload, "", "  ") == nil {
+			fmt.Fprintln(out, pretty.String())
+		} else {
+			fmt.Fprintln(out, string(payload))
 		}
+	} else {
+		fmt.Fprintln(out, "payload: <empty>")
 	}
 	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=rest direction=request_end")
 }
@@ -906,12 +920,14 @@ func (c *Client) resolveLabel(ctx context.Context, targetScope, targetPath, name
 
 func (c *Client) restJSON(ctx context.Context, method, path string, body any, out any) error {
 	var r io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		r = bytes.NewReader(b)
+		payload = b
+		r = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
 	if err != nil {
@@ -922,7 +938,7 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.debug {
-		c.debugRESTRequest(method, path, body)
+		c.debugRESTRequest(method, path, payload)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
