@@ -883,3 +883,22 @@ The index provides constant-time lookup for:
 The reconciler and apply path use the same index for parent, remote-parent,
 milestone and project resolution. Duplicate-title behavior remains compatible
 with the previous linear lookup: the first item in portfolio order wins.
+
+
+### Batched GitLab work item reads
+
+`sync plan` and the reconciliation phase of `sync apply` no longer issue one
+GraphQL `workItem(id:)` request per linked item.
+
+The GitLab client now exposes `GetMany`. It:
+
+- de-duplicates global work item IDs;
+- groups them into batches of 40;
+- builds one GraphQL query per batch using top-level aliases;
+- requests the same widgets used by the regular single-item reader;
+- returns a map keyed by the requested global GitLab work item ID.
+
+`sync apply` also reuses the prefetched work item as the pre-update state, so it
+does not perform a second GET immediately before an update. Post-mutation reads
+are intentionally retained because they establish the authoritative remote
+checksum in the sync snapshot.

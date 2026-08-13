@@ -205,6 +205,18 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		return Plan{}, err
 	}
 	index := NewPortfolioIndex(items, milestones, nil, remoteName)
+
+	remoteIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
+			remoteIDs = append(remoteIDs, ref.ID)
+		}
+	}
+	remoteByID, err := client.GetMany(ctx, remoteIDs)
+	if err != nil {
+		return Plan{}, err
+	}
+
 	for i := range localPlan.Changes {
 		c := &localPlan.Changes[i]
 		item := index.Item(c.ID)
@@ -223,9 +235,9 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		if !linked || ref.ID == "" {
 			continue
 		}
-		remoteItem, err := client.Get(ctx, ref.ID)
-		if err != nil {
-			return Plan{}, fmt.Errorf("plan remote %s %s: %w", item.Kind, item.ID, err)
+		remoteItem, ok := remoteByID[ref.ID]
+		if !ok {
+			return Plan{}, fmt.Errorf("plan remote %s %s: GitLab work item %s was not returned by batch query", item.Kind, item.ID, ref.ID)
 		}
 		prev, known := snapshot.Items[item.ID]
 		localState, remoteState := workItemStates(item, remoteItem, index)

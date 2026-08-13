@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -225,6 +226,95 @@ func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
 		return WorkItem{}, fmt.Errorf("gitlab work item %q not found", id)
 	}
 	return convertWorkItem(data.WorkItem), nil
+}
+
+const workItemBatchSize = 40
+
+const workItemGraphQLFields = `
+        id iid title state createdAt updatedAt webUrl
+        namespace { fullPath }
+        workItemType { name }
+        widgets {
+          ... on WorkItemWidgetDescription { description }
+          ... on WorkItemWidgetLabels { labels { nodes { id title } } }
+          ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
+          ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
+          ... on WorkItemWidgetMilestone { milestone { id title } }
+          ... on WorkItemWidgetStatus { status { id name } }
+        }`
+
+// GetMany loads work items by global WorkItem ID in bounded GraphQL batches.
+// It uses aliases because the root workItem field accepts one WorkItemID.
+// The returned map is keyed by the requested global ID.
+func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem, error) {
+	result := make(map[string]WorkItem, len(ids))
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+
+	for start := 0; start < len(unique); start += workItemBatchSize {
+		end := start + workItemBatchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+
+		var query strings.Builder
+		query.WriteString("query WorkItemsBatch(")
+		variables := make(map[string]any, len(chunk))
+		for i, id := range chunk {
+			if i > 0 {
+				query.WriteString(", ")
+			}
+			name := "id" + strconv.Itoa(i)
+			query.WriteString("$")
+			query.WriteString(name)
+			query.WriteString(": WorkItemID!")
+			variables[name] = id
+		}
+		query.WriteString(") {")
+		for i := range chunk {
+			alias := "w" + strconv.Itoa(i)
+			name := "id" + strconv.Itoa(i)
+			query.WriteString("\n  ")
+			query.WriteString(alias)
+			query.WriteString(": workItem(id: $")
+			query.WriteString(name)
+			query.WriteString(") {")
+			query.WriteString(workItemGraphQLFields)
+			query.WriteString("\n  }")
+		}
+		query.WriteString("\n}")
+
+		// GraphQL aliases produce a dynamic response shape, so decode into raw
+		// messages and then into the existing gqlWorkItem representation.
+		var raw map[string]json.RawMessage
+		if err := c.graphql(ctx, query.String(), variables, &raw); err != nil {
+			return nil, fmt.Errorf("batch read GitLab work items: %w", err)
+		}
+
+		for i, requestedID := range chunk {
+			alias := "w" + strconv.Itoa(i)
+			payload, ok := raw[alias]
+			if !ok || string(payload) == "null" {
+				continue
+			}
+			var item gqlWorkItem
+			if err := json.Unmarshal(payload, &item); err != nil {
+				return nil, fmt.Errorf("decode batched work item %s: %w", requestedID, err)
+			}
+			result[requestedID] = convertWorkItem(&item)
+		}
+	}
+
+	return result, nil
 }
 
 // GetByIID loads a work item from a namespace by its IID. For epics the

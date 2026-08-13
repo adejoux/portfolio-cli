@@ -127,9 +127,22 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		changes[c.ID] = c
 	}
 
-	// Reconcile linked work items against the actual GitLab state.
-	// This turns the previously push-only apply into a three-way sync:
-	// baseline vs local vs remote.
+	selectedRemoteIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if !opts.selected(item.ID) {
+			continue
+		}
+		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
+			selectedRemoteIDs = append(selectedRemoteIDs, ref.ID)
+		}
+	}
+	prefetchedRemote, err := client.GetMany(ctx, selectedRemoteIDs)
+	if err != nil {
+		return milestoneResult, fmt.Errorf("batch read remote work items: %w", err)
+	}
+
+	// Reconcile linked work items against the actual GitLab state using the
+	// prefetched batch instead of one GET per work item.
 	remoteItems := map[string]gitlabremote.WorkItem{}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
@@ -147,9 +160,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		if !linked || ref.ID == "" {
 			continue
 		}
-		remoteItem, err := client.Get(ctx, ref.ID)
-		if err != nil {
-			return ApplyResult{}, fmt.Errorf("read remote %s %s: %w", item.Kind, item.ID, err)
+		remoteItem, ok := prefetchedRemote[ref.ID]
+		if !ok {
+			return milestoneResult, fmt.Errorf("read remote %s %s: GitLab work item %s was not returned by batch query", item.Kind, item.ID, ref.ID)
 		}
 		remoteItems[item.ID] = remoteItem
 		prev, known := snapshot.Items[item.ID]
@@ -322,9 +335,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 		case ActionUpdate, ActionClose:
 			ref := item.Remotes[remoteName]
-			current, err := client.Get(ctx, ref.ID)
-			if err != nil {
-				return result, err
+			current, ok := remoteItems[item.ID]
+			if !ok {
+				return result, fmt.Errorf("remote work item %s was not prefetched for %s %s", ref.ID, item.Kind, item.ID)
 			}
 			add, remove := labelDiff(current.LabelIDs, labelIDs)
 			parent := parentID
