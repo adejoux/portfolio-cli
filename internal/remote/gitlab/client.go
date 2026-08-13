@@ -833,37 +833,49 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 }
 
 type UpdateInput struct {
-	Item           *domain.WorkItem
+	Title       *string
+	Description *string
+
 	ParentID       *string
 	AddLabelIDs    []string
 	RemoveLabelIDs []string
-	AssigneeIDs    []string
-	SetAssignees   bool
-	StateEvent     string
-	MilestoneID    *string
-	StatusID       *string
+
+	AssigneeIDs  []string
+	SetAssignees bool
+
+	StateEvent  string
+	MilestoneID *string
+	StatusID    *string
 }
 
-func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
-	q := `mutation UpdateWorkItem($input: WorkItemUpdateInput!) {
-      workItemUpdate(input: $input) {
-        workItem {` + workItemGraphQLFields + `
-        }
-        errors
-      }
-    }`
-	input := map[string]any{"id": remoteID, "title": in.Item.Title, "descriptionWidget": map[string]any{"description": in.Item.Description}}
+func buildWorkItemUpdateInput(remoteID string, in UpdateInput) map[string]any {
+	input := map[string]any{"id": remoteID}
+
+	if in.Title != nil {
+		input["title"] = *in.Title
+	}
+	if in.Description != nil {
+		input["descriptionWidget"] = map[string]any{"description": *in.Description}
+	}
 	if in.StateEvent != "" {
 		input["stateEvent"] = in.StateEvent
 	}
 	if in.ParentID != nil {
-		input["hierarchyWidget"] = map[string]any{"parentId": *in.ParentID}
 		if *in.ParentID == "" {
 			input["hierarchyWidget"] = map[string]any{"parentId": nil}
+		} else {
+			input["hierarchyWidget"] = map[string]any{"parentId": *in.ParentID}
 		}
 	}
 	if len(in.AddLabelIDs) > 0 || len(in.RemoveLabelIDs) > 0 {
-		input["labelsWidget"] = map[string]any{"addLabelIds": in.AddLabelIDs, "removeLabelIds": in.RemoveLabelIDs}
+		labels := map[string]any{}
+		if len(in.AddLabelIDs) > 0 {
+			labels["addLabelIds"] = in.AddLabelIDs
+		}
+		if len(in.RemoveLabelIDs) > 0 {
+			labels["removeLabelIds"] = in.RemoveLabelIDs
+		}
+		input["labelsWidget"] = labels
 	}
 	if in.SetAssignees {
 		input["assigneesWidget"] = map[string]any{"assigneeIds": in.AssigneeIDs}
@@ -878,6 +890,20 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 	if in.StatusID != nil && *in.StatusID != "" {
 		input["statusWidget"] = map[string]any{"statusId": *in.StatusID}
 	}
+	return input
+}
+
+func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
+	q := `mutation UpdateWorkItem($input: WorkItemUpdateInput!) {
+      workItemUpdate(input: $input) {
+        workItem {` + workItemGraphQLFields + `
+        }
+        errors
+      }
+    }`
+
+	input := buildWorkItemUpdateInput(remoteID, in)
+
 	var data struct {
 		WorkItemUpdate struct {
 			WorkItem *gqlWorkItem `json:"workItem"`

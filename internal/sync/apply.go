@@ -377,7 +377,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			if item.State == "closed" {
 				parent := parentID
-				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, StateEvent: "CLOSE", MilestoneID: &milestoneID, StatusID: &statusID})
+				remoteItem, err = client.Update(ctx, remoteItem.ID, gitlabremote.UpdateInput{ParentID: &parent, StateEvent: "CLOSE", MilestoneID: &milestoneID, StatusID: &statusID})
 				if err != nil {
 					return result, fmt.Errorf("close newly created %s %s: %w", item.Kind, item.ID, err)
 				}
@@ -394,7 +394,6 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				return result, fmt.Errorf("remote work item %s was not prefetched for %s %s", ref.ID, item.Kind, item.ID)
 			}
 			add, remove := labelDiff(current.LabelIDs, labelIDs)
-			parent := parentID
 			stateEvent := ""
 			if item.State == "closed" && !strings.EqualFold(current.State, "closed") {
 				stateEvent = "CLOSE"
@@ -402,12 +401,47 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if item.State != "closed" && strings.EqualFold(current.State, "closed") {
 				stateEvent = "REOPEN"
 			}
-			setAssignees := !sameStringsFold(item.Assignees, current.Assignees)
-			var statusIDPtr *string
-			if item.Kind == domain.KindIssue && !strings.EqualFold(strings.TrimSpace(item.Status), strings.TrimSpace(current.Status)) {
-				statusIDPtr = &statusID
+
+			update := gitlabremote.UpdateInput{
+				AddLabelIDs:    add,
+				RemoveLabelIDs: remove,
+				StateEvent:     stateEvent,
 			}
-			remoteItem, err := client.Update(ctx, ref.ID, gitlabremote.UpdateInput{Item: item, ParentID: &parent, AddLabelIDs: add, RemoveLabelIDs: remove, AssigneeIDs: assigneeIDs, SetAssignees: setAssignees, StateEvent: stateEvent, MilestoneID: &milestoneID, StatusID: statusIDPtr})
+
+			if item.Title != current.Title {
+				title := item.Title
+				update.Title = &title
+			}
+			if normalizeManagedDescription(item.Description) != normalizeManagedDescription(current.Description) {
+				description := item.Description
+				update.Description = &description
+			}
+
+			currentParent := strings.TrimSpace(current.ParentID)
+			if parentID != currentParent {
+				parent := parentID
+				update.ParentID = &parent
+			}
+
+			setAssignees := !sameStringsFold(item.Assignees, current.Assignees)
+			if setAssignees {
+				update.SetAssignees = true
+				update.AssigneeIDs = assigneeIDs
+			}
+
+			currentMilestone := strings.TrimSpace(current.MilestoneID)
+			desiredMilestone := strings.TrimSpace(milestoneID)
+			if !sameMilestoneID(currentMilestone, desiredMilestone) {
+				milestone := desiredMilestone
+				update.MilestoneID = &milestone
+			}
+
+			if item.Kind == domain.KindIssue && !strings.EqualFold(strings.TrimSpace(item.Status), strings.TrimSpace(current.Status)) {
+				status := statusID
+				update.StatusID = &status
+			}
+
+			remoteItem, err := client.Update(ctx, ref.ID, update)
 			if err != nil {
 				return result, fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
 			}
@@ -543,6 +577,23 @@ func remoteReference(kind domain.Kind, iid string) string {
 		return "&" + iid
 	}
 	return "#" + iid
+}
+
+func sameMilestoneID(current, desired string) bool {
+	current = strings.TrimSpace(current)
+	desired = strings.TrimSpace(desired)
+	if current == desired {
+		return true
+	}
+	// GraphQL commonly returns a Milestone global ID while local mapping stores
+	// the REST numeric ID. Treat both representations as the same milestone.
+	if desired != "" && current == "gid://gitlab/Milestone/"+desired {
+		return true
+	}
+	if current != "" && desired == "gid://gitlab/Milestone/"+current {
+		return true
+	}
+	return false
 }
 
 func labelDiff(current, desired []string) (add, remove []string) {

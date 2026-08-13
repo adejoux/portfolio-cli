@@ -1136,3 +1136,28 @@ level=DEBUG component=gitlab event=response_end request_id=17 http_status=500
 This also makes concurrent batch requests unambiguous. A response produced by
 this GitLab client cannot be logged without its corresponding request block
 having already been written.
+
+
+### Minimal patch-based WorkItem updates
+
+`workItemUpdate` no longer sends the complete local work item on every change.
+The sync applier now compares the prefetched GitLab state field by field and
+only adds changed inputs to the mutation.
+
+For example, renaming an epic and adding one label now produces an input
+equivalent to:
+
+```json
+{
+  "id": "gid://gitlab/WorkItem/134507",
+  "title": "orchestrator security",
+  "labelsWidget": {
+    "addLabelIds": ["gid://gitlab/GroupLabel/51142"]
+  }
+}
+```
+
+Unchanged `descriptionWidget`, `hierarchyWidget`, `milestoneWidget`,
+`assigneesWidget` and `statusWidget` are omitted. Empty label add/remove arrays
+are also omitted. A `null` parent or milestone is sent only when the local state
+actually requests clearing an existing remote relation.
