@@ -9,7 +9,7 @@ import (
 func TestDebugGraphQLHasDebugLevelPrefix(t *testing.T) {
 	var out bytes.Buffer
 	c := &Client{debug: true, debugOut: &out}
-	c.debugGraphQLRequest("query Test { __typename }", map[string]any{"x": 1})
+	c.debugGraphQLRequest("query Test { __typename }", map[string]any{"x": 1}, []byte(`{"query":"query Test { __typename }","variables":{"x":1}}`))
 	c.debugGraphQLResponse(500, []byte(`{"error":"boom"}`))
 
 	text := out.String()

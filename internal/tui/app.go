@@ -1607,8 +1607,18 @@ func (m Model) syncApplyCmd() tea.Cmd {
 	for id, p := range m.resolutions {
 		overrides[id] = p
 	}
+	debug := m.debug
+	debugOut := io.Discard
+	if m.logger != nil {
+		debugOut = m.logger.Writer()
+	}
 	return func() tea.Msg {
-		result, err := applier.Apply(context.Background(), remote, items, portfoliosync.ApplyOptions{ConflictPolicy: portfoliosync.ConflictFail, ConflictOverrides: overrides})
+		result, err := applier.Apply(context.Background(), remote, items, portfoliosync.ApplyOptions{
+			ConflictPolicy:    portfoliosync.ConflictFail,
+			ConflictOverrides: overrides,
+			DebugGraphQL:      debug,
+			DebugOut:          debugOut,
+		})
 		return syncApplyMsg{result: result, err: err}
 	}
 }
@@ -1620,9 +1630,18 @@ func (m Model) syncApplySelectedCmd(id string) tea.Cmd {
 	for itemID, p := range m.resolutions {
 		overrides[itemID] = p
 	}
+	debug := m.debug
+	debugOut := io.Discard
+	if m.logger != nil {
+		debugOut = m.logger.Writer()
+	}
 	return func() tea.Msg {
 		result, err := applier.Apply(context.Background(), remote, items, portfoliosync.ApplyOptions{
-			ConflictPolicy: portfoliosync.ConflictFail, ConflictOverrides: overrides, ItemIDs: []string{id},
+			ConflictPolicy:    portfoliosync.ConflictFail,
+			ConflictOverrides: overrides,
+			ItemIDs:           []string{id},
+			DebugGraphQL:      debug,
+			DebugOut:          debugOut,
 		})
 		return syncApplyMsg{result: result, selectedID: id, err: err}
 	}

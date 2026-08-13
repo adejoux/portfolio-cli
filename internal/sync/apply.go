@@ -96,7 +96,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	client.SetGraphQLDebug(opts.DebugGraphQL, opts.DebugOut)
+	// Preserve the GitLab package-level debug configuration inherited by the
+	// client unless this Apply call explicitly provides debug settings.
+	if opts.DebugGraphQL || opts.DebugOut != nil {
+		client.SetGraphQLDebug(opts.DebugGraphQL, opts.DebugOut)
+	}
 	resolvers := newResolverCache(client)
 
 	snapshot, err := a.store.Load(remoteName)

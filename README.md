@@ -1097,3 +1097,16 @@ visible whether the binary was actually started with `--debug`.
 ### Exact GitLab request payload logging
 
 With `portfolio tui --debug`, GitLab GraphQL and REST traces now include the exact JSON body passed to the HTTP request before `http.Do`. For GraphQL this is the full `{"query": "...", "variables": {...}}` envelope. Authentication headers are not logged.
+
+
+### Sync apply debug propagation fix
+
+The failing mutation path used by `sync apply` previously created a GitLab
+client that inherited TUI debug mode and then immediately disabled it with
+`SetGraphQLDebug(false, nil)` because `ApplyOptions.DebugGraphQL` defaults to
+false. This is why plan requests were visible while a failing update mutation
+could appear only as an INFO/ERROR line with no preceding request payload.
+
+Both global and per-item TUI apply commands now pass the active debug flag and
+log writer explicitly. The Applier also no longer overrides inherited GitLab
+debug settings unless the caller explicitly provides debug options.
