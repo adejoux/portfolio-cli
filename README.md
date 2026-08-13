@@ -1054,3 +1054,41 @@ portfolio tui --debug --log-file /tmp/portfolio-tui.log
 The log rotates at approximately 5 MiB (`tui.log.1`, `tui.log.2`). On a TUI
 error the status bar also displays the log path, making server-side errors such
 as a GitLab HTTP 500 easy to investigate after the operation.
+
+
+### Missing-baseline reconciliation after import
+
+A work item linked to GitLab but absent from the sync snapshot no longer becomes
+an automatic conflict when its fully materialized local and remote states are
+identical. This commonly occurs after recursive epic import, where child issues
+already match GitLab exactly.
+
+The rule is now:
+
+```text
+baseline missing + no field diff  -> NOOP / adopt current state as baseline
+baseline missing + field diff     -> CONFLICT
+```
+
+During `sync apply`, an identical unbaselined item is written to the sync
+snapshot without issuing a GitLab mutation. This prevents the same false
+conflict from reappearing on the next plan.
+
+
+### Debug log propagation fix
+
+`--debug` is now propagated into `RemotePlan` and `RemoteMilestonePlan`.
+Previously the TUI initialized the global GitLab debug sink correctly but the
+sync-plan path explicitly called those functions with `debug=false` and
+`io.Discard`, disabling request traces for that operation.
+
+Raw GitLab traces also carry an explicit `level=DEBUG` prefix, for example:
+
+```text
+level=DEBUG component=gitlab transport=graphql direction=request
+...
+level=DEBUG component=gitlab transport=graphql direction=response http_status=500
+```
+
+A startup line `level=DEBUG msg="debug logging enabled"` makes it immediately
+visible whether the binary was actually started with `--debug`.

@@ -171,7 +171,7 @@ func (c *Client) debugGraphQLRequest(query string, variables any) {
 	if out == nil {
 		out = os.Stderr
 	}
-	fmt.Fprintln(out, "\n--- GitLab GraphQL request ---")
+	fmt.Fprintln(out, "\nlevel=DEBUG component=gitlab transport=graphql direction=request")
 	fmt.Fprintln(out, strings.TrimSpace(query))
 	if variables != nil {
 		if raw, err := json.MarshalIndent(variables, "", "  "); err == nil {
@@ -179,7 +179,7 @@ func (c *Client) debugGraphQLRequest(query string, variables any) {
 			fmt.Fprintln(out, string(raw))
 		}
 	}
-	fmt.Fprintln(out, "--- end GraphQL request ---")
+	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=graphql direction=request_end")
 }
 
 func (c *Client) debugGraphQLResponse(status int, raw []byte) {
@@ -187,14 +187,14 @@ func (c *Client) debugGraphQLResponse(status int, raw []byte) {
 	if out == nil {
 		out = os.Stderr
 	}
-	fmt.Fprintf(out, "--- GitLab GraphQL response (HTTP %d) ---\n", status)
+	fmt.Fprintf(out, "level=DEBUG component=gitlab transport=graphql direction=response http_status=%d\n", status)
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, raw, "", "  ") == nil {
 		fmt.Fprintln(out, pretty.String())
 	} else {
 		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
 	}
-	fmt.Fprintln(out, "--- end GraphQL response ---")
+	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=graphql direction=response_end")
 }
 
 func (c *Client) debugRESTRequest(method, path string, body any) {
@@ -202,13 +202,13 @@ func (c *Client) debugRESTRequest(method, path string, body any) {
 	if out == nil {
 		out = io.Discard
 	}
-	fmt.Fprintf(out, "\n--- GitLab REST request %s %s ---\n", method, path)
+	fmt.Fprintf(out, "\nlevel=DEBUG component=gitlab transport=rest direction=request method=%s path=%q\n", method, path)
 	if body != nil {
 		if raw, err := json.MarshalIndent(body, "", "  "); err == nil {
 			fmt.Fprintln(out, string(raw))
 		}
 	}
-	fmt.Fprintln(out, "--- end GitLab REST request ---")
+	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=rest direction=request_end")
 }
 
 func (c *Client) debugRESTResponse(method, path string, status int, raw []byte) {
@@ -216,14 +216,14 @@ func (c *Client) debugRESTResponse(method, path string, status int, raw []byte) 
 	if out == nil {
 		out = io.Discard
 	}
-	fmt.Fprintf(out, "--- GitLab REST response %s %s (HTTP %d) ---\n", method, path, status)
+	fmt.Fprintf(out, "level=DEBUG component=gitlab transport=rest direction=response method=%s path=%q http_status=%d\n", method, path, status)
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, raw, "", "  ") == nil {
 		fmt.Fprintln(out, pretty.String())
 	} else {
 		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
 	}
-	fmt.Fprintln(out, "--- end GitLab REST response ---")
+	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=rest direction=response_end")
 }
 
 func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind domain.Kind) (string, error) {

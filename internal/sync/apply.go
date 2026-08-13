@@ -173,6 +173,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	}
 
 	remoteItems := map[string]gitlabremote.WorkItem{}
+	adoptBaseline := map[string]gitlabremote.WorkItem{}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
 			continue
@@ -205,7 +206,16 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		remoteItems[item.ID] = remoteItem
 
 		prev, known := snapshot.Items[item.ID]
-		action := reconcileAction(item, prev, known, remoteItem)
+		localState, remoteState := workItemStates(item, remoteItem, index)
+		diffs := DiffStates(localState, remoteState, item.Kind)
+		action := ActionNoop
+		if !known && len(diffs) == 0 {
+			// No baseline exists, but local and remote are already identical.
+			// Record the current remote state as the initial baseline during apply.
+			adoptBaseline[item.ID] = remoteItem
+		} else {
+			action = reconcileAction(item, prev, known, remoteItem)
+		}
 		if action == ActionConflict {
 			switch opts.conflictPolicyFor(item.ID) {
 			case ConflictRemote:
@@ -278,6 +288,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		change := changes[item.ID]
 		if change.Action == ActionNoop {
+			if remoteItem, ok := adoptBaseline[item.ID]; ok {
+				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+					return result, fmt.Errorf("adopt baseline for %s %s: %w", item.Kind, item.ID, err)
+				}
+			}
 			result.Skipped++
 			continue
 		}

@@ -299,7 +299,14 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		c.Local = &localState
 		c.RemoteState = &remoteState
 		c.Diffs = DiffStates(localState, remoteState, item.Kind)
-		c.Action = reconcileAction(item, prev, known, remoteItem)
+		if !known && len(c.Diffs) == 0 {
+			// A linked item can legitimately have no baseline yet, for example
+			// after recursive GitLab import. If both current states are identical,
+			// there is no conflict: treat the current state as an adoptable baseline.
+			c.Action = ActionNoop
+		} else {
+			c.Action = reconcileAction(item, prev, known, remoteItem)
+		}
 		switch c.Action {
 		case ActionPull, ActionConflict, ActionUpdate, ActionClose:
 			c.Fields = diffFieldNames(c.Diffs)

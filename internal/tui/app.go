@@ -109,6 +109,7 @@ type Model struct {
 	issueEpicFilter string
 
 	logger *tuilog.Logger
+	debug  bool
 }
 
 type row struct {
@@ -188,6 +189,9 @@ func Run(opts Options) error {
 	}
 	defer logger.Close()
 	logger.Info("TUI starting", "config", opts.ConfigPath, "remote", opts.Remote, "debug", opts.Debug, "log_file", logger.Path())
+	if opts.Debug {
+		logger.Debug("debug logging enabled", "gitlab_requests", true)
+	}
 	gitlabremote.SetDefaultDebug(opts.Debug, logger.Writer())
 	defer gitlabremote.SetDefaultDebug(false, nil)
 
@@ -226,6 +230,7 @@ func Run(opts Options) error {
 		markdownMode:     markdownMode,
 		markdownRenderer: NewMarkdownRenderer(),
 		logger:           logger,
+		debug:            opts.Debug,
 	}
 	m.styles = stylesFor(m.theme)
 	_, err = tea.NewProgram(m).Run()
@@ -1575,13 +1580,18 @@ func (m Model) syncPlanCmd() tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
 	milestones := append([]*domain.Milestone{}, m.milestones...)
+	debug := m.debug
+	debugOut := io.Discard
+	if m.logger != nil {
+		debugOut = m.logger.Writer()
+	}
 	return func() tea.Msg {
 		ctx := context.Background()
-		plan, err := portfoliosync.RemotePlan(ctx, cfg, remote, items, store, false, io.Discard)
+		plan, err := portfoliosync.RemotePlan(ctx, cfg, remote, items, store, debug, debugOut)
 		if err != nil {
 			return syncPlanMsg{err: err}
 		}
-		mchanges, err := portfoliosync.RemoteMilestonePlan(ctx, cfg, remote, milestones, store, false, io.Discard)
+		mchanges, err := portfoliosync.RemoteMilestonePlan(ctx, cfg, remote, milestones, store, debug, debugOut)
 		if err != nil {
 			return syncPlanMsg{err: err}
 		}
