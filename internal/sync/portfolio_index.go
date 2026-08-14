@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/example/portfolio-cli/internal/domain"
@@ -12,14 +13,21 @@ import (
 type PortfolioIndex struct {
 	remoteName string
 
-	itemsByID         map[string]*domain.WorkItem
-	itemsBySlug       map[string]*domain.WorkItem
-	itemsByTitle      map[string]*domain.WorkItem
-	itemsByRemoteID   map[string]*domain.WorkItem
-	milestonesByID    map[string]*domain.Milestone
-	milestonesBySlug  map[string]*domain.Milestone
-	milestonesByTitle map[string]*domain.Milestone
-	projectsByID      map[string]*domain.Project
+	itemsByID            map[string]*domain.WorkItem
+	itemsBySlug          map[string]*domain.WorkItem
+	itemsByTitle         map[string]*domain.WorkItem
+	itemsByRemoteID      map[string]*domain.WorkItem
+	milestonesByID       map[string]*domain.Milestone
+	milestonesBySlug     map[string]*domain.Milestone
+	milestonesByTitle    map[string]*domain.Milestone
+	projectsByID         map[string]*domain.Project
+	projectsByGitLabPath map[string]*domain.Project
+
+	itemsByProject   map[string][]*domain.WorkItem
+	itemsByMilestone map[string][]*domain.WorkItem
+	itemsByLabel     map[string][]*domain.WorkItem
+	itemsByAssignee  map[string][]*domain.WorkItem
+	itemsByRemoteIID map[string]*domain.WorkItem
 }
 
 func NewPortfolioIndex(
@@ -29,15 +37,21 @@ func NewPortfolioIndex(
 	remoteName string,
 ) *PortfolioIndex {
 	idx := &PortfolioIndex{
-		remoteName:        remoteName,
-		itemsByID:         make(map[string]*domain.WorkItem, len(items)),
-		itemsBySlug:       make(map[string]*domain.WorkItem, len(items)),
-		itemsByTitle:      make(map[string]*domain.WorkItem, len(items)),
-		itemsByRemoteID:   make(map[string]*domain.WorkItem, len(items)),
-		milestonesByID:    make(map[string]*domain.Milestone, len(milestones)),
-		milestonesBySlug:  make(map[string]*domain.Milestone, len(milestones)),
-		milestonesByTitle: make(map[string]*domain.Milestone, len(milestones)),
-		projectsByID:      make(map[string]*domain.Project, len(projects)),
+		remoteName:           remoteName,
+		itemsByID:            make(map[string]*domain.WorkItem, len(items)),
+		itemsBySlug:          make(map[string]*domain.WorkItem, len(items)),
+		itemsByTitle:         make(map[string]*domain.WorkItem, len(items)),
+		itemsByRemoteID:      make(map[string]*domain.WorkItem, len(items)),
+		milestonesByID:       make(map[string]*domain.Milestone, len(milestones)),
+		milestonesBySlug:     make(map[string]*domain.Milestone, len(milestones)),
+		milestonesByTitle:    make(map[string]*domain.Milestone, len(milestones)),
+		projectsByID:         make(map[string]*domain.Project, len(projects)),
+		projectsByGitLabPath: make(map[string]*domain.Project, len(projects)),
+		itemsByProject:       make(map[string][]*domain.WorkItem),
+		itemsByMilestone:     make(map[string][]*domain.WorkItem),
+		itemsByLabel:         make(map[string][]*domain.WorkItem),
+		itemsByAssignee:      make(map[string][]*domain.WorkItem),
+		itemsByRemoteIID:     make(map[string]*domain.WorkItem),
 	}
 
 	for _, item := range items {
@@ -47,8 +61,35 @@ func NewPortfolioIndex(
 		idx.itemsByID[item.ID] = item
 		putFirst(idx.itemsBySlug, item.Slug, item)
 		putFirst(idx.itemsByTitle, normalizeIndexKey(item.Title), item)
-		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
-			idx.itemsByRemoteID[ref.ID] = item
+		if ref, ok := item.Remotes[remoteName]; ok {
+			if strings.TrimSpace(ref.ID) != "" {
+				idx.itemsByRemoteID[ref.ID] = item
+			}
+			if strings.TrimSpace(ref.IID) != "" {
+				key := strings.TrimSpace(ref.IID)
+				if item.Kind == domain.KindIssue {
+					key = strings.TrimSpace(item.Project) + ":" + key
+				}
+				idx.itemsByRemoteIID[key] = item
+			}
+		}
+		if project := strings.TrimSpace(item.Project); project != "" {
+			idx.itemsByProject[project] = append(idx.itemsByProject[project], item)
+		}
+		if milestone := normalizeIndexKey(item.Milestone); milestone != "" {
+			idx.itemsByMilestone[milestone] = append(idx.itemsByMilestone[milestone], item)
+		}
+		for _, label := range item.Labels {
+			key := normalizeIndexKey(label)
+			if key != "" {
+				idx.itemsByLabel[key] = append(idx.itemsByLabel[key], item)
+			}
+		}
+		for _, assignee := range item.Assignees {
+			key := normalizeIndexKey(strings.TrimPrefix(assignee, "@"))
+			if key != "" {
+				idx.itemsByAssignee[key] = append(idx.itemsByAssignee[key], item)
+			}
 		}
 	}
 
@@ -66,6 +107,9 @@ func NewPortfolioIndex(
 			continue
 		}
 		idx.projectsByID[project.ID] = project
+		if path := strings.TrimSpace(project.GitLab.Path); path != "" {
+			putFirst(idx.projectsByGitLabPath, path, project)
+		}
 	}
 
 	return idx
@@ -149,4 +193,54 @@ func (idx *PortfolioIndex) MilestoneTitle(ref string) string {
 
 func (idx *PortfolioIndex) Project(id string) *domain.Project {
 	return idx.projectsByID[strings.TrimSpace(id)]
+}
+
+func (idx *PortfolioIndex) ProjectByGitLabPath(path string) *domain.Project {
+	return idx.projectsByGitLabPath[strings.TrimSpace(path)]
+}
+
+func (idx *PortfolioIndex) ItemByRemoteIID(projectID, iid string, kind domain.Kind) *domain.WorkItem {
+	iid = strings.TrimSpace(iid)
+	if iid == "" {
+		return nil
+	}
+	key := iid
+	if kind == domain.KindIssue {
+		key = strings.TrimSpace(projectID) + ":" + iid
+	}
+	return idx.itemsByRemoteIID[key]
+}
+
+func (idx *PortfolioIndex) ItemsByProject(projectID string) []*domain.WorkItem {
+	return append([]*domain.WorkItem(nil), idx.itemsByProject[strings.TrimSpace(projectID)]...)
+}
+
+func (idx *PortfolioIndex) ItemsByMilestone(ref string) []*domain.WorkItem {
+	return append([]*domain.WorkItem(nil), idx.itemsByMilestone[normalizeIndexKey(ref)]...)
+}
+
+func (idx *PortfolioIndex) ItemsByLabel(label string) []*domain.WorkItem {
+	return append([]*domain.WorkItem(nil), idx.itemsByLabel[normalizeIndexKey(label)]...)
+}
+
+func (idx *PortfolioIndex) ItemsByAssignee(assignee string) []*domain.WorkItem {
+	return append([]*domain.WorkItem(nil), idx.itemsByAssignee[normalizeIndexKey(strings.TrimPrefix(assignee, "@"))]...)
+}
+
+func (idx *PortfolioIndex) Labels() []string {
+	labels := make([]string, 0, len(idx.itemsByLabel))
+	for label := range idx.itemsByLabel {
+		labels = append(labels, label)
+	}
+	sort.Strings(labels)
+	return labels
+}
+
+func (idx *PortfolioIndex) Assignees() []string {
+	assignees := make([]string, 0, len(idx.itemsByAssignee))
+	for assignee := range idx.itemsByAssignee {
+		assignees = append(assignees, assignee)
+	}
+	sort.Strings(assignees)
+	return assignees
 }

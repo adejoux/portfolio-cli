@@ -1244,3 +1244,132 @@ GitLab client, caches the result, and supports the schema variants `status`,
 
 This fixes GitLab instances returning errors such as `Field statusId is not
 defined by type WorkItemWidgetStatusInput`.
+
+
+### Recent GitLab issue and epic import browser
+
+The TUI import flow now mirrors the milestone list experience for work items.
+
+From **Issues**, press `i` to load the 50 newest issues across every local
+project mapped to the active GitLab remote. Each mapped project is queried for
+its newest issues, the results are merged, sorted globally by `created_at`
+descending and trimmed to 50 entries.
+
+From **Epics**, press `i` to load the 30 newest epics directly in the configured
+`group_path`, newest first. Descendant groups are excluded because epic IIDs
+are namespace-local and the importer resolves the selected IID against the
+configured group.
+
+The browser shows the GitLab reference, creation date, project for issues,
+title, and a `✓` marker when the object is already linked locally. `Enter`
+imports a new object or refreshes an already imported one from GitLab. `/`
+filters by title, IID, state or project. Epic import is recursive by default;
+`c` toggles descendant import before pressing `Enter`.
+
+The list uses lightweight REST summary endpoints only for discovery. The
+selected issue or epic is still imported through the existing Work Item GraphQL
+importer so labels, assignees, hierarchy, milestone and status behavior remains
+centralized.
+
+
+### GraphQL discovery for recent imports
+
+Recent issue/epic discovery is now performed with one lightweight group-level
+GraphQL Work Item query instead of one REST request per mapped project. The
+query requests only `id`, `iid`, `title`, `state`, `createdAt`,
+`workItemType.name`, and `namespace.fullPath`, with `CREATED_DESC` ordering.
+
+Issues returned for projects outside the local portfolio are discarded by
+matching `namespace.fullPath` against locally mapped GitLab project paths.
+Epics use the same group-level Work Item query with the `EPIC` type. The
+selected row is still passed to the existing full importer.
+
+No widgets are requested by the browser query, specifically to avoid the
+GraphQL complexity problems encountered by synchronization batches.
+
+
+### GitLab project cache, import picker and path completion
+
+Project discovery is cached for the TUI session. The first Project create/edit
+form or Project import opens a lazy GitLab group-project load. GitLab's group
+projects endpoint is paginated with `include_subgroups=true`, so projects in
+descendant subgroups are included without recursively issuing one request per
+subgroup.
+
+`i` in **Projects** opens a searchable browser of cached GitLab projects:
+
+```text
+Import GitLab project
+
+Search: backend
+
+✓ platform/backend/api
+  platform/backend/worker
+  platform/frontend/web
+```
+
+`✓` marks projects already mapped locally; `Enter` refreshes those or imports a
+new project.
+
+The same cache feeds `GitLab path` in Project create/edit forms. It is a normal
+Bubbles text input with whole-path completion. Candidates include complete
+GitLab paths plus useful namespace prefixes such as `platform/` and
+`platform/backend/`. Accepting a prefix leaves the field focused so a new path
+can be completed manually.
+
+If GitLab project discovery is unavailable, create/edit still opens and falls
+back to local project/group-path candidates. Import requires the remote list and
+reports the GitLab error instead.
+
+
+### Doctor
+
+`portfolio doctor` validates the local storage configuration, GitLab remote,
+GraphQL introspection, every GraphQL operation currently used by the GitLab
+client, mutation input capabilities, and the dynamically selected status-widget
+input field.
+
+```bash
+portfolio doctor --remote gitlab-main
+portfolio doctor --remote gitlab-main --full
+portfolio doctor --remote gitlab-main --graphql
+portfolio doctor --remote gitlab-main --full --json
+```
+
+`--full` adds safe read-only runtime probes for recent ISSUE/EPIC Work Items and
+allowed statuses. Mutations are never executed by Doctor. Create/update support
+is checked through schema introspection instead.
+
+The GraphQL checks currently cover the operations used by the client:
+`WorkItemTypes`, `WorkItem`, `WorkItemByIID`, `WorkItemChildren`,
+`CreateWorkItem`, `UpdateWorkItem`, `AllowedStatuses`, and
+`RecentGroupWorkItems`, plus their required create/update input fields.
+
+The status capability accepts the schema variants already supported by the
+runtime (`status`, `statusId`, or legacy `name`) and reports which adapter field
+will be used.
+
+`--json` emits a stable machine-readable report suitable for CI. A report with
+a blocking error returns a non-zero command result; warnings do not make the
+report unhealthy.
+
+
+### Portfolio index, progressive import pagination and GraphQL registry
+
+The TUI now builds one generalized `PortfolioIndex` whenever local data is
+loaded. In addition to ID/slug/title lookup, the index covers project, GitLab
+project path, milestone, label, assignee, remote ID and remote IID. TUI
+autocomplete and GitLab import matching reuse this index instead of repeatedly
+scanning all local items.
+
+Recent ISSUE/EPIC import uses GraphQL cursor pagination. The first page remains
+small (50 issues or 30 epics). When the cursor reaches the last five visible
+rows, the next page is fetched with `after: endCursor` and appended without
+resetting selection. The browser shows whether more data is available.
+
+All named GraphQL operations are now registered in
+`internal/remote/gitlab/operations.go`. Runtime queries and Doctor share the
+same operation names/documents/schema requirements. This includes read, create,
+update, status introspection, recent Work Items and both summary/detail batch
+operations. Doctor iterates the registry instead of maintaining a second hard
+coded operation list.

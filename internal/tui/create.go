@@ -36,18 +36,19 @@ type createOption struct {
 }
 
 type createField struct {
-	Key         string
-	Label       string
-	Kind        createFieldKind
-	Value       string
-	Options     []createOption
-	Selected    int
-	Required    bool
-	Hint        string
-	Input       textinput.Model
-	Candidates  []string
-	Suggestions []string
-	SuggestPos  int
+	Key             string
+	Label           string
+	Kind            createFieldKind
+	Value           string
+	Options         []createOption
+	Selected        int
+	Required        bool
+	Hint            string
+	Input           textinput.Model
+	Candidates      []string
+	Suggestions     []string
+	SuggestPos      int
+	CompletionWhole bool
 }
 
 type pickerState struct {
@@ -275,7 +276,7 @@ func (m Model) newProjectForm() *createForm {
 			{Key: "name", Label: "Name", Kind: createText, Required: true, Hint: "Project display name"},
 			{Key: "id", Label: "ID", Kind: createText, Hint: "optional; generated from name"},
 			selectField("remote", "GitLab remote", remotes, m.remote, false),
-			{Key: "gitlab_path", Label: "GitLab path", Kind: createText, Hint: "group/subgroup/project"},
+			pathCompletionField("gitlab_path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
 			selectField("issue_template", "Issue template", templates, "", false),
 			completionField("labels", "Default labels", "comma-separated", m.localLabelCandidates()),
 			completionField("assignees", "Default assignees", "comma-separated usernames", m.localAssigneeCandidates()),
@@ -295,8 +296,68 @@ func completionField(key, label, hint string, candidates []string) createField {
 	}
 }
 
+func pathCompletionField(key, label, hint string, candidates []string) createField {
+	return createField{
+		Key:             key,
+		Label:           label,
+		Kind:            createCompletion,
+		Hint:            hint,
+		Candidates:      candidates,
+		CompletionWhole: true,
+	}
+}
+
+func (m Model) projectPathCandidates() []string {
+	seen := map[string]string{}
+	add := func(path string, includePrefixes bool) {
+		path = strings.TrimSpace(strings.Trim(path, "/"))
+		if path == "" {
+			return
+		}
+		seen[strings.ToLower(path)] = path
+		if !includePrefixes {
+			return
+		}
+		parts := strings.Split(path, "/")
+		for i := 1; i < len(parts); i++ {
+			prefix := strings.Join(parts[:i], "/") + "/"
+			key := strings.ToLower(prefix)
+			if _, ok := seen[key]; !ok {
+				seen[key] = prefix
+			}
+		}
+	}
+	for _, project := range m.gitlabProjects {
+		add(project.PathWithNamespace, true)
+	}
+	for _, project := range m.projects {
+		add(project.GitLab.Path, true)
+	}
+	if remoteCfg, ok := m.cfg.Remotes[m.remote]; ok {
+		group := strings.TrimSpace(strings.Trim(remoteCfg.GroupPath, "/"))
+		if group != "" {
+			seen[strings.ToLower(group+"/")] = group + "/"
+		}
+	}
+	out := sortedCandidateValues(seen)
+	sort.SliceStable(out, func(i, j int) bool {
+		// Prefixes first when one is the parent of another, then lexical.
+		li, lj := strings.ToLower(out[i]), strings.ToLower(out[j])
+		if strings.HasPrefix(lj, li) != strings.HasPrefix(li, lj) {
+			return strings.HasPrefix(lj, li)
+		}
+		return li < lj
+	})
+	return out
+}
+
 func (m Model) localLabelCandidates() []string {
 	seen := map[string]string{}
+	if m.portfolioIndex != nil {
+		for _, label := range m.portfolioIndex.Labels() {
+			seen[strings.ToLower(label)] = label
+		}
+	}
 	add := func(values []string) {
 		for _, value := range values {
 			value = strings.TrimSpace(value)
@@ -323,6 +384,11 @@ func (m Model) localLabelCandidates() []string {
 
 func (m Model) localAssigneeCandidates() []string {
 	seen := map[string]string{}
+	if m.portfolioIndex != nil {
+		for _, assignee := range m.portfolioIndex.Assignees() {
+			seen[strings.ToLower(assignee)] = assignee
+		}
+	}
 	add := func(values []string) {
 		for _, value := range values {
 			value = strings.TrimSpace(strings.TrimPrefix(value, "@"))
@@ -365,6 +431,9 @@ func refreshCompletion(field *createField) {
 	}
 	value := field.Input.Value()
 	token := currentCompletionToken(value)
+	if field.CompletionWhole {
+		token = strings.TrimSpace(value)
+	}
 	field.Suggestions = field.Suggestions[:0]
 	if token == "" {
 		field.SuggestPos = 0
@@ -378,6 +447,9 @@ func refreshCompletion(field *createField) {
 	var matches []ranked
 	tokenLower := strings.ToLower(token)
 	used := completionValuesBeforeCurrent(value)
+	if field.CompletionWhole {
+		used = map[string]struct{}{}
+	}
 	for _, candidate := range field.Candidates {
 		if _, exists := used[strings.ToLower(candidate)]; exists {
 			continue
@@ -443,10 +515,12 @@ func acceptCompletion(field *createField) bool {
 	selected := field.Suggestions[field.SuggestPos]
 	value := field.Input.Value()
 	prefix := ""
-	if i := strings.LastIndex(value, ","); i >= 0 {
-		prefix = strings.TrimSpace(value[:i+1])
-		if prefix != "" {
-			prefix += " "
+	if !field.CompletionWhole {
+		if i := strings.LastIndex(value, ","); i >= 0 {
+			prefix = strings.TrimSpace(value[:i+1])
+			if prefix != "" {
+				prefix += " "
+			}
 		}
 	}
 	field.Input.SetValue(prefix + selected)

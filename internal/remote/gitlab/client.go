@@ -343,7 +343,7 @@ func (c *Client) debugRESTResponse(method, path string, status int, raw []byte) 
 }
 
 func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind domain.Kind) (string, error) {
-	const q = `query WorkItemTypes($path: ID!) { namespace(fullPath: $path) { workItemTypes { nodes { id name } } } }`
+	q := operationDocument(OpWorkItemTypes)
 	var data struct {
 		Namespace *struct {
 			WorkItemTypes struct {
@@ -370,21 +370,7 @@ func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind 
 }
 
 func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
-	const q = `query WorkItem($id: WorkItemID!) {
-      workItem(id: $id) {
-        id iid title state createdAt updatedAt webUrl
-        namespace { fullPath }
-        workItemType { name }
-        widgets {
-          ... on WorkItemWidgetDescription { description }
-          ... on WorkItemWidgetLabels { labels { nodes { id title } } }
-          ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
-          ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
-          ... on WorkItemWidgetMilestone { milestone { id title } }
-          ... on WorkItemWidgetStatus { status { id name } }
-        }
-      }
-    }`
+	q := operationDocument(OpWorkItem)
 	var data struct {
 		WorkItem *gqlWorkItem `json:"workItem"`
 	}
@@ -427,7 +413,9 @@ const workItemGraphQLFields = `
 
 func buildWorkItemBatchQuery(ids []string, fields string) (string, map[string]any) {
 	var query strings.Builder
-	query.WriteString("query WorkItemsBatch(")
+	query.WriteString("query ")
+	query.WriteString(string(batchOperationName(fields)))
+	query.WriteString("(")
 	variables := make(map[string]any, len(ids))
 	for i, id := range ids {
 		if i > 0 {
@@ -610,22 +598,7 @@ func (c *Client) GetMany(ctx context.Context, ids []string) (map[string]WorkItem
 // namespace is the configured group_path; for issues it is the GitLab project
 // full path.
 func (c *Client) GetByIID(ctx context.Context, namespacePath, iid string) (WorkItem, error) {
-	const q = `query WorkItemByIID($path: ID!, $iid: String!) {
-      namespace(fullPath: $path) {
-        workItem(iid: $iid) {
-          id iid title state createdAt updatedAt webUrl
-          workItemType { name }
-          widgets {
-            ... on WorkItemWidgetDescription { description }
-            ... on WorkItemWidgetLabels { labels { nodes { id title } } }
-            ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
-            ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
-            ... on WorkItemWidgetMilestone { milestone { id title } }
-          ... on WorkItemWidgetStatus { status { id name } }
-          }
-        }
-      }
-    }`
+	q := operationDocument(OpWorkItemByIID)
 	var data struct {
 		Namespace *struct {
 			WorkItem *gqlWorkItem `json:"workItem"`
@@ -725,18 +698,7 @@ func convertWorkItem(raw *gqlWorkItem) WorkItem {
 // Children returns all direct child work item IDs, following the GraphQL
 // connection pagination used by the hierarchy widget.
 func (c *Client) Children(ctx context.Context, id string) ([]string, error) {
-	const q = `query WorkItemChildren($id: WorkItemID!, $after: String) {
-      workItem(id: $id) {
-        widgets {
-          ... on WorkItemWidgetHierarchy {
-            children(first: 100, after: $after) {
-              nodes { id }
-              pageInfo { hasNextPage endCursor }
-            }
-          }
-        }
-      }
-    }`
+	q := operationDocument(OpWorkItemChildren)
 	var out []string
 	var after any
 	for {
@@ -798,13 +760,7 @@ func buildWorkItemCreateInput(in CreateInput) map[string]any {
 }
 
 func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
-	q := `mutation CreateWorkItem($input: WorkItemCreateInput!) {
-      workItemCreate(input: $input) {
-        workItem {` + workItemGraphQLFields + `
-        }
-        errors
-      }
-    }`
+	q := operationDocument(OpCreateWorkItem)
 	input := map[string]any{"namespacePath": in.NamespacePath, "workItemTypeId": in.TypeID, "title": in.Item.Title}
 	input["descriptionWidget"] = map[string]any{"description": in.Item.Description}
 	if in.ParentID != "" {
@@ -915,20 +871,7 @@ func (c *Client) statusWidgetInputField(ctx context.Context) (string, error) {
 		return c.statusInputField, nil
 	}
 
-	const q = `query WorkItemStatusInputSchema {
-      updateInput: __type(name: "WorkItemUpdateInput") {
-        inputFields {
-          name
-          type { kind name ofType { kind name } }
-        }
-      }
-      widgetStatusInput: __type(name: "WorkItemWidgetStatusInput") {
-        inputFields { name }
-      }
-      legacyStatusInput: __type(name: "StatusInput") {
-        inputFields { name }
-      }
-    }`
+	q := operationDocument(OpStatusInputSchema)
 
 	var data struct {
 		UpdateInput *struct {
@@ -1015,13 +958,7 @@ func chooseStatusInputField(fields []statusInputField) string {
 }
 
 func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
-	q := `mutation UpdateWorkItem($input: WorkItemUpdateInput!) {
-      workItemUpdate(input: $input) {
-        workItem {` + workItemGraphQLFields + `
-        }
-        errors
-      }
-    }`
+	q := operationDocument(OpUpdateWorkItem)
 
 	input := buildWorkItemUpdateInput(remoteID, in)
 	if in.StatusID != nil && strings.TrimSpace(*in.StatusID) != "" {
@@ -1057,11 +994,7 @@ type WorkItemStatus struct {
 }
 
 func (c *Client) AllowedStatuses(ctx context.Context) ([]WorkItemStatus, error) {
-	const q = `query AllowedStatuses {
-      workItemAllowedStatuses(first: 100) {
-        nodes { id name category }
-      }
-    }`
+	q := operationDocument(OpAllowedStatuses)
 	var data struct {
 		Statuses struct {
 			Nodes []WorkItemStatus `json:"nodes"`
@@ -1207,6 +1140,157 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	return nil
 }
 
+type RecentIssue struct {
+	ID        int       `json:"id"`
+	IID       int       `json:"iid"`
+	Title     string    `json:"title"`
+	State     string    `json:"state"`
+	WebURL    string    `json:"web_url"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type RecentEpic struct {
+	ID         int       `json:"id"`
+	WorkItemID int       `json:"work_item_id"`
+	IID        int       `json:"iid"`
+	Title      string    `json:"title"`
+	State      string    `json:"state"`
+	WebURL     string    `json:"web_url"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// RecentIssues returns the newest issues of one mapped project. The REST list
+// endpoint is intentionally used here because the import browser only needs
+// summary metadata; the selected item is still imported through WorkItem
+// GraphQL so the canonical work-item widgets are preserved.
+// RecentWorkItem is the lightweight summary used by the TUI import browser.
+// Listing intentionally avoids widgets to keep GraphQL complexity low.
+type RecentWorkItem struct {
+	ID            string
+	IID           string
+	Title         string
+	State         string
+	CreatedAt     time.Time
+	NamespacePath string
+	Type          string
+}
+
+type RecentWorkItemPage struct {
+	Items       []RecentWorkItem
+	HasNextPage bool
+	EndCursor   string
+}
+
+func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind string, limit int, after string) (RecentWorkItemPage, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	if groupPath == "" {
+		return RecentWorkItemPage{}, fmt.Errorf("GitLab group path is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	workItemType := strings.ToUpper(strings.TrimSpace(kind))
+	if workItemType != "ISSUE" && workItemType != "EPIC" {
+		return RecentWorkItemPage{}, fmt.Errorf("unsupported recent work item type %q", kind)
+	}
+
+	var data struct {
+		Group *struct {
+			WorkItems struct {
+				Nodes []struct {
+					ID           string    `json:"id"`
+					IID          string    `json:"iid"`
+					Title        string    `json:"title"`
+					State        string    `json:"state"`
+					CreatedAt    time.Time `json:"createdAt"`
+					WorkItemType *struct {
+						Name string `json:"name"`
+					} `json:"workItemType"`
+					Namespace *struct {
+						FullPath string `json:"fullPath"`
+					} `json:"namespace"`
+				} `json:"nodes"`
+				PageInfo struct {
+					HasNextPage bool    `json:"hasNextPage"`
+					EndCursor   *string `json:"endCursor"`
+				} `json:"pageInfo"`
+			} `json:"workItems"`
+		} `json:"group"`
+	}
+	var afterValue any
+	if strings.TrimSpace(after) != "" {
+		afterValue = after
+	}
+	vars := map[string]any{
+		"groupPath": groupPath,
+		"types":     []string{workItemType},
+		"first":     limit,
+		"after":     afterValue,
+	}
+	if err := c.graphql(ctx, operationDocument(OpRecentGroupWorkItems), vars, &data); err != nil {
+		return RecentWorkItemPage{}, err
+	}
+	if data.Group == nil {
+		return RecentWorkItemPage{}, fmt.Errorf("GitLab group %q was not found or is not accessible", groupPath)
+	}
+
+	page := RecentWorkItemPage{HasNextPage: data.Group.WorkItems.PageInfo.HasNextPage}
+	if data.Group.WorkItems.PageInfo.EndCursor != nil {
+		page.EndCursor = *data.Group.WorkItems.PageInfo.EndCursor
+	}
+	page.Items = make([]RecentWorkItem, 0, len(data.Group.WorkItems.Nodes))
+	for _, node := range data.Group.WorkItems.Nodes {
+		item := RecentWorkItem{
+			ID: node.ID, IID: node.IID, Title: node.Title, State: node.State,
+			CreatedAt: node.CreatedAt, Type: workItemType,
+		}
+		if node.WorkItemType != nil && node.WorkItemType.Name != "" {
+			item.Type = node.WorkItemType.Name
+		}
+		if node.Namespace != nil {
+			item.NamespacePath = node.Namespace.FullPath
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, nil
+}
+
+func (c *Client) RecentGroupWorkItems(ctx context.Context, groupPath, kind string, limit int) ([]RecentWorkItem, error) {
+	page, err := c.RecentGroupWorkItemsPage(ctx, groupPath, kind, limit, "")
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// RecentIssues and RecentEpics are retained as small compatibility wrappers for
+// callers outside the TUI. Discovery itself is now GraphQL-first.
+func (c *Client) RecentIssues(ctx context.Context, groupPath string, limit int) ([]RecentIssue, error) {
+	items, err := c.RecentGroupWorkItems(ctx, groupPath, "ISSUE", limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RecentIssue, 0, len(items))
+	for _, item := range items {
+		iid, _ := strconv.Atoi(item.IID)
+		out = append(out, RecentIssue{IID: iid, Title: item.Title, State: item.State, CreatedAt: item.CreatedAt})
+	}
+	return out, nil
+}
+
+func (c *Client) RecentEpics(ctx context.Context, groupPath string, limit int) ([]RecentEpic, error) {
+	items, err := c.RecentGroupWorkItems(ctx, groupPath, "EPIC", limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RecentEpic, 0, len(items))
+	for _, item := range items {
+		iid, _ := strconv.Atoi(item.IID)
+		out = append(out, RecentEpic{IID: iid, Title: item.Title, State: item.State, CreatedAt: item.CreatedAt})
+	}
+	return out, nil
+}
+
 type Project struct {
 	ID                int    `json:"id"`
 	Name              string `json:"name"`
@@ -1214,6 +1298,33 @@ type Project struct {
 	PathWithNamespace string `json:"path_with_namespace"`
 	Description       string `json:"description"`
 	WebURL            string `json:"web_url"`
+}
+
+// ListGroupProjects returns all projects below a group, including projects in
+// descendant subgroups. The group-project endpoint is used here because it is
+// the GitLab API that provides recursive namespace enumeration directly.
+func (c *Client) ListGroupProjects(ctx context.Context, groupPath string) ([]Project, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	if groupPath == "" {
+		return nil, fmt.Errorf("GitLab group path is required")
+	}
+	const perPage = 100
+	var all []Project
+	for page := 1; ; page++ {
+		path := fmt.Sprintf(
+			"/api/v4/groups/%s/projects?include_subgroups=true&with_shared=false&order_by=path&sort=asc&per_page=%d&page=%d",
+			url.PathEscape(groupPath), perPage, page,
+		)
+		var batch []Project
+		if err := c.restJSON(ctx, http.MethodGet, path, nil, &batch); err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (c *Client) GetProject(ctx context.Context, projectPath string) (Project, error) {

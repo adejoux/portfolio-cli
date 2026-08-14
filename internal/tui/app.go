@@ -65,10 +65,11 @@ type Model struct {
 	applier       *portfoliosync.Applier
 	itemService   *service.Service
 
-	epics      []*domain.WorkItem
-	issues     []*domain.WorkItem
-	projects   []*domain.Project
-	milestones []*domain.Milestone
+	epics          []*domain.WorkItem
+	issues         []*domain.WorkItem
+	projects       []*domain.Project
+	milestones     []*domain.Milestone
+	portfolioIndex *portfoliosync.PortfolioIndex
 
 	page         Page
 	rows         []row
@@ -99,6 +100,12 @@ type Model struct {
 	selectAfterLoad string
 
 	milestoneImport *milestoneImportModel
+	workItemImport  *workItemImportModel
+	projectImport   *projectImportModel
+
+	gitlabProjects     []gitlabremote.Project
+	projectCacheLoaded bool
+	pendingProjectForm string
 
 	boardMilestone string
 	boardColumn    int
@@ -154,6 +161,76 @@ type milestoneImportedMsg struct {
 	id    string
 	title string
 	err   error
+}
+
+type workItemImportEntry struct {
+	Kind        domain.Kind
+	IID         string
+	Title       string
+	State       string
+	ProjectID   string
+	Project     string
+	ProjectPath string
+	CreatedAt   time.Time
+	Imported    bool
+	LocalID     string
+}
+
+type workItemImportModel struct {
+	Kind         domain.Kind
+	Items        []workItemImportEntry
+	Visible      []int
+	Cursor       int
+	Query        string
+	Searching    bool
+	WithChildren bool
+
+	HasNextPage bool
+	EndCursor   string
+	LoadingMore bool
+}
+
+type workItemImportListMsg struct {
+	kind        domain.Kind
+	items       []workItemImportEntry
+	hasNextPage bool
+	endCursor   string
+	appendPage  bool
+	err         error
+}
+
+type workItemImportedMsg struct {
+	id        string
+	title     string
+	kind      domain.Kind
+	refreshed bool
+	err       error
+}
+
+type projectImportEntry struct {
+	Remote   gitlabremote.Project
+	Imported bool
+	LocalID  string
+}
+
+type projectImportModel struct {
+	Items     []projectImportEntry
+	Visible   []int
+	Cursor    int
+	Query     string
+	Searching bool
+}
+
+type projectCacheMsg struct {
+	projects []gitlabremote.Project
+	err      error
+}
+
+type projectImportedMsg struct {
+	id        string
+	title     string
+	refreshed bool
+	err       error
 }
 
 type boardStatusesMsg struct {
@@ -275,6 +352,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.epics, m.issues, m.projects, m.milestones = msg.epics, msg.issues, msg.projects, msg.milestones
+		allItems := make([]*domain.WorkItem, 0, len(m.epics)+len(m.issues))
+		allItems = append(allItems, m.epics...)
+		allItems = append(allItems, m.issues...)
+		m.portfolioIndex = portfoliosync.NewPortfolioIndex(allItems, m.milestones, m.projects, m.remote)
 		m.status = fmt.Sprintf("Loaded %d epics, %d issues, %d milestones", len(m.epics), len(m.issues), len(m.milestones))
 		m.err = nil
 		m.rebuildRows()
@@ -370,6 +451,136 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.logInfo("edit completed", "kind", msg.Kind, "id", msg.ID, "title", msg.Title)
 		m.status = fmt.Sprintf("Updated %s %s", msg.Kind, msg.Title)
 		return m, m.loadCmd()
+	case projectCacheMsg:
+		m.busy = false
+		action := m.pendingProjectForm
+		m.pendingProjectForm = ""
+		if msg.err != nil {
+			if action == "new" {
+				form := m.newProjectForm()
+				m.createForm = form
+				_ = prepareCreateForm(form)
+				m.err = nil
+				m.status = "GitLab project cache unavailable; using local path completion"
+				return m, nil
+			}
+			if action == "edit" {
+				form, err := m.newContextualEditForm()
+				if err != nil {
+					m.err = err
+					m.status = "Cannot edit project"
+					return m, nil
+				}
+				m.createForm = form
+				_ = prepareCreateForm(form)
+				m.err = nil
+				m.status = "GitLab project cache unavailable; using local path completion"
+				return m, nil
+			}
+			m.err = msg.err
+			m.status = "Could not load GitLab projects"
+			return m, nil
+		}
+		m.gitlabProjects = msg.projects
+		m.projectCacheLoaded = true
+		m.err = nil
+
+		switch action {
+		case "import":
+			m.openProjectImportBrowser()
+			m.status = fmt.Sprintf("Loaded %d GitLab projects", len(msg.projects))
+		case "new":
+			form := m.newProjectForm()
+			m.createForm = form
+			_ = prepareCreateForm(form)
+			m.status = form.Title
+		case "edit":
+			form, err := m.newContextualEditForm()
+			if err != nil {
+				m.err = err
+				m.status = "Cannot edit project"
+				return m, nil
+			}
+			m.createForm = form
+			_ = prepareCreateForm(form)
+			m.status = form.Title
+		default:
+			m.status = fmt.Sprintf("Cached %d GitLab projects", len(msg.projects))
+		}
+		return m, nil
+	case projectImportedMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "Project import failed"
+			return m, nil
+		}
+		m.projectImport = nil
+		m.selectAfterLoad = msg.id
+		if msg.refreshed {
+			m.status = "Refreshed project " + msg.title
+		} else {
+			m.status = "Imported project " + msg.title
+		}
+		m.err = nil
+		return m, m.loadCmd()
+	case workItemImportListMsg:
+		m.busy = false
+		if msg.err != nil {
+			if m.workItemImport != nil {
+				m.workItemImport.LoadingMore = false
+			}
+			m.err = msg.err
+			m.status = "GitLab import list failed"
+			return m, nil
+		}
+		if msg.appendPage && m.workItemImport != nil && m.workItemImport.Kind == msg.kind {
+			seen := make(map[string]bool, len(m.workItemImport.Items))
+			for _, item := range m.workItemImport.Items {
+				seen[item.ProjectID+":"+item.IID] = true
+			}
+			for _, item := range msg.items {
+				key := item.ProjectID + ":" + item.IID
+				if item.Kind == domain.KindEpic {
+					key = item.IID
+				}
+				if !seen[key] {
+					m.workItemImport.Items = append(m.workItemImport.Items, item)
+					seen[key] = true
+				}
+			}
+			m.workItemImport.HasNextPage = msg.hasNextPage
+			m.workItemImport.EndCursor = msg.endCursor
+			m.workItemImport.LoadingMore = false
+			m.workItemImport.rebuild()
+			m.err = nil
+			m.status = fmt.Sprintf("Loaded %d GitLab %ss", len(m.workItemImport.Items), msg.kind)
+			return m, nil
+		}
+		m.workItemImport = &workItemImportModel{
+			Kind: msg.kind, Items: msg.items, WithChildren: true,
+			HasNextPage: msg.hasNextPage, EndCursor: msg.endCursor,
+		}
+		m.workItemImport.rebuild()
+		m.err = nil
+		m.status = fmt.Sprintf("Loaded %d recent GitLab %ss", len(msg.items), msg.kind)
+		return m, nil
+	case workItemImportedMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "GitLab import failed"
+			return m, nil
+		}
+		m.workItemImport = nil
+		m.selectAfterLoad = msg.id
+		if msg.refreshed {
+			m.status = fmt.Sprintf("Refreshed %s %s from GitLab", msg.kind, msg.title)
+		} else {
+			m.status = fmt.Sprintf("Imported %s %s", msg.kind, msg.title)
+		}
+		m.err = nil
+		return m, m.loadCmd()
 	case milestoneImportListMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -453,6 +664,12 @@ func (m *Model) clearIssueEpicFilter() {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.projectImport != nil {
+		return m.handleProjectImportKey(msg)
+	}
+	if m.workItemImport != nil {
+		return m.handleWorkItemImportKey(msg)
+	}
 	if m.milestoneImport != nil {
 		return m.handleMilestoneImportKey(msg)
 	}
@@ -643,18 +860,49 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "i":
-		form, err := m.newContextualImportForm()
-		if err != nil {
-			m.err = err
-			m.status = "Cannot import here"
+		if m.remote == "" {
+			m.err = fmt.Errorf("no remote configured")
+			m.status = "Cannot import"
 			return m, nil
 		}
-		m.err = nil
-		m.createForm = form
-		_ = prepareCreateForm(form)
-		m.logInfo("import form opened", "page", int(m.page), "kind", form.Kind, "project", form.Project)
-		m.status = form.Title
+		switch m.page {
+		case PageIssues:
+			m.busy = true
+			m.err = nil
+			m.status = "Loading recent GitLab issues…"
+			return m, m.listRecentWorkItemsCmd(domain.KindIssue)
+		case PageEpics:
+			m.busy = true
+			m.err = nil
+			m.status = "Loading recent GitLab epics…"
+			return m, m.listRecentWorkItemsCmd(domain.KindEpic)
+		case PageMilestones:
+			m.busy = true
+			m.err = nil
+			m.status = "Loading GitLab milestones…"
+			return m, m.listImportableMilestonesCmd()
+		case PageProjects:
+			if !m.projectCacheLoaded {
+				m.pendingProjectForm = "import"
+				m.busy = true
+				m.err = nil
+				m.status = "Loading GitLab projects…"
+				return m, m.loadGitLabProjectsCmd()
+			}
+			m.openProjectImportBrowser()
+			m.status = fmt.Sprintf("Loaded %d GitLab projects", len(m.gitlabProjects))
+		default:
+			m.err = fmt.Errorf("import is available from Issues, Epics, Milestones and Projects")
+			m.status = "Cannot import here"
+		}
 	case "n":
+		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
+			m.pendingProjectForm = "new"
+			m.busy = true
+			m.err = nil
+			m.status = "Loading GitLab projects for path completion…"
+			return m, m.loadGitLabProjectsCmd()
+		}
 		form, err := m.newContextualCreateForm()
 		if err != nil {
 			m.err = err
@@ -666,6 +914,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		_ = prepareCreateForm(form)
 		m.status = form.Title
 	case "e":
+		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
+			m.pendingProjectForm = "edit"
+			m.busy = true
+			m.err = nil
+			m.status = "Loading GitLab projects for path completion…"
+			return m, m.loadGitLabProjectsCmd()
+		}
 		form, err := m.newContextualEditForm()
 		if err != nil {
 			m.err = err
@@ -702,6 +957,486 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter epic→issues · / search · n new · e edit · E description · s plan · S apply · q quit"
 	}
 	return m, nil
+}
+
+func (m Model) loadGitLabProjectsCmd() tea.Cmd {
+	cfg, remoteName := m.cfg, m.remote
+	return func() tea.Msg {
+		remoteCfg, ok := cfg.Remotes[remoteName]
+		if !ok {
+			return projectCacheMsg{err: fmt.Errorf("remote %q is not configured", remoteName)}
+		}
+		if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+			return projectCacheMsg{err: fmt.Errorf("remote %q has no group_path configured", remoteName)}
+		}
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return projectCacheMsg{err: err}
+		}
+		projects, err := client.ListGroupProjects(context.Background(), remoteCfg.GroupPath)
+		if err != nil {
+			return projectCacheMsg{err: err}
+		}
+		return projectCacheMsg{projects: projects}
+	}
+}
+
+func (m *Model) openProjectImportBrowser() {
+	localByPath := map[string]*domain.Project{}
+	for _, project := range m.projects {
+		if project.GitLab.Path != "" && (project.GitLab.Remote == "" || project.GitLab.Remote == m.remote) {
+			localByPath[project.GitLab.Path] = project
+		}
+	}
+	items := make([]projectImportEntry, 0, len(m.gitlabProjects))
+	for _, remote := range m.gitlabProjects {
+		entry := projectImportEntry{Remote: remote}
+		if local := localByPath[remote.PathWithNamespace]; local != nil {
+			entry.Imported = true
+			entry.LocalID = local.ID
+		}
+		items = append(items, entry)
+	}
+	m.projectImport = &projectImportModel{Items: items}
+	m.projectImport.rebuild()
+}
+
+func (m *projectImportModel) rebuild() {
+	m.Visible = m.Visible[:0]
+	q := strings.ToLower(strings.TrimSpace(m.Query))
+	for idx, item := range m.Items {
+		haystack := strings.ToLower(strings.Join([]string{
+			item.Remote.Name, item.Remote.Path, item.Remote.PathWithNamespace,
+		}, " "))
+		if q == "" || strings.Contains(haystack, q) || fuzzyContains(haystack, q) {
+			m.Visible = append(m.Visible, idx)
+		}
+	}
+	if m.Cursor >= len(m.Visible) {
+		m.Cursor = max(0, len(m.Visible)-1)
+	}
+}
+
+func (m Model) handleProjectImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	im := m.projectImport
+	if im == nil {
+		return m, nil
+	}
+	key := msg.String()
+	if im.Searching {
+		switch key {
+		case "esc":
+			im.Searching = false
+		case "enter":
+			im.Searching = false
+		case "backspace":
+			if len(im.Query) > 0 {
+				_, size := utf8.DecodeLastRuneInString(im.Query)
+				im.Query = im.Query[:len(im.Query)-size]
+				im.rebuild()
+			}
+		default:
+			if text := msg.Key().Text; text != "" {
+				im.Query += text
+				im.rebuild()
+			}
+		}
+		return m, nil
+	}
+	switch key {
+	case "esc":
+		m.projectImport = nil
+		m.status = "Project import cancelled"
+	case "j", "down":
+		if im.Cursor < len(im.Visible)-1 {
+			im.Cursor++
+		}
+	case "k", "up":
+		if im.Cursor > 0 {
+			im.Cursor--
+		}
+	case "/":
+		im.Searching = true
+	case "enter":
+		if len(im.Visible) == 0 {
+			m.status = "No GitLab project selected"
+			return m, nil
+		}
+		entry := im.Items[im.Visible[im.Cursor]]
+		m.busy = true
+		if entry.Imported {
+			m.status = "Refreshing project " + entry.Remote.Name + "…"
+		} else {
+			m.status = "Importing project " + entry.Remote.Name + "…"
+		}
+		return m, m.importCachedProjectCmd(entry)
+	}
+	return m, nil
+}
+
+func (m Model) renderProjectImport(width, height int) string {
+	im := m.projectImport
+	if im == nil {
+		return ""
+	}
+	lines := []string{
+		m.styles.Title.Render("Import GitLab project"),
+		m.styles.Muted.Render("Projects from the configured group and its subgroups. ✓ = already imported."),
+		"",
+	}
+	if im.Searching {
+		lines = append(lines, m.styles.Search.Render("Search: "+im.Query+"_"))
+	} else if im.Query != "" {
+		lines = append(lines, m.styles.Muted.Render("Filter: "+im.Query+"  [/ search]"))
+	} else {
+		lines = append(lines, m.styles.Muted.Render("/ search"))
+	}
+	listHeight := max(1, height-len(lines)-2)
+	if len(im.Visible) == 0 {
+		lines = append(lines, "", m.styles.Muted.Render("No matching GitLab projects"))
+	} else {
+		start := 0
+		if im.Cursor >= listHeight {
+			start = im.Cursor - listHeight + 1
+		}
+		end := min(len(im.Visible), start+listHeight)
+		for pos := start; pos < end; pos++ {
+			entry := im.Items[im.Visible[pos]]
+			mark := " "
+			if entry.Imported {
+				mark = "✓"
+			}
+			line := fmt.Sprintf("%s %s", mark, entry.Remote.PathWithNamespace)
+			if entry.Remote.Name != "" && entry.Remote.Name != entry.Remote.Path {
+				line += "  " + entry.Remote.Name
+			}
+			line = truncate(line, max(10, width-2))
+			if pos == im.Cursor {
+				line = m.styles.Selected.Width(width).Render("▌ " + line)
+			}
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, "", m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("Esc")+" cancel")
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) importCachedProjectCmd(entry projectImportEntry) tea.Cmd {
+	cfg, remoteName := m.cfg, m.remote
+	return func() tea.Msg {
+		repo := markdown.NewProjectRepository(cfg)
+		id := entry.LocalID
+		if id == "" {
+			id = service.Slug(entry.Remote.Name)
+		}
+		existing, findErr := repo.Find(id)
+		if findErr == nil && !entry.Imported {
+			return projectImportedMsg{err: fmt.Errorf("project ID %q already exists with another GitLab mapping", id)}
+		}
+		now := time.Now().UTC()
+		project := existing
+		if findErr != nil {
+			project = &domain.Project{ID: id, CreatedAt: now}
+		}
+		project.Name = entry.Remote.Name
+		project.Description = entry.Remote.Description
+		project.GitLab = domain.ProjectGitLab{Remote: remoteName, Path: entry.Remote.PathWithNamespace}
+		project.UpdatedAt = now
+		if err := repo.Save(project); err != nil {
+			return projectImportedMsg{err: err}
+		}
+		return projectImportedMsg{id: project.ID, title: project.Name, refreshed: entry.Imported}
+	}
+}
+
+func (m *workItemImportModel) rebuild() {
+	m.Visible = m.Visible[:0]
+	q := strings.ToLower(strings.TrimSpace(m.Query))
+	for idx, item := range m.Items {
+		haystack := strings.ToLower(strings.Join([]string{
+			item.IID, item.Title, item.State, item.Project, item.ProjectID,
+		}, " "))
+		if q == "" || strings.Contains(haystack, q) || fuzzyContains(haystack, q) {
+			m.Visible = append(m.Visible, idx)
+		}
+	}
+	if m.Cursor >= len(m.Visible) {
+		m.Cursor = max(0, len(m.Visible)-1)
+	}
+}
+
+func (m Model) handleWorkItemImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	im := m.workItemImport
+	if im == nil {
+		return m, nil
+	}
+	key := msg.String()
+
+	if im.Searching {
+		switch key {
+		case "esc":
+			im.Searching = false
+		case "enter":
+			im.Searching = false
+		case "backspace":
+			if len(im.Query) > 0 {
+				_, size := utf8.DecodeLastRuneInString(im.Query)
+				im.Query = im.Query[:len(im.Query)-size]
+				im.rebuild()
+			}
+		default:
+			if text := msg.Key().Text; text != "" {
+				im.Query += text
+				im.rebuild()
+			}
+		}
+		return m, nil
+	}
+
+	switch key {
+	case "esc":
+		m.workItemImport = nil
+		m.status = "GitLab import cancelled"
+	case "j", "down":
+		if im.Cursor < len(im.Visible)-1 {
+			im.Cursor++
+		}
+		if im.HasNextPage && !im.LoadingMore && len(im.Visible) > 0 && im.Cursor >= len(im.Visible)-5 {
+			im.LoadingMore = true
+			m.status = "Loading more GitLab work items…"
+			return m, m.listRecentWorkItemsPageCmd(im.Kind, im.EndCursor, true)
+		}
+	case "k", "up":
+		if im.Cursor > 0 {
+			im.Cursor--
+		}
+	case "/":
+		im.Searching = true
+	case "c":
+		if im.Kind == domain.KindEpic {
+			im.WithChildren = !im.WithChildren
+			if im.WithChildren {
+				m.status = "Epic import will include descendants"
+			} else {
+				m.status = "Epic import will import only the selected epic"
+			}
+		}
+	case "enter":
+		if len(im.Visible) == 0 {
+			m.status = "No GitLab work item selected"
+			return m, nil
+		}
+		entry := im.Items[im.Visible[im.Cursor]]
+		m.busy = true
+		if entry.Imported {
+			m.status = fmt.Sprintf("Refreshing %s %s from GitLab…", entry.Kind, entry.Title)
+		} else {
+			m.status = fmt.Sprintf("Importing %s %s from GitLab…", entry.Kind, entry.Title)
+		}
+		return m, m.importRecentWorkItemCmd(entry, im.WithChildren)
+	}
+	return m, nil
+}
+
+func (m Model) renderWorkItemImport(width, height int) string {
+	im := m.workItemImport
+	if im == nil {
+		return ""
+	}
+	title := "Import recent GitLab issues"
+	if im.Kind == domain.KindEpic {
+		title = "Import recent GitLab epics"
+	}
+	lines := []string{
+		m.styles.Title.Render(title),
+		m.styles.Muted.Render("Newest first · already imported items can be refreshed."),
+		"",
+	}
+	if im.Kind == domain.KindEpic {
+		children := "on"
+		if !im.WithChildren {
+			children = "off"
+		}
+		lines = append(lines, m.styles.Muted.Render("Recursive children: "+children+"  [c toggle]"))
+	}
+	if im.Searching {
+		lines = append(lines, m.styles.Search.Render("Search: "+im.Query+"_"))
+	} else if im.Query != "" {
+		lines = append(lines, m.styles.Muted.Render("Filter: "+im.Query+"  [/ search]"))
+	} else {
+		lines = append(lines, m.styles.Muted.Render("/ search"))
+	}
+
+	listHeight := max(1, height-len(lines)-2)
+	if len(im.Visible) == 0 {
+		lines = append(lines, "", m.styles.Muted.Render("No matching GitLab work items"))
+	} else {
+		start := 0
+		if im.Cursor >= listHeight {
+			start = im.Cursor - listHeight + 1
+		}
+		end := min(len(im.Visible), start+listHeight)
+		for pos := start; pos < end; pos++ {
+			item := im.Items[im.Visible[pos]]
+			ref := "#" + item.IID
+			if item.Kind == domain.KindEpic {
+				ref = "&" + item.IID
+			}
+			imported := " "
+			if item.Imported {
+				imported = "✓"
+			}
+			date := ""
+			if !item.CreatedAt.IsZero() {
+				date = item.CreatedAt.Local().Format("2006-01-02")
+			}
+			project := ""
+			if item.Project != "" {
+				project = "  " + item.Project
+			}
+			line := fmt.Sprintf("%s %-7s %-10s%s  %s", imported, ref, date, project, item.Title)
+			line = truncate(line, max(10, width-2))
+			if pos == im.Cursor {
+				line = m.styles.Selected.Width(width).Render("▌ " + line)
+			}
+			lines = append(lines, line)
+		}
+	}
+	pageState := fmt.Sprintf("%d loaded", len(im.Items))
+	if im.LoadingMore {
+		pageState += " · loading more…"
+	} else if im.HasNextPage {
+		pageState += " · more available"
+	} else {
+		pageState += " · end"
+	}
+	lines = append(lines, "", m.styles.Muted.Render(pageState),
+		m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("Esc")+" cancel")
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) listRecentWorkItemsCmd(kind domain.Kind) tea.Cmd {
+	return m.listRecentWorkItemsPageCmd(kind, "", false)
+}
+
+func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, appendPage bool) tea.Cmd {
+	cfg, remoteName := m.cfg, m.remote
+	index := m.portfolioIndex
+	return func() tea.Msg {
+		remoteCfg, ok := cfg.Remotes[remoteName]
+		if !ok {
+			return workItemImportListMsg{kind: kind, appendPage: appendPage, err: fmt.Errorf("remote %q is not configured", remoteName)}
+		}
+		if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+			return workItemImportListMsg{kind: kind, appendPage: appendPage, err: fmt.Errorf("remote %q has no group_path configured", remoteName)}
+		}
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return workItemImportListMsg{kind: kind, appendPage: appendPage, err: err}
+		}
+
+		typeName, limit := "ISSUE", 50
+		if kind == domain.KindEpic {
+			typeName, limit = "EPIC", 30
+		}
+		page, err := client.RecentGroupWorkItemsPage(context.Background(), remoteCfg.GroupPath, typeName, limit, after)
+		if err != nil {
+			return workItemImportListMsg{
+				kind: kind, appendPage: appendPage,
+				err: fmt.Errorf("list recent %ss with GraphQL: %w", kind, err),
+			}
+		}
+
+		entries := make([]workItemImportEntry, 0, len(page.Items))
+		for _, remote := range page.Items {
+			entry := workItemImportEntry{
+				Kind: kind, IID: remote.IID, Title: remote.Title,
+				State: remote.State, CreatedAt: remote.CreatedAt,
+			}
+			if kind == domain.KindIssue {
+				if index == nil {
+					continue
+				}
+				project := index.ProjectByGitLabPath(remote.NamespacePath)
+				// Group WorkItems also includes projects that are not part of
+				// this local portfolio. Keep the browser scoped to mapped
+				// projects because ImportIssue requires a local project ID.
+				if project == nil {
+					continue
+				}
+				entry.ProjectID = project.ID
+				entry.Project = project.Name
+				entry.ProjectPath = project.GitLab.Path
+				if local := index.ItemByRemoteIID(project.ID, remote.IID, domain.KindIssue); local != nil {
+					entry.Imported = true
+					entry.LocalID = local.ID
+				}
+			} else if index != nil {
+				if local := index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
+					entry.Imported = true
+					entry.LocalID = local.ID
+				}
+			}
+			entries = append(entries, entry)
+		}
+		return workItemImportListMsg{
+			kind: kind, items: entries, appendPage: appendPage,
+			hasNextPage: page.HasNextPage, endCursor: page.EndCursor,
+		}
+	}
+}
+
+func (m Model) importRecentWorkItemCmd(entry workItemImportEntry, withChildren bool) tea.Cmd {
+	cfg, remoteName := m.cfg, m.remote
+	return func() tea.Msg {
+		remoteCfg, ok := cfg.Remotes[remoteName]
+		if !ok {
+			return workItemImportedMsg{kind: entry.Kind, err: fmt.Errorf("remote %q is not configured", remoteName)}
+		}
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return workItemImportedMsg{kind: entry.Kind, err: err}
+		}
+		imp := portfolioimport.NewGitLab(
+			client,
+			markdown.New(cfg),
+			markdown.NewProjectRepository(cfg),
+			markdown.NewMilestoneRepository(cfg),
+		)
+		opts := portfolioimport.GitLabOptions{
+			RemoteName: remoteName,
+			GroupPath:  remoteCfg.GroupPath,
+			Update:     entry.Imported,
+		}
+		var results []portfolioimport.Result
+		switch entry.Kind {
+		case domain.KindIssue:
+			opts.ProjectID = entry.ProjectID
+			opts.ProjectPath = entry.ProjectPath
+			results, err = imp.ImportIssue(context.Background(), entry.IID, opts)
+		case domain.KindEpic:
+			opts.WithChildren = withChildren
+			results, err = imp.ImportEpic(context.Background(), entry.IID, opts)
+		default:
+			err = fmt.Errorf("unsupported import kind %q", entry.Kind)
+		}
+		if err != nil {
+			return workItemImportedMsg{kind: entry.Kind, err: err}
+		}
+
+		localID := entry.LocalID
+		title := entry.Title
+		for _, result := range results {
+			if result.Kind == entry.Kind && result.LocalID != "" {
+				localID = result.LocalID
+				title = result.Title
+				break
+			}
+		}
+		return workItemImportedMsg{
+			id: localID, title: title, kind: entry.Kind, refreshed: entry.Imported,
+		}
+	}
 }
 
 func (m *milestoneImportModel) rebuild() {
@@ -905,8 +1640,12 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if m.page == PageBoard && m.milestoneImport == nil && m.createForm == nil && m.justCreated == nil {
+	if m.page == PageBoard && m.milestoneImport == nil && m.workItemImport == nil && m.projectImport == nil && m.createForm == nil && m.justCreated == nil {
 		body = m.renderBoard(w, bodyH)
+	} else if m.projectImport != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderProjectImport(max(18, w-6), bodyH-2))
+	} else if m.workItemImport != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderWorkItemImport(max(18, w-6), bodyH-2))
 	} else if m.milestoneImport != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderMilestoneImport(max(18, w-6), bodyH-2))
 	} else if m.createForm != nil {
@@ -1272,7 +2011,15 @@ func (m Model) renderStatusBar(width int) string {
 
 func (m Model) renderFooter(width int) string {
 	var pairs [][2]string
-	if m.createForm != nil {
+	if m.projectImport != nil {
+		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"esc", "cancel"}}
+	} else if m.workItemImport != nil {
+		if m.workItemImport.Kind == domain.KindEpic {
+			pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"c", "children"}, {"esc", "cancel"}}
+		} else {
+			pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"esc", "cancel"}}
+		}
+	} else if m.createForm != nil {
 		action := "create"
 		if m.createForm.Import {
 			action = "import"

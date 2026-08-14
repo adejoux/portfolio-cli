@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/doctor"
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	"github.com/example/portfolio-cli/internal/markdown"
@@ -40,7 +42,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newSyncCmd(), newTUICmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newTUICmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {
@@ -1573,4 +1575,89 @@ func newMilestoneDeleteCmd() *cobra.Command {
 	}}
 	cmd.Flags().BoolVar(&force, "force", false, "delete even when work items reference the milestone")
 	return cmd
+}
+
+func newDoctorCmd() *cobra.Command {
+	var remote string
+	var full bool
+	var graphqlOnly bool
+	var jsonOutput bool
+
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Validate local configuration and GitLab compatibility",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			report := doctor.Run(cmd.Context(), cfg, doctor.Options{
+				Remote: remote, Full: full, GraphQL: graphqlOnly,
+			})
+			if jsonOutput {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				if err := enc.Encode(report); err != nil {
+					return err
+				}
+			} else {
+				printDoctorReport(cmd, report)
+			}
+			if !report.Healthy {
+				return doctorExitError{}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&remote, "remote", "", "GitLab remote to diagnose")
+	cmd.Flags().BoolVar(&full, "full", false, "run safe read-only runtime probes in addition to schema checks")
+	cmd.Flags().BoolVar(&graphqlOnly, "graphql", false, "run only GitLab/GraphQL compatibility checks")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit a machine-readable JSON report")
+	return cmd
+}
+
+type doctorExitError struct{}
+
+func (doctorExitError) Error() string { return "doctor found blocking errors" }
+
+func printDoctorReport(cmd *cobra.Command, report doctor.Report) {
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Portfolio Doctor")
+	fmt.Fprintln(out, strings.Repeat("─", 64))
+	lastGroup := ""
+	for _, check := range report.Checks {
+		if check.Group != lastGroup {
+			if lastGroup != "" {
+				fmt.Fprintln(out)
+			}
+			fmt.Fprintln(out, check.Group)
+			lastGroup = check.Group
+		}
+		mark := "✓"
+		if check.Status == "warning" {
+			mark = "!"
+		}
+		if check.Status == "error" {
+			mark = "✗"
+		}
+		fmt.Fprintf(out, "  %s %-34s", mark, check.ID)
+		if check.Message != "" {
+			fmt.Fprintf(out, " %s", check.Message)
+		}
+		if len(check.Details) > 0 {
+			if field, ok := check.Details["field"]; ok {
+				fmt.Fprintf(out, " (%v)", field)
+			}
+			if field, ok := check.Details["input_field"]; ok {
+				fmt.Fprintf(out, " (%v)", field)
+			}
+		}
+		fmt.Fprintln(out)
+	}
+	fmt.Fprintln(out)
+	if report.Healthy {
+		fmt.Fprintln(out, "Result: HEALTHY")
+	} else {
+		fmt.Fprintln(out, "Result: UNHEALTHY")
+	}
 }
