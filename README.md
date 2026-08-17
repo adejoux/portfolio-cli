@@ -1373,3 +1373,21 @@ same operation names/documents/schema requirements. This includes read, create,
 update, status introspection, recent Work Items and both summary/detail batch
 operations. Doctor iterates the registry instead of maintaining a second hard
 coded operation list.
+
+
+### Doctor introspection and issue-status compatibility fix
+
+Doctor now explicitly maps every GraphQL introspection alias (`queryType`,
+`mutationType`, `groupType`, `namespaceType`, and input aliases) with JSON tags.
+A successful introspection can therefore no longer be followed by false
+"required GraphQL type ... is unavailable" failures caused by decoding aliases
+into nil Go fields.
+
+Issue status updates now discover `WorkItemUpdateInput.statusWidget`, unwrap the
+actual nested GraphQL input type, and introspect that exact input object before
+building the mutation. The runtime no longer falls back to an unrelated legacy
+`StatusInput`, which could select `statusId` even when the actual
+`WorkItemWidgetStatusInput` accepts `status`.
+
+`workItemCreate` itself still never sends `statusWidget`; an explicit issue
+status is applied only by the post-create minimal update.

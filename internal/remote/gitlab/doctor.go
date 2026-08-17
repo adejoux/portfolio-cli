@@ -51,9 +51,16 @@ func (c *Client) DiagnoseGraphQL(ctx context.Context, groupPath string, full boo
       issueType: __type(name: "IssueType") { enumValues { name } }
     }`
 	var data struct {
-		QueryType, MutationType, GroupType, NamespaceType, WorkItemType *introspectionType
-		CreateInput, UpdateInput, StatusInput, LegacyStatusInput        *introspectionType
-		IssueType                                                       *introspectionType
+		QueryType         *introspectionType `json:"queryType"`
+		MutationType      *introspectionType `json:"mutationType"`
+		GroupType         *introspectionType `json:"groupType"`
+		NamespaceType     *introspectionType `json:"namespaceType"`
+		WorkItemType      *introspectionType `json:"workItemType"`
+		CreateInput       *introspectionType `json:"createInput"`
+		UpdateInput       *introspectionType `json:"updateInput"`
+		StatusInput       *introspectionType `json:"statusInput"`
+		LegacyStatusInput *introspectionType `json:"legacyStatusInput"`
+		IssueType         *introspectionType `json:"issueType"`
 	}
 	if err := c.graphql(ctx, q, nil, &data); err != nil {
 		return GraphQLDiagnostics{}, fmt.Errorf("GraphQL introspection: %w", err)
@@ -174,10 +181,25 @@ func (c *Client) DiagnoseGraphQL(ctx context.Context, groupPath string, full boo
 		}
 	}
 	out.StatusInputField = chooseStatusInputField(statusFields)
+	statusFieldNames := make([]string, 0, len(statusFields))
+	for _, field := range statusFields {
+		statusFieldNames = append(statusFieldNames, field.Name)
+	}
+	sort.Strings(statusFieldNames)
 	if out.StatusInputField == "" {
-		out.Checks = append(out.Checks, GraphQLCheck{ID: "graphql.status_widget", Status: "error", Message: "no supported status input field (status, statusId, name)"})
+		out.Checks = append(out.Checks, GraphQLCheck{
+			ID: "graphql.status_widget", Status: "error",
+			Message: "no supported status input field (status, statusId, name)",
+			Details: map[string]any{"available_fields": statusFieldNames},
+		})
 	} else {
-		out.Checks = append(out.Checks, GraphQLCheck{ID: "graphql.status_widget", Status: "ok", Details: map[string]any{"field": out.StatusInputField}})
+		out.Checks = append(out.Checks, GraphQLCheck{
+			ID: "graphql.status_widget", Status: "ok",
+			Details: map[string]any{
+				"field":            out.StatusInputField,
+				"available_fields": statusFieldNames,
+			},
+		})
 	}
 
 	if data.IssueType == nil {

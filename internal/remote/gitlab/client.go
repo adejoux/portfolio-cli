@@ -755,13 +755,11 @@ type CreateInput struct {
 }
 
 func buildWorkItemCreateInput(in CreateInput) map[string]any {
-	input := buildWorkItemCreateInput(in)
-	return input
-}
-
-func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
-	q := operationDocument(OpCreateWorkItem)
-	input := map[string]any{"namespacePath": in.NamespacePath, "workItemTypeId": in.TypeID, "title": in.Item.Title}
+	input := map[string]any{
+		"namespacePath":  in.NamespacePath,
+		"workItemTypeId": in.TypeID,
+		"title":          in.Item.Title,
+	}
 	input["descriptionWidget"] = map[string]any{"description": in.Item.Description}
 	if in.ParentID != "" {
 		input["hierarchyWidget"] = map[string]any{"parentId": in.ParentID}
@@ -775,6 +773,13 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 	if in.MilestoneID != "" {
 		input["milestoneWidget"] = map[string]any{"milestoneId": in.MilestoneID}
 	}
+	return input
+}
+
+func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
+	q := operationDocument(OpCreateWorkItem)
+	input := buildWorkItemCreateInput(in)
+
 	var data struct {
 		WorkItemCreate struct {
 			WorkItem *gqlWorkItem `json:"workItem"`
@@ -871,77 +876,110 @@ func (c *Client) statusWidgetInputField(ctx context.Context) (string, error) {
 		return c.statusInputField, nil
 	}
 
-	q := operationDocument(OpStatusInputSchema)
-
-	var data struct {
+	// First discover the exact input type behind WorkItemUpdateInput.statusWidget.
+	const discover = `query WorkItemStatusWidgetType {
+	  updateInput: __type(name: "WorkItemUpdateInput") {
+	    inputFields {
+	      name
+	      type {
+	        kind
+	        name
+	        ofType {
+	          kind
+	          name
+	          ofType { kind name }
+	        }
+	      }
+	    }
+	  }
+	}`
+	var discovery struct {
 		UpdateInput *struct {
 			InputFields []struct {
-				Name string `json:"name"`
-				Type struct {
-					Kind   string `json:"kind"`
-					Name   string `json:"name"`
-					OfType *struct {
-						Kind string `json:"kind"`
-						Name string `json:"name"`
-					} `json:"ofType"`
-				} `json:"type"`
+				Name string         `json:"name"`
+				Type graphQLTypeRef `json:"type"`
 			} `json:"inputFields"`
 		} `json:"updateInput"`
-		WidgetStatusInput *struct {
-			InputFields []statusInputField `json:"inputFields"`
-		} `json:"widgetStatusInput"`
-		LegacyStatusInput *struct {
-			InputFields []statusInputField `json:"inputFields"`
-		} `json:"legacyStatusInput"`
 	}
-
-	if err := c.graphql(ctx, q, nil, &data); err != nil {
-		return "", fmt.Errorf("inspect GitLab status widget schema: %w", err)
+	if err := c.graphql(ctx, discover, nil, &discovery); err != nil {
+		return "", fmt.Errorf("inspect GitLab WorkItemUpdateInput: %w", err)
+	}
+	if discovery.UpdateInput == nil {
+		return "", fmt.Errorf("GitLab WorkItemUpdateInput is not available")
 	}
 
 	statusType := ""
-	if data.UpdateInput != nil {
-		for _, field := range data.UpdateInput.InputFields {
-			if field.Name != "statusWidget" {
-				continue
-			}
-			statusType = field.Type.Name
-			if statusType == "" && field.Type.OfType != nil {
-				statusType = field.Type.OfType.Name
-			}
+	for _, field := range discovery.UpdateInput.InputFields {
+		if field.Name == "statusWidget" {
+			statusType = namedGraphQLType(field.Type)
 			break
 		}
 	}
-
-	var fields []statusInputField
-	switch statusType {
-	case "WorkItemWidgetStatusInput":
-		if data.WidgetStatusInput != nil {
-			fields = data.WidgetStatusInput.InputFields
-		}
-	case "StatusInput":
-		if data.LegacyStatusInput != nil {
-			fields = data.LegacyStatusInput.InputFields
-		}
-	default:
-		if data.WidgetStatusInput != nil && len(data.WidgetStatusInput.InputFields) > 0 {
-			fields = data.WidgetStatusInput.InputFields
-		} else if data.LegacyStatusInput != nil {
-			fields = data.LegacyStatusInput.InputFields
-		}
+	if statusType == "" {
+		return "", fmt.Errorf("GitLab WorkItemUpdateInput.statusWidget is not available")
 	}
 
-	field := chooseStatusInputField(fields)
+	// Then inspect that exact input object. This avoids accidentally selecting
+	// a similarly named legacy StatusInput with a different field shape.
+	const inspect = `query WorkItemStatusWidgetFields($name: String!) {
+	  statusInput: __type(name: $name) {
+	    kind
+	    inputFields {
+	      name
+	      type {
+	        kind
+	        name
+	        ofType { kind name }
+	      }
+	    }
+	  }
+	}`
+	var schema struct {
+		StatusInput *struct {
+			Kind        string             `json:"kind"`
+			InputFields []statusInputField `json:"inputFields"`
+		} `json:"statusInput"`
+	}
+	if err := c.graphql(ctx, inspect, map[string]any{"name": statusType}, &schema); err != nil {
+		return "", fmt.Errorf("inspect GitLab status widget input %s: %w", statusType, err)
+	}
+	if schema.StatusInput == nil {
+		return "", fmt.Errorf("GitLab status widget input type %q is unavailable", statusType)
+	}
+
+	field := chooseStatusInputField(schema.StatusInput.InputFields)
 	if field == "" {
+		names := make([]string, 0, len(schema.StatusInput.InputFields))
+		for _, inputField := range schema.StatusInput.InputFields {
+			names = append(names, inputField.Name)
+		}
+		sort.Strings(names)
 		return "", fmt.Errorf(
-			"GitLab status widget input %q exposes none of the supported fields status, statusId or name",
-			statusType,
+			"GitLab status widget input %q exposes unsupported fields %v; expected one of status, statusId or name",
+			statusType, names,
 		)
 	}
 
 	c.statusInputField = field
 	c.statusInputReady = true
 	return field, nil
+}
+
+type graphQLTypeRef struct {
+	Kind   string          `json:"kind"`
+	Name   string          `json:"name"`
+	OfType *graphQLTypeRef `json:"ofType"`
+}
+
+func namedGraphQLType(ref graphQLTypeRef) string {
+	current := &ref
+	for current != nil {
+		if strings.TrimSpace(current.Name) != "" {
+			return current.Name
+		}
+		current = current.OfType
+	}
+	return ""
 }
 
 func chooseStatusInputField(fields []statusInputField) string {
