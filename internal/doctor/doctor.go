@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,9 +26,11 @@ type Report struct {
 }
 
 type Options struct {
-	Remote  string
-	Full    bool
-	GraphQL bool
+	Remote   string
+	Full     bool
+	GraphQL  bool
+	Debug    bool
+	DebugOut io.Writer
 }
 
 func Run(ctx context.Context, cfg config.Config, opts Options) Report {
@@ -84,6 +87,13 @@ func Run(ctx context.Context, cfg config.Config, opts Options) Report {
 	if err != nil {
 		add(Check{ID: "gitlab.client", Group: "GitLab", Status: "error", Message: err.Error()})
 		return report
+	}
+	if opts.Debug {
+		out := opts.DebugOut
+		if out == nil {
+			out = io.Discard
+		}
+		client.SetGraphQLDebug(true, out)
 	}
 	add(Check{ID: "gitlab.client", Group: "GitLab", Status: "ok"})
 

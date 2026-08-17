@@ -1582,6 +1582,7 @@ func newDoctorCmd() *cobra.Command {
 	var full bool
 	var graphqlOnly bool
 	var jsonOutput bool
+	var debug bool
 
 	cmd := &cobra.Command{
 		Use:   "doctor",
@@ -1592,7 +1593,11 @@ func newDoctorCmd() *cobra.Command {
 				return err
 			}
 			report := doctor.Run(cmd.Context(), cfg, doctor.Options{
-				Remote: remote, Full: full, GraphQL: graphqlOnly,
+				Remote:   remote,
+				Full:     full,
+				GraphQL:  graphqlOnly,
+				Debug:    debug,
+				DebugOut: cmd.ErrOrStderr(),
 			})
 			if jsonOutput {
 				enc := json.NewEncoder(cmd.OutOrStdout())
@@ -1613,6 +1618,7 @@ func newDoctorCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&full, "full", false, "run safe read-only runtime probes in addition to schema checks")
 	cmd.Flags().BoolVar(&graphqlOnly, "graphql", false, "run only GitLab/GraphQL compatibility checks")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "emit a machine-readable JSON report")
+	cmd.Flags().BoolVar(&debug, "debug", false, "print GitLab GraphQL requests and responses to stderr")
 	return cmd
 }
 

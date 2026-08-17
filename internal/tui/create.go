@@ -140,7 +140,7 @@ func (m Model) newContextualImportForm() (*createForm, error) {
 		return &createForm{
 			Title: "Import project", Project: true, Import: true,
 			Fields: []createField{
-				{Key: "path", Label: "GitLab path", Kind: createText, Required: true, Hint: "group/subgroup/project"},
+				pathCompletionField("path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
 				{Key: "id", Label: "Local ID", Kind: createText, Hint: "optional; defaults to project-name slug"},
 				selectField("update", "Existing project", yesNoOptions("Fail", "Update"), "false", true),
 			},

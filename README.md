@@ -1391,3 +1391,42 @@ building the mutation. The runtime no longer falls back to an unrelated legacy
 
 `workItemCreate` itself still never sends `statusWidget`; an explicit issue
 status is applied only by the post-create minimal update.
+
+
+### Doctor debug mode
+
+Doctor can now emit the same wire-level GitLab GraphQL trace used by the TUI:
+
+```bash
+portfolio doctor --remote gitlab-main --debug
+portfolio doctor --remote gitlab-main --full --debug
+```
+
+Debug output is written to stderr so normal human or `--json` Doctor output on
+stdout remains usable. Each request includes the GraphQL payload and each
+response carries the same wire trace information; authentication headers are
+never logged.
+
+
+### Direct imports in the TUI
+
+The TUI now exposes both discovery-oriented and individual imports:
+
+```text
+i   browse remote items
+I   import by reference
+```
+
+`I` is contextual to the current view:
+
+- **Issues**: enter the GitLab IID and choose a mapped local project through the
+  searchable project picker.
+- **Epics**: enter the GitLab IID and choose whether descendants are imported;
+  recursive import remains the default.
+- **Milestones**: enter the group milestone IID directly.
+- **Projects**: enter a GitLab project path with the same cached whole-path
+  completion used by Project create/edit forms.
+
+The existing import backend is reused for both browser and direct modes, so
+remote mapping, update behavior, descendant import and local persistence do not
+have separate implementations.

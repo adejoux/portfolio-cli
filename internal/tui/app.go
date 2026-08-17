@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
@@ -477,6 +478,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = "GitLab project cache unavailable; using local path completion"
 				return m, nil
 			}
+			if action == "direct-import" {
+				form, err := m.newContextualImportForm()
+				if err != nil {
+					m.err = err
+					m.status = "Cannot import project"
+					return m, nil
+				}
+				m.createForm = form
+				_ = prepareCreateForm(form)
+				m.err = nil
+				m.status = "GitLab project cache unavailable; using local path completion"
+				return m, nil
+			}
 			m.err = msg.err
 			m.status = "Could not load GitLab projects"
 			return m, nil
@@ -499,6 +513,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if err != nil {
 				m.err = err
 				m.status = "Cannot edit project"
+				return m, nil
+			}
+			m.createForm = form
+			_ = prepareCreateForm(form)
+			m.status = form.Title
+		case "direct-import":
+			form, err := m.newContextualImportForm()
+			if err != nil {
+				m.err = err
+				m.status = "Cannot import project"
 				return m, nil
 			}
 			m.createForm = form
@@ -895,6 +919,30 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.err = fmt.Errorf("import is available from Issues, Epics, Milestones and Projects")
 			m.status = "Cannot import here"
 		}
+	case "I", "shift+i":
+		if m.remote == "" {
+			m.err = fmt.Errorf("no remote configured")
+			m.status = "Cannot import"
+			return m, nil
+		}
+		if m.page == PageProjects && !m.projectCacheLoaded {
+			m.pendingProjectForm = "direct-import"
+			m.busy = true
+			m.err = nil
+			m.status = "Loading GitLab projects for path completion…"
+			return m, m.loadGitLabProjectsCmd()
+		}
+		form, err := m.newContextualImportForm()
+		if err != nil {
+			m.err = err
+			m.status = "Cannot import here"
+			return m, nil
+		}
+		m.err = nil
+		m.createForm = form
+		_ = prepareCreateForm(form)
+		m.logInfo("direct import form opened", "page", int(m.page), "kind", form.Kind, "project", form.Project)
+		m.status = form.Title
 	case "n":
 		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
 			m.pendingProjectForm = "new"
@@ -2040,7 +2088,7 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageSync {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"i", "import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
 
 	chunks := make([]string, 0, len(pairs))
