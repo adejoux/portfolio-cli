@@ -1430,3 +1430,33 @@ I   import by reference
 The existing import backend is reused for both browser and direct modes, so
 remote mapping, update behavior, descendant import and local persistence do not
 have separate implementations.
+
+
+### Group issue import listing
+
+The Issues import browser no longer uses `group.workItems(types: [ISSUE])`.
+That group Work Item connection is suitable for group-scoped work items such as
+epics, but it is not the same surface as GitLab's cross-project group issue
+list.
+
+Issues now use the dedicated GraphQL `issues(groupFullPath: ...)` connection,
+ordered by `CREATED_DESC` and cursor-paginated. Each result carries its
+`project.fullPath`, which is mapped back to the local Portfolio project before
+the row is shown. Epics continue to use `group.workItems(types: [EPIC])`.
+
+
+### Clickable GitLab links in the TUI
+
+GitLab hyperlinks shown in the detail panel are now always built as absolute
+URLs before being wrapped in OSC 8. The TUI uses the configured remote base URL
+and no longer depends on a `url:` field being present in local Markdown.
+
+Resolution order is:
+
+1. use an absolute `remotes.<remote>.url` returned/persisted by GitLab;
+2. for issues, derive `<gitlab-url>/<project-path>/-/issues/<iid>`;
+3. for epics, derive `<gitlab-url>/groups/<group-path>/-/epics/<iid>`.
+
+Project links use the same central URL builder and fall back to the active TUI
+remote when a project's `gitlab.remote` is empty. This fixes OSC 8 targets that
+previously contained only `group/subgroup/project` instead of a full URL.

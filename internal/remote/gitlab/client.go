@@ -1213,6 +1213,83 @@ type RecentWorkItem struct {
 	Type          string
 }
 
+type RecentIssueSummary struct {
+	ID          string
+	IID         string
+	Title       string
+	State       string
+	CreatedAt   time.Time
+	ProjectPath string
+	ProjectName string
+}
+
+type RecentIssuePage struct {
+	Items       []RecentIssueSummary
+	HasNextPage bool
+	EndCursor   string
+}
+
+func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, limit int, after string) (RecentIssuePage, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	if groupPath == "" {
+		return RecentIssuePage{}, fmt.Errorf("GitLab group path is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+
+	var data struct {
+		Issues struct {
+			Nodes []struct {
+				ID        string    `json:"id"`
+				IID       string    `json:"iid"`
+				Title     string    `json:"title"`
+				State     string    `json:"state"`
+				CreatedAt time.Time `json:"createdAt"`
+				Project   *struct {
+					FullPath string `json:"fullPath"`
+					Name     string `json:"name"`
+				} `json:"project"`
+			} `json:"nodes"`
+			PageInfo struct {
+				HasNextPage bool    `json:"hasNextPage"`
+				EndCursor   *string `json:"endCursor"`
+			} `json:"pageInfo"`
+		} `json:"issues"`
+	}
+
+	var afterValue any
+	if strings.TrimSpace(after) != "" {
+		afterValue = after
+	}
+	vars := map[string]any{
+		"groupPath": groupPath,
+		"first":     limit,
+		"after":     afterValue,
+	}
+	if err := c.graphql(ctx, operationDocument(OpRecentGroupIssues), vars, &data); err != nil {
+		return RecentIssuePage{}, err
+	}
+
+	page := RecentIssuePage{HasNextPage: data.Issues.PageInfo.HasNextPage}
+	if data.Issues.PageInfo.EndCursor != nil {
+		page.EndCursor = *data.Issues.PageInfo.EndCursor
+	}
+	page.Items = make([]RecentIssueSummary, 0, len(data.Issues.Nodes))
+	for _, node := range data.Issues.Nodes {
+		item := RecentIssueSummary{
+			ID: node.ID, IID: node.IID, Title: node.Title,
+			State: node.State, CreatedAt: node.CreatedAt,
+		}
+		if node.Project != nil {
+			item.ProjectPath = node.Project.FullPath
+			item.ProjectName = node.Project.Name
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, nil
+}
+
 type RecentWorkItemPage struct {
 	Items       []RecentWorkItem
 	HasNextPage bool

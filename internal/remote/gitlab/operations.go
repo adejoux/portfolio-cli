@@ -12,6 +12,7 @@ const (
 	OpUpdateWorkItem        OperationName = "UpdateWorkItem"
 	OpAllowedStatuses       OperationName = "AllowedStatuses"
 	OpRecentGroupWorkItems  OperationName = "RecentGroupWorkItems"
+	OpRecentGroupIssues     OperationName = "RecentGroupIssues"
 	OpStatusInputSchema     OperationName = "WorkItemStatusInputSchema"
 	OpWorkItemsBatchSummary OperationName = "WorkItemsBatchSummary"
 	OpWorkItemsBatchDetails OperationName = "WorkItemsBatchDetails"
@@ -184,6 +185,28 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 				{Type: "Group", Field: "workItems", Arguments: []string{"types", "first", "after", "sort"}},
 			},
 		},
+		OpRecentGroupIssues: {
+			Name: OpRecentGroupIssues, ReadOnly: true,
+			Document: `query RecentGroupIssues($groupPath: ID!, $first: Int!, $after: String) {
+			  issues(groupFullPath: $groupPath, first: $first, after: $after, sort: CREATED_DESC) {
+			    nodes {
+			      id
+			      iid
+			      title
+			      state
+			      createdAt
+			      project {
+			        fullPath
+			        name
+			      }
+			    }
+			    pageInfo { hasNextPage endCursor }
+			  }
+			}`,
+			Requirements: []SchemaRequirement{
+				{Type: "Query", Field: "issues", Arguments: []string{"groupFullPath", "first", "after", "sort"}},
+			},
+		},
 	}
 }
 
@@ -192,7 +215,7 @@ func GraphQLOperationRegistry() []GraphQLOperation {
 	order := []OperationName{
 		OpWorkItemTypes, OpWorkItem, OpWorkItemByIID, OpWorkItemChildren,
 		OpCreateWorkItem, OpUpdateWorkItem, OpAllowedStatuses, OpRecentGroupWorkItems,
-		OpStatusInputSchema, OpWorkItemsBatchSummary, OpWorkItemsBatchDetails,
+		OpRecentGroupIssues, OpStatusInputSchema, OpWorkItemsBatchSummary, OpWorkItemsBatchDetails,
 	}
 	out := make([]GraphQLOperation, 0, len(order))
 	for _, name := range order {

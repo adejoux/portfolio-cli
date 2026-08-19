@@ -1367,6 +1367,10 @@ func (m Model) listRecentWorkItemsCmd(kind domain.Kind) tea.Cmd {
 	return m.listRecentWorkItemsPageCmd(kind, "", false)
 }
 
+func (m Model) listRecentWorkItemsCmd(kind domain.Kind) tea.Cmd {
+	return m.listRecentWorkItemsPageCmd(kind, "", false)
+}
+
 func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, appendPage bool) tea.Cmd {
 	cfg, remoteName := m.cfg, m.remote
 	index := m.portfolioIndex
@@ -1383,53 +1387,90 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 			return workItemImportListMsg{kind: kind, appendPage: appendPage, err: err}
 		}
 
-		typeName, limit := "ISSUE", 50
-		if kind == domain.KindEpic {
-			typeName, limit = "EPIC", 30
-		}
-		page, err := client.RecentGroupWorkItemsPage(context.Background(), remoteCfg.GroupPath, typeName, limit, after)
-		if err != nil {
-			return workItemImportListMsg{
-				kind: kind, appendPage: appendPage,
-				err: fmt.Errorf("list recent %ss with GraphQL: %w", kind, err),
-			}
-		}
+		entries := make([]workItemImportEntry, 0, 50)
+		hasNextPage := false
+		endCursor := ""
 
-		entries := make([]workItemImportEntry, 0, len(page.Items))
-		for _, remote := range page.Items {
-			entry := workItemImportEntry{
-				Kind: kind, IID: remote.IID, Title: remote.Title,
-				State: remote.State, CreatedAt: remote.CreatedAt,
+		switch kind {
+		case domain.KindIssue:
+			page, err := client.RecentGroupIssuesPage(context.Background(), remoteCfg.GroupPath, 50, after)
+			if err != nil {
+				return workItemImportListMsg{
+					kind: kind, appendPage: appendPage,
+					err: fmt.Errorf("list recent group issues with GraphQL: %w", err),
+				}
 			}
-			if kind == domain.KindIssue {
+			hasNextPage = page.HasNextPage
+			endCursor = page.EndCursor
+
+			for _, remote := range page.Items {
 				if index == nil {
 					continue
 				}
-				project := index.ProjectByGitLabPath(remote.NamespacePath)
-				// Group WorkItems also includes projects that are not part of
-				// this local portfolio. Keep the browser scoped to mapped
-				// projects because ImportIssue requires a local project ID.
+				project := index.ProjectByGitLabPath(remote.ProjectPath)
+				// Query.issues(groupFullPath:) returns issues from the group
+				// projects. Keep only projects represented by this portfolio.
 				if project == nil {
 					continue
 				}
-				entry.ProjectID = project.ID
-				entry.Project = project.Name
-				entry.ProjectPath = project.GitLab.Path
+				entry := workItemImportEntry{
+					Kind:        domain.KindIssue,
+					IID:         remote.IID,
+					Title:       remote.Title,
+					State:       remote.State,
+					CreatedAt:   remote.CreatedAt,
+					ProjectID:   project.ID,
+					Project:     project.Name,
+					ProjectPath: project.GitLab.Path,
+				}
 				if local := index.ItemByRemoteIID(project.ID, remote.IID, domain.KindIssue); local != nil {
 					entry.Imported = true
 					entry.LocalID = local.ID
 				}
-			} else if index != nil {
-				if local := index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
-					entry.Imported = true
-					entry.LocalID = local.ID
+				entries = append(entries, entry)
+			}
+
+		case domain.KindEpic:
+			page, err := client.RecentGroupWorkItemsPage(context.Background(), remoteCfg.GroupPath, "EPIC", 30, after)
+			if err != nil {
+				return workItemImportListMsg{
+					kind: kind, appendPage: appendPage,
+					err: fmt.Errorf("list recent epics with GraphQL: %w", err),
 				}
 			}
-			entries = append(entries, entry)
+			hasNextPage = page.HasNextPage
+			endCursor = page.EndCursor
+
+			for _, remote := range page.Items {
+				entry := workItemImportEntry{
+					Kind:      domain.KindEpic,
+					IID:       remote.IID,
+					Title:     remote.Title,
+					State:     remote.State,
+					CreatedAt: remote.CreatedAt,
+				}
+				if index != nil {
+					if local := index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
+						entry.Imported = true
+						entry.LocalID = local.ID
+					}
+				}
+				entries = append(entries, entry)
+			}
+
+		default:
+			return workItemImportListMsg{
+				kind: kind, appendPage: appendPage,
+				err: fmt.Errorf("unsupported recent import kind %q", kind),
+			}
 		}
+
 		return workItemImportListMsg{
-			kind: kind, items: entries, appendPage: appendPage,
-			hasNextPage: page.HasNextPage, endCursor: page.EndCursor,
+			kind:        kind,
+			items:       entries,
+			appendPage:  appendPage,
+			hasNextPage: hasNextPage,
+			endCursor:   endCursor,
 		}
 	}
 }
@@ -2151,7 +2192,7 @@ func (m Model) portfolioRows() []row {
 		key := "epic:" + n.Epic.ID
 		expanded := m.expandedValue(key, true)
 		hasChildren := len(n.Children)+len(n.Issues) > 0
-		out = append(out, workItemRow(n.Epic, depth, hasChildren, expanded, m.remote))
+		out = append(out, m.workItemRow(n.Epic, depth, hasChildren, expanded))
 		if !expanded {
 			return
 		}
@@ -2160,7 +2201,7 @@ func (m Model) portfolioRows() []row {
 		}
 		for _, issue := range n.Issues {
 			seenIssues[issue.ID] = true
-			out = append(out, workItemRow(issue, depth+1, false, false, m.remote))
+			out = append(out, m.workItemRow(issue, depth+1, false, false))
 		}
 	}
 	for _, root := range tree.Roots {
@@ -2178,7 +2219,7 @@ func (m Model) portfolioRows() []row {
 		out = append(out, row{ID: key, Title: "Unparented issues", Expandable: true, Expanded: expanded, Synthetic: true})
 		if expanded {
 			for _, issue := range orphan {
-				out = append(out, workItemRow(issue, 1, false, false, m.remote))
+				out = append(out, m.workItemRow(issue, 1, false, false))
 			}
 		}
 	}
@@ -2196,7 +2237,7 @@ func (m Model) epicRows() []row {
 		key := "epics-view:" + n.Epic.ID
 		expanded := m.expandedValue(key, true)
 		hasChildren := len(n.Children) > 0
-		out = append(out, workItemRow(n.Epic, depth, hasChildren, expanded, m.remote))
+		out = append(out, m.workItemRow(n.Epic, depth, hasChildren, expanded))
 		if !expanded {
 			return
 		}
@@ -2216,7 +2257,7 @@ func (m Model) issueRows() []row {
 		if m.issueEpicFilter != "" && !m.issueBelongsToEpic(issue, m.issueEpicFilter) {
 			continue
 		}
-		out = append(out, workItemRow(issue, 0, false, false, m.remote))
+		out = append(out, m.workItemRow(issue, 0, false, false))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Project != out[j].Project {
@@ -2262,7 +2303,7 @@ func (m Model) milestoneRows() []row {
 		out = append(out, r)
 		if expanded {
 			for _, item := range children {
-				out = append(out, workItemRow(item, 1, false, false, m.remote))
+				out = append(out, m.workItemRow(item, 1, false, false))
 			}
 		}
 	}
@@ -2280,14 +2321,11 @@ func (m Model) projectRows() []row {
 			}
 		}
 		expanded := m.expandedValue(key, true)
-		remoteURL := ""
-		if rcfg, ok := m.cfg.Remotes[project.GitLab.Remote]; ok && rcfg.URL != "" && project.GitLab.Path != "" {
-			remoteURL = strings.TrimRight(rcfg.URL, "/") + "/" + strings.TrimLeft(project.GitLab.Path, "/")
-		}
+		remoteURL := m.gitLabProjectURL(project)
 		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.GitLab.Path, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded})
 		if expanded {
 			for _, issue := range issues {
-				out = append(out, workItemRow(issue, 1, false, false, m.remote))
+				out = append(out, m.workItemRow(issue, 1, false, false))
 			}
 		}
 	}
@@ -2309,7 +2347,7 @@ func (m Model) syncRows() []row {
 		}
 		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState}
 		if item := m.findWorkItem(c.ID); item != nil {
-			base := workItemRow(item, 0, false, false, m.remote)
+			base := m.workItemRow(item, 0, false, false)
 			r.Path, r.Description, r.State, r.Project, r.Milestone, r.Labels, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.Project, base.Milestone, base.Labels, base.RemoteRef, base.RemoteURL
 		} else if milestone := m.findMilestone(c.ID); milestone != nil {
 			base := milestoneRow(milestone, 0, false, false, m.remote)
@@ -2483,9 +2521,106 @@ func selectRemote(cfg config.Config, requested string) (string, error) {
 	return "", nil
 }
 
-func workItemRow(item *domain.WorkItem, depth int, expandable, expanded bool, remote string) row {
-	ref := item.Remotes[remote]
-	return row{ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, Status: item.Status, Project: item.Project, Parent: item.Parent, Milestone: item.Milestone, Labels: item.Labels, RemoteRef: ref.Reference, RemoteURL: ref.URL}
+func (m Model) workItemRow(item *domain.WorkItem, depth int, expandable, expanded bool) row {
+	ref := item.Remotes[m.remote]
+	return row{
+		ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth,
+		Expandable: expandable, Expanded: expanded,
+		Path: item.Path, Description: item.Description, State: item.State,
+		Status: item.Status, Project: item.Project, Parent: item.Parent,
+		Milestone: item.Milestone, Labels: item.Labels,
+		RemoteRef: ref.Reference,
+		RemoteURL: m.gitLabWorkItemURL(item, ref),
+	}
+}
+
+func (m Model) gitLabBaseURL(remoteName string) string {
+	remoteName = strings.TrimSpace(remoteName)
+	if remoteName == "" {
+		remoteName = m.remote
+	}
+	rcfg, ok := m.cfg.Remotes[remoteName]
+	if !ok {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(rcfg.URL), "/")
+}
+
+func (m Model) gitLabProjectURL(project *domain.Project) string {
+	if project == nil || strings.TrimSpace(project.GitLab.Path) == "" {
+		return ""
+	}
+	remoteName := project.GitLab.Remote
+	if strings.TrimSpace(remoteName) == "" {
+		remoteName = m.remote
+	}
+	base := m.gitLabBaseURL(remoteName)
+	if base == "" {
+		return ""
+	}
+	return base + "/" + strings.TrimLeft(strings.TrimSpace(project.GitLab.Path), "/")
+}
+
+func (m Model) gitLabWorkItemURL(item *domain.WorkItem, ref domain.RemoteRef) string {
+	// Prefer an absolute web URL persisted from GitLab when one is available.
+	if u := strings.TrimSpace(ref.URL); strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		return u
+	}
+
+	iid := strings.TrimSpace(ref.IID)
+	if iid == "" {
+		iid = remoteIIDFromReference(ref.Reference)
+	}
+	if iid == "" {
+		return ""
+	}
+
+	switch item.Kind {
+	case domain.KindIssue:
+		project := m.findProject(item.Project)
+		projectURL := m.gitLabProjectURL(project)
+		if projectURL == "" {
+			return ""
+		}
+		return projectURL + "/-/issues/" + iid
+
+	case domain.KindEpic:
+		rcfg, ok := m.cfg.Remotes[m.remote]
+		if !ok || strings.TrimSpace(rcfg.GroupPath) == "" {
+			return ""
+		}
+		base := m.gitLabBaseURL(m.remote)
+		if base == "" {
+			return ""
+		}
+		return base + "/groups/" + strings.Trim(strings.TrimSpace(rcfg.GroupPath), "/") + "/-/epics/" + iid
+	}
+
+	return ""
+}
+
+func remoteIIDFromReference(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	// Supports common stored references such as "#123", "&42", "!7" and "123".
+	ref = strings.TrimLeft(ref, "#&!")
+	for i, r := range ref {
+		if r < '0' || r > '9' {
+			return ref[:i]
+		}
+	}
+	return ref
+}
+
+func (m Model) findProject(id string) *domain.Project {
+	for _, project := range m.projects {
+		if project.ID == id {
+			return project
+		}
+	}
+	return nil
 }
 
 func milestoneRow(item *domain.Milestone, depth int, expandable, expanded bool, remote string) row {
