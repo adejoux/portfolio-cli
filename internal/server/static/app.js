@@ -18,9 +18,23 @@
   const fitButton = document.querySelector('#fit');
 
   let graph = { revision: 0, nodes: [], edges: [] };
+  let portfolioData = { remote:'', projects:[], epics:[], issues:[], milestones:[], counts:{} };
   let milestones = [];
   let currentView = 'portfolio';
   let selected = null;
+  let detailRevision = 0;
+  let remoteOptions = [];
+  let importState = {
+    kind: 'issues',
+    remote: '',
+    items: [],
+    selected: new Set(),
+    search: '',
+    cursor: '',
+    hasNextPage: false,
+    loading: false,
+    error: '',
+  };
   let apiToken = sessionStorage.getItem('portfolioToken') || '';
 
   async function apiFetch(path, options = {}, retry = true) {
@@ -120,6 +134,7 @@
 
   async function loadDetail(node) {
     if (!node) return;
+    detailRevision = graph.revision;
     drawer.classList.add('open');
     detail.innerHTML=`<span class="kind">${escapeHtml(node.kind)}</span>
       <h2>${escapeHtml(node.title)}</h2>
@@ -130,6 +145,7 @@
       const response = await apiFetch(`/api/v1/${collection}/${encodeURIComponent(node.id)}`);
       if (!response.ok) throw new Error(`detail HTTP ${response.status}`);
       const full = await response.json();
+      detailRevision = responseRevision(response) || graph.revision;
 
       // Keep graph-only presentation fields while replacing the lightweight
       // graph payload with the authoritative full WorkItemDTO.
@@ -455,8 +471,150 @@
       <div class="description markdown-body">${(n.content ?? n.description)?renderMarkdown(n.content ?? n.description):'<span class="empty">No content available.</span>'}</div>
       ${n.contentError?`<div class="content-warning">${escapeHtml(n.contentError)}</div>`:''}
 
-      ${remoteURL?`<a class="remote" target="_blank" rel="noopener noreferrer" href="${escapeAttr(remoteURL)}">Open in GitLab ↗</a>`:''}`;
+      <div class="drawer-actions">
+        <button class="secondary-action" id="edit-item">Edit</button>
+        ${remoteURL?`<a class="remote compact" target="_blank" rel="noopener noreferrer" href="${escapeAttr(remoteURL)}">Open in GitLab ↗</a>`:''}
+      </div>`;
     drawer.classList.add('open');
+    const editButton = detail.querySelector('#edit-item');
+    if (editButton) editButton.onclick = () => showEditItem(n);
+  }
+
+  function responseRevision(response) {
+    const raw = response.headers.get('X-Portfolio-Revision') || response.headers.get('ETag') || '';
+    const clean = raw.replace(/^W\//, '').replace(/"/g, '').trim();
+    const parsed = Number(clean);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  function splitList(value='') {
+    return String(value).split(/[\n,]/).map(v => v.trim()).filter(Boolean);
+  }
+
+  function optionList(items, selectedValue, emptyLabel='—') {
+    const options = [`<option value="">${escapeHtml(emptyLabel)}</option>`];
+    const selected = String(selectedValue || '').trim().toLowerCase();
+    for (const item of items || []) {
+      const value = item.id || item.slug || '';
+      const label = item.name || item.title || value;
+      const matches = [item.id, item.slug, item.title].filter(Boolean).some(candidate =>
+        String(candidate).trim().toLowerCase() === selected
+      );
+      options.push(`<option value="${escapeAttr(value)}"${matches?' selected':''}>${escapeHtml(label)}</option>`);
+    }
+    return options.join('');
+  }
+
+  function projectOptions(selectedValue='') {
+    const options = [`<option value="">Select project…</option>`];
+    for (const project of portfolioData.projects || []) {
+      options.push(`<option value="${escapeAttr(project.id)}"${project.id===selectedValue?' selected':''}>${escapeHtml(project.name)} (${escapeHtml(project.id)})</option>`);
+    }
+    return options.join('');
+  }
+
+  function showEditItem(item) {
+    const isIssue = item.kind === 'issue';
+    drawer.classList.add('open');
+    detail.innerHTML = `
+      <span class="kind">${escapeHtml(item.kind)}</span>
+      <h2>Edit ${escapeHtml(item.title)}</h2>
+      <form id="item-form" class="item-form">
+        <label>Title<input name="title" required value="${escapeAttr(item.title || '')}"></label>
+        <div class="form-row">
+          <label>State<select name="state">
+            <option value="open"${item.state==='open'?' selected':''}>Open</option>
+            <option value="closed"${item.state==='closed'?' selected':''}>Closed</option>
+          </select></label>
+          ${isIssue?`<label>Status<input name="status" value="${escapeAttr(item.status || '')}" placeholder="To do"></label>`:''}
+        </div>
+        ${isIssue?`<label>Project<select name="project" required>${projectOptions(item.project || '')}</select></label>`:''}
+        <div class="form-row">
+          <label>Parent epic<select name="parent">${optionList((portfolioData.epics||[]).filter(epic=>epic.id!==item.id), item.parent || '', 'No parent')}</select></label>
+          <label>Milestone<select name="milestone">${optionList(portfolioData.milestones || [], item.milestone || '', 'No milestone')}</select></label>
+        </div>
+        <label>Labels<input name="labels" value="${escapeAttr((item.labels || []).join(', '))}" placeholder="backend, oauth"></label>
+        <label>Assignees<input name="assignees" value="${escapeAttr((item.assignees || []).join(', '))}" placeholder="alice, bob"></label>
+        <label>Depends on<input name="dependsOn" value="${escapeAttr((item.dependsOn || []).join(', '))}" placeholder="iss_xxx, epc_xxx"></label>
+        <div class="markdown-editor">
+          <div class="editor-head"><b>Markdown</b><button type="button" id="toggle-preview">Preview</button></div>
+          <textarea name="description" rows="18">${escapeHtml(item.content ?? item.description ?? '')}</textarea>
+          <div class="markdown-preview markdown-body" hidden></div>
+        </div>
+        <div class="form-error" id="form-error"></div>
+        <div class="drawer-actions">
+          <button type="button" class="secondary-action" id="cancel-edit">Cancel</button>
+          <button type="submit" class="primary-action">Save</button>
+        </div>
+      </form>`;
+
+    const form = detail.querySelector('#item-form');
+    const textarea = form.elements.description;
+    const preview = detail.querySelector('.markdown-preview');
+    const toggle = detail.querySelector('#toggle-preview');
+    let previewing = false;
+    const updatePreview = () => { preview.innerHTML = renderMarkdown(textarea.value); };
+    textarea.addEventListener('input', updatePreview);
+    toggle.onclick = () => {
+      previewing = !previewing;
+      textarea.hidden = previewing;
+      preview.hidden = !previewing;
+      toggle.textContent = previewing ? 'Edit Markdown' : 'Preview';
+      if (previewing) updatePreview();
+    };
+    detail.querySelector('#cancel-edit').onclick = () => showDetail(item);
+
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const errorBox = detail.querySelector('#form-error');
+      errorBox.textContent = '';
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      submit.textContent = 'Saving…';
+      const body = {
+        title: form.elements.title.value.trim(),
+        state: form.elements.state.value,
+        parent: form.elements.parent.value,
+        milestone: form.elements.milestone.value,
+        labels: splitList(form.elements.labels.value),
+        assignees: splitList(form.elements.assignees.value),
+        dependsOn: splitList(form.elements.dependsOn.value),
+        description: textarea.value,
+      };
+      if (isIssue) {
+        body.project = form.elements.project.value;
+        body.status = form.elements.status.value.trim();
+      }
+      try {
+        const response = await apiFetch(`/api/v1/${isIssue?'issues':'epics'}/${encodeURIComponent(item.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': `"${detailRevision || graph.revision}"`,
+          },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) {
+          const problem = await response.json().catch(() => ({}));
+          if (response.status === 409) {
+            throw new Error(`Concurrent modification detected. Current revision: ${problem.currentRevision ?? responseRevision(response) ?? '?'}. Reload the item before saving.`);
+          }
+          throw new Error(problem.detail || `save HTTP ${response.status}`);
+        }
+        const updated = await response.json();
+        detailRevision = responseRevision(response) || detailRevision;
+        await load();
+        const node = graph.nodes.find(candidate => candidate.id === updated.id) || updated;
+        selected = {...node, ...updated, projectName: node.projectName || updated.project};
+        showDetail(selected);
+        lastEvent.textContent = `saved ${updated.kind} · r${detailRevision || graph.revision}`;
+      } catch (error) {
+        errorBox.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+        submit.textContent = 'Save';
+      }
+    };
   }
 
   function escapeHtml(s='') { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -467,6 +625,341 @@
     const r=svg.getBoundingClientRect(), pad=60;
     scale=Math.min(1.2,(r.width-pad*2)/box.width,(r.height-pad*2)/box.height);
     tx=(r.width-box.width*scale)/2-box.x*scale;ty=(r.height-box.height*scale)/2-box.y*scale;applyTransform();
+  }
+
+  async function showCreateItem(defaultKind='issue') {
+    const kind = defaultKind === 'epic' ? 'epic' : 'issue';
+    const isIssue = kind === 'issue';
+    selected = null;
+    drawer.classList.add('open');
+    detail.innerHTML = `
+      <span class="kind">create</span>
+      <h2>Create work item</h2>
+      <div class="kind-tabs">
+        <button type="button" data-create-kind="issue" class="${isIssue?'active':''}">Issue</button>
+        <button type="button" data-create-kind="epic" class="${!isIssue?'active':''}">Epic</button>
+      </div>
+      <form id="create-form" class="item-form">
+        <label>Title<input name="title" required autofocus placeholder="${isIssue?'Add OAuth tracing':'Authentication roadmap'}"></label>
+        ${isIssue?`<div class="form-row">
+          <label>Project<select name="project" required>${projectOptions('')}</select></label>
+          <label>Status<input name="status" value="To do"></label>
+        </div>`:''}
+        <div class="form-row">
+          <label>Parent epic<select name="parent">${optionList(portfolioData.epics || [], '', 'No parent')}</select></label>
+          <label>Milestone<select name="milestone">${optionList(portfolioData.milestones || [], '', 'No milestone')}</select></label>
+        </div>
+        <label>Labels<input name="labels" placeholder="backend, oauth"></label>
+        <label>Assignees<input name="assignees" placeholder="alice, bob"></label>
+        <label>Depends on<input name="dependsOn" placeholder="iss_xxx, epc_xxx"></label>
+        <div class="markdown-editor">
+          <div class="editor-head"><b>Markdown</b><button type="button" id="toggle-create-preview">Preview</button></div>
+          <textarea name="description" rows="18" placeholder="Describe the work item…"></textarea>
+          <div class="markdown-preview markdown-body" hidden></div>
+        </div>
+        <div class="form-error" id="create-error"></div>
+        <div class="drawer-actions">
+          <button type="button" class="secondary-action" id="cancel-create">Cancel</button>
+          <button type="submit" class="primary-action">Create ${isIssue?'issue':'epic'}</button>
+        </div>
+      </form>`;
+
+    detail.querySelectorAll('[data-create-kind]').forEach(button => {
+      button.onclick = () => showCreateItem(button.dataset.createKind);
+    });
+    detail.querySelector('#cancel-create').onclick = () => {
+      showDetail(null);
+      renderCurrentView();
+    };
+
+    const form = detail.querySelector('#create-form');
+    const textarea = form.elements.description;
+    const preview = detail.querySelector('.markdown-preview');
+    const toggle = detail.querySelector('#toggle-create-preview');
+    let previewing = false;
+    const updatePreview = () => { preview.innerHTML = renderMarkdown(textarea.value); };
+    textarea.addEventListener('input', updatePreview);
+    toggle.onclick = () => {
+      previewing = !previewing;
+      textarea.hidden = previewing;
+      preview.hidden = !previewing;
+      toggle.textContent = previewing ? 'Edit Markdown' : 'Preview';
+      if (previewing) updatePreview();
+    };
+
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const errorBox = detail.querySelector('#create-error');
+      errorBox.textContent = '';
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      submit.textContent = 'Creating…';
+      const body = {
+        title: form.elements.title.value.trim(),
+        parent: form.elements.parent.value,
+        milestone: form.elements.milestone.value,
+        labels: splitList(form.elements.labels.value),
+        assignees: splitList(form.elements.assignees.value),
+        dependsOn: splitList(form.elements.dependsOn.value),
+        description: textarea.value,
+      };
+      if (isIssue) {
+        body.project = form.elements.project.value;
+        body.status = form.elements.status.value.trim();
+      }
+      try {
+        const response = await apiFetch(`/api/v1/${isIssue?'issues':'epics'}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': `"${graph.revision}"`,
+          },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) {
+          const problem = await response.json().catch(() => ({}));
+          if (response.status === 409) throw new Error(`Portfolio changed while creating. Reload and retry (revision ${problem.currentRevision ?? '?'}).`);
+          throw new Error(problem.detail || `create HTTP ${response.status}`);
+        }
+        const created = await response.json();
+        detailRevision = responseRevision(response) || graph.revision;
+        await load();
+        currentView = 'portfolio';
+        canvas.hidden = false;
+        milestonesView.hidden = true;
+        viewPortfolio.classList.add('active');
+        viewMilestones.classList.remove('active');
+        const node = graph.nodes.find(candidate => candidate.id === created.id) || created;
+        selected = {...node, ...created, projectName: node.projectName || created.project};
+        showDetail(selected);
+        lastEvent.textContent = `created ${created.kind} · r${detailRevision || graph.revision}`;
+      } catch (error) {
+        errorBox.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+        submit.textContent = `Create ${isIssue?'issue':'epic'}`;
+      }
+    };
+  }
+
+  async function loadRemotes() {
+    if (remoteOptions.length) return remoteOptions;
+    const response = await apiFetch('/api/v1/remotes');
+    if (!response.ok) throw new Error(`remotes HTTP ${response.status}`);
+    remoteOptions = await response.json();
+    if (!importState.remote) {
+      importState.remote =
+        remoteOptions.find(remote => remote.active)?.name ||
+        portfolioData.remote ||
+        remoteOptions[0]?.name ||
+        '';
+    }
+    return remoteOptions;
+  }
+
+  function importItemKey(item) {
+    if (importState.kind === 'issues') {
+      return `${item.projectId || item.projectPath || 'unmapped'}:${item.iid}`;
+    }
+    return `epic:${item.iid}`;
+  }
+
+  function visibleImportItems() {
+    const q = importState.search.trim().toLowerCase();
+    if (!q) return importState.items;
+    return importState.items.filter(item => [
+      item.title, item.state, item.projectName, item.projectPath, item.iid
+    ].filter(Boolean).join(' ').toLowerCase().includes(q));
+  }
+
+  function renderImportPanel() {
+    drawer.classList.add('open');
+    const visible = visibleImportItems();
+    const eligible = visible.filter(item => importState.kind === 'epics' || item.mapped);
+    const allVisibleSelected = eligible.length > 0 && eligible.every(item => importState.selected.has(importItemKey(item)));
+    const rows = visible.length ? visible.map(item => {
+      const key = importItemKey(item);
+      const disabled = importState.kind === 'issues' && !item.mapped;
+      const checked = importState.selected.has(key);
+      const meta = importState.kind === 'issues'
+        ? [item.projectName || item.projectPath || 'Unmapped project', `#${item.iid}`, item.state].filter(Boolean).join(' · ')
+        : [`&${item.iid}`, item.state].filter(Boolean).join(' · ');
+      return `<label class="import-row ${disabled?'disabled':''}">
+        <input type="checkbox" data-import-key="${escapeAttr(key)}"${checked?' checked':''}${disabled?' disabled':''}>
+        <span class="import-row-main">
+          <b>${escapeHtml(item.title)}</b>
+          <small>${escapeHtml(meta)}</small>
+        </span>
+        ${item.imported?'<span class="import-badge">imported</span>':''}
+        ${disabled?'<span class="import-badge warning">unmapped</span>':''}
+      </label>`;
+    }).join('') : `<div class="description empty">${importState.loading?'Loading GitLab items…':'No items match the current filter.'}</div>`;
+
+    detail.innerHTML = `
+      <span class="kind">gitlab import</span>
+      <h2>Import from GitLab</h2>
+      <div class="import-controls">
+        <label>Remote<select id="import-remote">
+          ${(remoteOptions||[]).map(remote=>`<option value="${escapeAttr(remote.name)}"${remote.name===importState.remote?' selected':''}>${escapeHtml(remote.name)}${remote.active?' · active':''}</option>`).join('')}
+        </select></label>
+        <div class="kind-tabs">
+          <button type="button" data-import-kind="issues" class="${importState.kind==='issues'?'active':''}">Issues</button>
+          <button type="button" data-import-kind="epics" class="${importState.kind==='epics'?'active':''}">Epics</button>
+        </div>
+        <label>Filter<input id="import-search" value="${escapeAttr(importState.search)}" placeholder="title, project, IID…"></label>
+      </div>
+      <div class="import-toolbar">
+        <button type="button" id="select-visible" class="secondary-action">${allVisibleSelected?'Clear visible':'Select visible'}</button>
+        <span>${importState.selected.size} selected</span>
+      </div>
+      ${importState.error?`<div class="form-error">${escapeHtml(importState.error)}</div>`:''}
+      <div class="import-list">${rows}</div>
+      <div class="drawer-actions">
+        ${importState.hasNextPage?'<button type="button" class="secondary-action" id="load-more-import">Load more</button>':''}
+        <button type="button" class="primary-action" id="run-import"${importState.selected.size?'':' disabled'}>Import ${importState.selected.size || ''}</button>
+      </div>`;
+
+    const remoteSelect = detail.querySelector('#import-remote');
+    if (remoteSelect) remoteSelect.onchange = async () => {
+      importState.remote = remoteSelect.value;
+      importState.selected.clear();
+      await loadRemoteItems(true);
+    };
+    detail.querySelectorAll('[data-import-kind]').forEach(button => {
+      button.onclick = async () => {
+        if (button.dataset.importKind === importState.kind) return;
+        importState.kind = button.dataset.importKind;
+        importState.selected.clear();
+        await loadRemoteItems(true);
+      };
+    });
+    const searchInput = detail.querySelector('#import-search');
+    if (searchInput) searchInput.oninput = () => {
+      importState.search = searchInput.value;
+      renderImportPanel();
+      const next = detail.querySelector('#import-search');
+      if (next) {
+        next.focus();
+        next.setSelectionRange(next.value.length, next.value.length);
+      }
+    };
+    detail.querySelectorAll('[data-import-key]').forEach(input => {
+      input.onchange = () => {
+        if (input.checked) importState.selected.add(input.dataset.importKey);
+        else importState.selected.delete(input.dataset.importKey);
+        renderImportPanel();
+      };
+    });
+    const selectVisible = detail.querySelector('#select-visible');
+    if (selectVisible) selectVisible.onclick = () => {
+      for (const item of eligible) {
+        const key = importItemKey(item);
+        if (allVisibleSelected) importState.selected.delete(key);
+        else importState.selected.add(key);
+      }
+      renderImportPanel();
+    };
+    const loadMore = detail.querySelector('#load-more-import');
+    if (loadMore) loadMore.onclick = () => loadRemoteItems(false);
+    const run = detail.querySelector('#run-import');
+    if (run) run.onclick = runSelectedImport;
+  }
+
+  async function loadRemoteItems(reset=true) {
+    if (!importState.remote) {
+      importState.error = 'No GitLab remote selected.';
+      renderImportPanel();
+      return;
+    }
+    if (reset) {
+      importState.items = [];
+      importState.cursor = '';
+      importState.hasNextPage = false;
+    }
+    importState.loading = true;
+    importState.error = '';
+    renderImportPanel();
+    try {
+      const params = new URLSearchParams({limit:'50'});
+      if (!reset && importState.cursor) params.set('after', importState.cursor);
+      const response = await apiFetch(`/api/v1/remotes/${encodeURIComponent(importState.remote)}/${importState.kind}?${params}`);
+      if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        throw new Error(problem.detail || `GitLab browse HTTP ${response.status}`);
+      }
+      const page = await response.json();
+      const seen = new Set(importState.items.map(importItemKey));
+      for (const item of page.items || []) {
+        const key = importItemKey(item);
+        if (!seen.has(key)) {
+          importState.items.push(item);
+          seen.add(key);
+        }
+      }
+      importState.cursor = page.endCursor || '';
+      importState.hasNextPage = !!page.hasNextPage;
+    } catch (error) {
+      importState.error = error.message;
+    } finally {
+      importState.loading = false;
+      renderImportPanel();
+    }
+  }
+
+  async function showImportGitLab() {
+    selected = null;
+    importState.error = '';
+    importState.selected.clear();
+    try {
+      await loadRemotes();
+      renderImportPanel();
+      await loadRemoteItems(true);
+    } catch (error) {
+      drawer.classList.add('open');
+      detail.innerHTML = `<span class="kind">gitlab import</span><h2>Import from GitLab</h2><div class="description error">${escapeHtml(error.message)}</div>`;
+    }
+  }
+
+  async function runSelectedImport() {
+    const selectedItems = importState.items.filter(item => importState.selected.has(importItemKey(item)));
+    if (!selectedItems.length) return;
+    const button = detail.querySelector('#run-import');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Starting import…';
+    }
+    try {
+      const isIssues = importState.kind === 'issues';
+      const body = isIssues ? {
+        remote: importState.remote,
+        update: true,
+        items: selectedItems.map(item => ({project:item.projectId, iid:item.iid})),
+      } : {
+        remote: importState.remote,
+        update: true,
+        withChildren: false,
+        items: selectedItems.map(item => ({iid:item.iid})),
+      };
+      const response = await apiFetch(`/api/v1/import/${importState.kind}`, {
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          'If-Match':`"${graph.revision}"`,
+        },
+        body:JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        if (response.status === 409) throw new Error(`Portfolio changed before import. Current revision: ${problem.currentRevision ?? '?'}.`);
+        throw new Error(problem.detail || `import HTTP ${response.status}`);
+      }
+      const op = await response.json();
+      importState.selected.clear();
+      await showOperation(op.id);
+    } catch (error) {
+      importState.error = error.message;
+      renderImportPanel();
+    }
   }
 
   function actionSymbol(action) {
@@ -551,7 +1044,12 @@
       <dl><div><dt>ID</dt><dd>${escapeHtml(op.id)}</dd></div><div><dt>Progress</dt><dd>${op.progress}/${op.total || '—'}</dd></div></dl>
       ${op.message?`<div class="description">${escapeHtml(op.message)}</div>`:''}
       ${op.error?`<div class="description error">${escapeHtml(op.error)}</div>`:''}${result}`;
-    if(op.status==='queued'||op.status==='running') setTimeout(()=>showOperation(id),700);
+    if(op.status==='queued'||op.status==='running') {
+      setTimeout(()=>showOperation(id),700);
+    } else if(op.status==='completed') {
+      load().catch(error=>{lastEvent.textContent=error.message});
+      if(currentView==='milestones') loadMilestones().catch(()=>{});
+    }
   }
 
   function renderCurrentView() {
@@ -698,6 +1196,7 @@
     const [gr,pr]=await Promise.all([apiFetch('/api/v1/graph'),apiFetch('/api/v1/portfolio')]);
     if(!gr.ok||!pr.ok)throw new Error(`HTTP ${gr.status}/${pr.status}`);
     graph=await gr.json();const p=await pr.json();
+    portfolioData=p;
     revision.textContent=`revision ${graph.revision}`;
     counts.innerHTML=`<span><b>${p.counts.epics}</b> epics</span><span><b>${p.counts.issues}</b> issues</span><span><b>${p.counts.milestones}</b> milestones</span><span><b>${p.counts.projects}</b> projects</span>`;
     render();setConnection('connected');
@@ -706,6 +1205,8 @@
   search.addEventListener('input',renderCurrentView);
   document.querySelector('#close').onclick=()=>{selected=null;showDetail(null);renderCurrentView()};
   document.querySelector('#fit').onclick=fit;
+  document.querySelector('#create-item').onclick=()=>showCreateItem('issue');
+  document.querySelector('#import-gitlab').onclick=showImportGitLab;
   viewPortfolio.onclick=()=>switchView('portfolio').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   viewMilestones.onclick=()=>switchView('milestones').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   document.querySelector('#sync-plan').onclick=showSyncPlan;

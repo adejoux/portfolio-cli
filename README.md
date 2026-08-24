@@ -1963,3 +1963,106 @@ to HTTP(S), mailto and relative/anchor URLs, so Markdown content cannot inject a
 The renderer is present in both the embedded fallback UI and the Svelte source.
 The detail drawer is also wider on desktop so code blocks and tables remain
 readable.
+
+
+## Server manage UI
+
+The web server now exposes the local Markdown portfolio as an editable
+application rather than a read-only viewer.
+
+### Edit issue / epic
+
+Opening an issue or epic shows an **Edit** action. The edit form supports:
+
+```text
+title
+state
+status (issues)
+project (issues)
+parent epic
+milestone
+labels
+assignees
+depends_on
+Markdown description
+```
+
+The Markdown editor has an in-place preview using the same safe renderer as the
+detail drawer.
+
+The item detail response revision is preserved and sent back with:
+
+```http
+If-Match: "<revision>"
+```
+
+on `PATCH`. If the Markdown workspace changed after the item was loaded, the
+server returns HTTP `409` and the UI reports the concurrent modification
+instead of overwriting the newer local file.
+
+### Create issue / epic
+
+The toolbar contains:
+
+```text
++ Create
+```
+
+which opens a drawer for creating either an issue or an epic. The form is
+backed by the existing:
+
+```text
+POST /api/v1/issues
+POST /api/v1/epics
+```
+
+and also sends the current portfolio revision through `If-Match`.
+
+### GitLab multi-import
+
+The toolbar also contains:
+
+```text
+Import GitLab
+```
+
+The browser supports:
+
+```text
+remote selection
+Issues / Epics tabs
+local filtering
+checkbox multi-selection
+Select visible / Clear visible
+pagination with Load more
+existing-import marker
+unmapped-project marker for group issues
+```
+
+Issue selection keys use project + IID, so identical IIDs from different
+projects cannot collide.
+
+Selected issues are sent to:
+
+```text
+POST /api/v1/import/issues
+```
+
+and selected epics to:
+
+```text
+POST /api/v1/import/epics
+```
+
+Imports remain asynchronous operations and reuse the same importer/baseline
+logic as the TUI.
+
+A new read-only endpoint:
+
+```text
+GET /api/v1/remotes
+```
+
+returns safe remote metadata (`name`, `type`, `url`, `groupPath`, `active`) for
+the web picker. It deliberately does not expose token environment names or
+credentials.

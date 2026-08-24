@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,6 +200,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("GET /api/v1/operations", s.handleOperations)
 	mux.HandleFunc("GET /api/v1/operations/{id}", s.handleOperation)
+	mux.HandleFunc("GET /api/v1/remotes", s.handleRemotes)
 
 	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)
@@ -255,6 +257,27 @@ func (s *Server) routes() http.Handler {
 		handler = s.debugMiddleware(handler)
 	}
 	return handler
+}
+
+func (s *Server) handleRemotes(w http.ResponseWriter, _ *http.Request) {
+	snapshot := s.readModel.Snapshot()
+	names := make([]string, 0, len(s.cfg.Remotes))
+	for name := range s.cfg.Remotes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]RemoteDTO, 0, len(names))
+	for _, name := range names {
+		remote := s.cfg.Remotes[name]
+		out = append(out, RemoteDTO{
+			Name:      name,
+			Type:      remote.Type,
+			URL:       remote.URL,
+			GroupPath: remote.GroupPath,
+			Active:    name == snapshot.Remote,
+		})
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, out)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

@@ -120,6 +120,14 @@ type ImportErrorDTO struct {
 	Error     string `json:"error"`
 }
 
+type RemoteDTO struct {
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	URL       string `json:"url,omitempty"`
+	GroupPath string `json:"groupPath,omitempty"`
+	Active    bool   `json:"active"`
+}
+
 type RemoteIssueDTO struct {
 	ID          string    `json:"id"`
 	IID         string    `json:"iid"`
