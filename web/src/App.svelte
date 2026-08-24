@@ -57,11 +57,52 @@
   let lastEvent = $state('');
   let counts = $state({ epics: 0, issues: 0, projects: 0, milestones: 0 });
   let apiToken = sessionStorage.getItem('portfolioToken') ?? '';
+  let serverInstanceID = $state('');
+
+  function observeServerInstance(response) {
+    const id = response?.headers?.get?.('X-Portfolio-Server-ID') ?? '';
+    if (!id) return '';
+    if (serverInstanceID && id !== serverInstanceID) {
+      lastEvent = `server changed ${serverInstanceID} → ${id}`;
+    }
+    serverInstanceID = id;
+    return id;
+  }
+
+  async function diagnoseAPI404(path, response) {
+    const responseServer = observeServerInstance(response);
+    const headers = new Headers();
+    if (apiToken) headers.set('Authorization', `Bearer ${apiToken}`);
+    try {
+      const health = await fetch('/api/v1/health', {headers, cache: 'no-store'});
+      const healthServer = observeServerInstance(health);
+      if (health.ok) {
+        const payload = await health.json().catch(() => ({}));
+        const id = healthServer || payload.serverId || 'unknown';
+        if (!responseServer) {
+          return `404 ${path}: response did not come from the Portfolio API, while health is OK on ${id}. Check proxy/base URL or whether another server is answering this origin.`;
+        }
+        if (healthServer && responseServer !== healthServer) {
+          return `404 ${path}: backend instance changed (${responseServer} → ${healthServer}).`;
+        }
+        return `404 ${path} from Portfolio server ${id}. The request reached Portfolio but the route did not match.`;
+      }
+      return `404 ${path}; health probe also returned HTTP ${health.status}${healthServer ? ` from ${healthServer}` : ' without a Portfolio server ID'}.`;
+    } catch (error) {
+      return `404 ${path}; health probe failed: ${error.message}.`;
+    }
+  }
+
+  async function apiHTTPError(path, response, label = 'API') {
+    if (response.status === 404) return diagnoseAPI404(path, response);
+    return `${label} HTTP ${response.status}`;
+  }
 
   async function apiFetch(path, options = {}, retry = true) {
     const headers = new Headers(options.headers ?? {});
     if (apiToken) headers.set('Authorization', `Bearer ${apiToken}`);
     const response = await fetch(path, { ...options, headers });
+    observeServerInstance(response);
     if (response.status === 401 && retry) {
       const value = window.prompt('Portfolio server token');
       if (value) {
@@ -414,8 +455,9 @@
   }
 
   async function loadMilestones() {
-    const response = await apiFetch('/api/v1/milestones-view');
-    if (!response.ok) throw new Error(`milestones: HTTP ${response.status}`);
+    const path = '/api/v1/milestones-view';
+    const response = await apiFetch(path);
+    if (!response.ok) throw new Error(await apiHTTPError(path, response, 'milestones'));
     const payload = await response.json();
     milestones = payload.milestones ?? [];
   }
@@ -453,8 +495,9 @@
     selectedMilestone = null;
     panelError = '';
     try {
-      const response = await apiFetch(`/api/v1/milestones/${encodeURIComponent(milestone.id)}/view`);
-      if (!response.ok) throw new Error(`milestone detail HTTP ${response.status}`);
+      const path = `/api/v1/milestones/${encodeURIComponent(milestone.id)}/view`;
+      const response = await apiFetch(path);
+      if (!response.ok) throw new Error(await apiHTTPError(path, response, 'milestone detail'));
       selectedMilestone = await response.json();
     } catch (error) {
       panelError = error.message;
@@ -1009,8 +1052,10 @@
     async function streamEvents() {
       while (!controller.signal.aborted) {
         try {
-          const response = await apiFetch('/api/v1/events', { signal: controller.signal });
-          if (!response.ok || !response.body) throw new Error(`events HTTP ${response.status}`);
+          const path = '/api/v1/events';
+          const response = await apiFetch(path, { signal: controller.signal });
+          if (!response.ok) throw new Error(await apiHTTPError(path, response, 'events'));
+          if (!response.body) throw new Error('events stream has no response body');
           status = 'connected';
 
           const reader = response.body.getReader();

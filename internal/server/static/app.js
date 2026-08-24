@@ -57,11 +57,58 @@
     error: '',
   };
   let apiToken = sessionStorage.getItem('portfolioToken') || '';
+  let serverInstanceID = '';
+
+  function observeServerInstance(response) {
+    const id = response?.headers?.get?.('X-Portfolio-Server-ID') || '';
+    if (!id) return '';
+    if (serverInstanceID && id !== serverInstanceID) {
+      lastEvent.textContent = `server changed ${serverInstanceID} → ${id}`;
+    }
+    serverInstanceID = id;
+    return id;
+  }
+
+  async function diagnoseAPI404(path, response) {
+    const responseServer = observeServerInstance(response);
+    const headers = new Headers();
+    if (apiToken) headers.set('Authorization', `Bearer ${apiToken}`);
+
+    try {
+      const health = await fetch('/api/v1/health', {
+        headers,
+        cache: 'no-store',
+      });
+      const healthServer = observeServerInstance(health);
+
+      if (health.ok) {
+        const payload = await health.json().catch(() => ({}));
+        const id = healthServer || payload.serverId || 'unknown';
+        if (!responseServer) {
+          return `404 ${path}: response did not come from the Portfolio API, while health is OK on ${id}. Check proxy/base URL or whether another server is answering this origin.`;
+        }
+        if (healthServer && responseServer !== healthServer) {
+          return `404 ${path}: backend instance changed (${responseServer} → ${healthServer}). Rebuild/restart consistency or a proxy is switching processes.`;
+        }
+        return `404 ${path} from Portfolio server ${id}. The route reached the Portfolio process but did not match; check the exact path/trailing slash in Network.`;
+      }
+
+      return `404 ${path}; health probe also returned HTTP ${health.status}${healthServer ? ` from ${healthServer}` : ' without a Portfolio server ID'}. The browser is probably no longer reaching the expected backend.`;
+    } catch (error) {
+      return `404 ${path}; health probe failed: ${error.message}. The Portfolio backend or proxy may have disappeared.`;
+    }
+  }
+
+  async function apiHTTPError(path, response, label='API') {
+    if (response.status === 404) return diagnoseAPI404(path, response);
+    return `${label} HTTP ${response.status}`;
+  }
 
   async function apiFetch(path, options = {}, retry = true) {
     const headers = new Headers(options.headers || {});
     if (apiToken) headers.set('Authorization', `Bearer ${apiToken}`);
     const response = await fetch(path, { ...options, headers });
+    observeServerInstance(response);
     if (response.status === 401 && retry) {
       const value = window.prompt('Portfolio server token');
       if (value) {
@@ -1986,8 +2033,9 @@
   }
 
   async function loadMilestones() {
-    const response = await apiFetch('/api/v1/milestones-view');
-    if (!response.ok) throw new Error(`milestones HTTP ${response.status}`);
+    const path = '/api/v1/milestones-view';
+    const response = await apiFetch(path);
+    if (!response.ok) throw new Error(await apiHTTPError(path, response, 'milestones'));
     const payload = await response.json();
     milestones = payload.milestones || [];
     revision.textContent = `revision ${payload.revision}`;
@@ -2043,8 +2091,9 @@
     detail.innerHTML = `<span class="kind">milestone</span><h2>Loading…</h2>
       <div class="description loading">Loading milestone details…</div>`;
     try {
-      const response = await apiFetch(`/api/v1/milestones/${encodeURIComponent(id)}/view`);
-      if (!response.ok) throw new Error(`milestone detail HTTP ${response.status}`);
+      const path = `/api/v1/milestones/${encodeURIComponent(id)}/view`;
+      const response = await apiFetch(path);
+      if (!response.ok) throw new Error(await apiHTTPError(path, response, 'milestone detail'));
       const m = await response.json();
       const items = m.items || [];
       const itemRows = items.length ? items.map(item => `
@@ -2160,8 +2209,10 @@
   async function streamEvents() {
     while (true) {
       try {
-        const response = await apiFetch('/api/v1/events');
-        if (!response.ok || !response.body) throw new Error(`events HTTP ${response.status}`);
+        const path = '/api/v1/events';
+        const response = await apiFetch(path);
+        if (!response.ok) throw new Error(await apiHTTPError(path, response, 'events'));
+        if (!response.body) throw new Error('events stream has no response body');
         setConnection('connected');
         const reader = response.body.getReader();
         const decoder = new TextDecoder();

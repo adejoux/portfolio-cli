@@ -61,6 +61,7 @@ type Server struct {
 
 	mutationMu sync.Mutex
 	token      string
+	instanceID string
 	handler    http.Handler
 }
 
@@ -109,6 +110,7 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 		operations: newOperationManager(events),
 		watcher:    newPortfolioWatcher(cfg),
 		token:      token,
+		instanceID: fmt.Sprintf("srv_%x", time.Now().UTC().UnixNano()),
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -224,12 +226,23 @@ func (s *Server) routes() http.Handler {
 		fileServer := http.FileServer(http.FS(staticFS))
 		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				http.NotFound(w, r)
+				writeJSON(w, http.StatusNotFound, map[string]any{
+					"type":     "about:blank",
+					"title":    http.StatusText(http.StatusNotFound),
+					"status":   http.StatusNotFound,
+					"detail":   "API route not found",
+					"method":   r.Method,
+					"path":     r.URL.Path,
+					"serverId": s.instanceID,
+				})
 				return
 			}
 			path := strings.TrimPrefix(r.URL.Path, "/")
 			if path == "" {
 				path = "index.html"
+			}
+			if path == "index.html" || path == "app.js" || path == "app.css" {
+				w.Header().Set("Cache-Control", "no-cache")
 			}
 			if _, err := fs.Stat(staticFS, path); err != nil {
 				// SPA fallback.
@@ -253,6 +266,9 @@ func (s *Server) routes() http.Handler {
 	if s.token != "" {
 		handler = s.authMiddleware(handler)
 	}
+	// Keep route normalization and the server-instance header outside auth so
+	// even rejected/diagnostic requests identify the process that answered.
+	handler = s.routeStabilityMiddleware(handler)
 	if s.opts.Debug {
 		handler = s.debugMiddleware(handler)
 	}
@@ -283,7 +299,7 @@ func (s *Server) handleRemotes(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	snap := s.readModel.Snapshot()
 	writeJSONRevision(w, http.StatusOK, snap.Revision, map[string]any{
-		"status": "ok", "revision": snap.Revision, "loadedAt": snap.LoadedAt,
+		"status": "ok", "revision": snap.Revision, "loadedAt": snap.LoadedAt, "serverId": s.instanceID,
 	})
 }
 
@@ -463,7 +479,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	keepAlive := time.NewTicker(20 * time.Second)
+	keepAlive := time.NewTicker(10 * time.Second)
 	defer keepAlive.Stop()
 
 	for {
@@ -548,6 +564,62 @@ func isLoopbackListen(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+type responseStatusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *responseStatusRecorder) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *responseStatusRecorder) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *responseStatusRecorder) Flush() {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (s *Server) routeStabilityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Portfolio-Server-ID", s.instanceID)
+
+		// API clients and some reverse proxies occasionally re-request an
+		// endpoint with a trailing slash. Go's method-aware ServeMux patterns
+		// are exact for routes such as "GET /api/v1/events", so the extra slash
+		// would otherwise fall through to 404.
+		if strings.HasPrefix(r.URL.Path, "/api/") && len(r.URL.Path) > 1 {
+			canonical := strings.TrimRight(r.URL.Path, "/")
+			if canonical == "" {
+				canonical = "/"
+			}
+			if canonical != r.URL.Path {
+				r2 := r.Clone(r.Context())
+				u := *r.URL
+				u.Path = canonical
+				u.RawPath = ""
+				r2.URL = &u
+				next.ServeHTTP(w, r2)
+				return
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -569,8 +641,20 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 func (s *Server) debugMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
-		s.opts.Logger.Printf("%s %s %s", r.Method, safeRequestURL(r.URL), time.Since(start).Round(time.Millisecond))
+		rec := &responseStatusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		s.opts.Logger.Printf(
+			"%s %s -> %d %s server=%s",
+			r.Method,
+			safeRequestURL(r.URL),
+			status,
+			time.Since(start).Round(time.Millisecond),
+			s.instanceID,
+		)
 	})
 }
 
