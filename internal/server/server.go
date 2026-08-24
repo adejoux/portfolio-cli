@@ -18,12 +18,16 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/markdown"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
 	"github.com/example/portfolio-cli/internal/service"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/example/portfolio-cli/internal/template"
 )
 
 //go:embed static/*
@@ -41,12 +45,22 @@ type Options struct {
 }
 
 type Server struct {
-	cfg       config.Config
-	opts      Options
-	readModel *service.ReadModel
-	events    *eventBroker
-	token     string
-	handler   http.Handler
+	cfg        config.Config
+	opts       Options
+	readModel  *service.ReadModel
+	service    *service.Service
+	items      *markdown.Repository
+	projects   *markdown.ProjectRepository
+	milestones *markdown.MilestoneRepository
+	syncStore  *portfoliosync.Store
+
+	events     *eventBroker
+	operations *operationManager
+	watcher    *portfolioWatcher
+
+	mutationMu sync.Mutex
+	token      string
+	handler    http.Handler
 }
 
 func New(cfg config.Config, opts Options) (*Server, error) {
@@ -76,12 +90,24 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 		opts.Logger = log.New(os.Stderr, "portfolio-server ", log.LstdFlags)
 	}
 
+	items := markdown.New(cfg)
+	projects := markdown.NewProjectRepository(cfg)
+	milestones := markdown.NewMilestoneRepository(cfg)
+	events := newEventBroker()
+
 	s := &Server{
-		cfg:       cfg,
-		opts:      opts,
-		readModel: service.NewReadModel(cfg, remote),
-		events:    newEventBroker(),
-		token:     token,
+		cfg:        cfg,
+		opts:       opts,
+		readModel:  service.NewReadModel(cfg, remote),
+		service:    service.New(items, projects, template.New(cfg)),
+		items:      items,
+		projects:   projects,
+		milestones: milestones,
+		syncStore:  portfoliosync.NewStore(cfg.Storage.Root),
+		events:     events,
+		operations: newOperationManager(events),
+		watcher:    newPortfolioWatcher(cfg),
+		token:      token,
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -114,8 +140,8 @@ func (s *Server) Run(ctx context.Context) error {
 
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
-	go watchPortfolio(
-		watchCtx, s.cfg, s.readModel, s.events, s.opts.PollInterval,
+	go s.watcher.run(
+		watchCtx, s.readModel, s.events, s.opts.PollInterval,
 		func(err error) { s.opts.Logger.Printf("reload error: %v", err) },
 	)
 
@@ -169,6 +195,25 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/milestones/{id}", s.handleMilestone)
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
+	mux.HandleFunc("GET /api/v1/operations", s.handleOperations)
+	mux.HandleFunc("GET /api/v1/operations/{id}", s.handleOperation)
+
+	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
+	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)
+	mux.HandleFunc("POST /api/v1/epics", s.handleCreateEpic)
+	mux.HandleFunc("PATCH /api/v1/epics/{id}", s.handlePatchEpic)
+	mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	mux.HandleFunc("PATCH /api/v1/projects/{id}", s.handlePatchProject)
+
+	mux.HandleFunc("POST /api/v1/sync/plan", s.handleSyncPlan)
+	mux.HandleFunc("POST /api/v1/sync/apply", s.handleSyncApply)
+
+	mux.HandleFunc("GET /api/v1/remotes/{remote}/issues", s.handleRemoteIssues)
+	mux.HandleFunc("GET /api/v1/remotes/{remote}/epics", s.handleRemoteEpics)
+	mux.HandleFunc("POST /api/v1/import/issues", s.handleImportIssues)
+	mux.HandleFunc("POST /api/v1/import/epics", s.handleImportEpics)
+
+	mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 
 	if !s.opts.NoUI {
 		staticFS, _ := fs.Sub(embeddedStatic, "static")
@@ -212,17 +257,19 @@ func (s *Server) routes() http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	snap := s.readModel.Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONRevision(w, http.StatusOK, snap.Revision, map[string]any{
 		"status": "ok", "revision": snap.Revision, "loadedAt": snap.LoadedAt,
 	})
 }
 
 func (s *Server) handlePortfolio(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, projectPortfolio(s.cfg, s.readModel.Snapshot()))
+	snap := s.readModel.Snapshot()
+	writeJSONRevision(w, http.StatusOK, snap.Revision, projectPortfolio(s.cfg, snap))
 }
 
 func (s *Server) handleGraph(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, projectGraph(s.cfg, s.readModel.Snapshot()))
+	snap := s.readModel.Snapshot()
+	writeJSONRevision(w, http.StatusOK, snap.Revision, projectGraph(s.cfg, snap))
 }
 
 func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
@@ -231,7 +278,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 	for _, project := range snap.Projects {
 		out = append(out, projectDTO(s.cfg, snap.Remote, project))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSONRevision(w, http.StatusOK, snap.Revision, out)
 }
 
 func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +286,7 @@ func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
 	snap := s.readModel.Snapshot()
 	for _, project := range snap.Projects {
 		if project.ID == id {
-			writeJSON(w, http.StatusOK, projectDTO(s.cfg, snap.Remote, project))
+			writeJSONRevision(w, http.StatusOK, snap.Revision, projectDTO(s.cfg, snap.Remote, project))
 			return
 		}
 	}
@@ -264,7 +311,7 @@ func (s *Server) handleWorkItemList(w http.ResponseWriter, kind domain.Kind) {
 	for _, item := range items {
 		out = append(out, workItemDTO(s.cfg, snap, item))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSONRevision(w, http.StatusOK, snap.Revision, out)
 }
 
 func (s *Server) handleEpic(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +334,7 @@ func (s *Server) handleWorkItem(w http.ResponseWriter, r *http.Request, kind dom
 		writeProblem(w, http.StatusNotFound, string(kind)+" not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, workItemDTO(s.cfg, snap, item))
+	writeJSONRevision(w, http.StatusOK, snap.Revision, workItemDTO(s.cfg, snap, item))
 }
 
 func (s *Server) handleMilestones(w http.ResponseWriter, _ *http.Request) {
@@ -296,7 +343,7 @@ func (s *Server) handleMilestones(w http.ResponseWriter, _ *http.Request) {
 	for _, milestone := range snap.Milestones {
 		out = append(out, milestoneDTO(s.cfg, snap.Remote, milestone))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSONRevision(w, http.StatusOK, snap.Revision, out)
 }
 
 func (s *Server) handleMilestone(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +351,7 @@ func (s *Server) handleMilestone(w http.ResponseWriter, r *http.Request) {
 	snap := s.readModel.Snapshot()
 	if snap.Index != nil {
 		if milestone := snap.Index.Milestone(ref); milestone != nil {
-			writeJSON(w, http.StatusOK, milestoneDTO(s.cfg, snap.Remote, milestone))
+			writeJSONRevision(w, http.StatusOK, snap.Revision, milestoneDTO(s.cfg, snap.Remote, milestone))
 			return
 		}
 	}
@@ -312,9 +359,10 @@ func (s *Server) handleMilestone(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	snap := s.readModel.Snapshot()
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if query == "" {
-		writeJSON(w, http.StatusOK, []portfoliosearch.Result{})
+		writeJSONRevision(w, http.StatusOK, snap.Revision, []portfoliosearch.Result{})
 		return
 	}
 	filters := portfoliosearch.Filters{
@@ -347,7 +395,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			Description: result.Description, Rank: result.Rank,
 		})
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSONRevision(w, http.StatusOK, snap.Revision, out)
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

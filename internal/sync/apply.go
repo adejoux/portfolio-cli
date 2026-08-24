@@ -64,12 +64,12 @@ func (o ApplyOptions) conflictPolicyFor(id string) ConflictPolicy {
 }
 
 type ApplyResult struct {
-	Created int
-	Updated int
-	Pulled  int
-	Closed  int
-	Skipped int
-	Blocked int
+	Created int `json:"created"`
+	Updated int `json:"updated"`
+	Pulled  int `json:"pulled"`
+	Closed  int `json:"closed"`
+	Skipped int `json:"skipped"`
+	Blocked int `json:"blocked"`
 }
 
 type Applier struct {

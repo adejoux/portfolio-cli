@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
 
 type Action string
@@ -28,44 +29,44 @@ const (
 )
 
 type ItemState struct {
-	Title       string
-	Description string
-	State       string
-	Status      string
-	Project     string
-	Parent      string
-	Milestone   string
-	Labels      []string
-	Assignees   []string
-	StartDate   string
-	DueDate     string
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	State       string   `json:"state"`
+	Status      string   `json:"status,omitempty"`
+	Project     string   `json:"project,omitempty"`
+	Parent      string   `json:"parent,omitempty"`
+	Milestone   string   `json:"milestone,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	Assignees   []string `json:"assignees,omitempty"`
+	StartDate   string   `json:"startDate,omitempty"`
+	DueDate     string   `json:"dueDate,omitempty"`
 }
 
 type FieldDiff struct {
-	Field  string
-	Local  string
-	Remote string
+	Field  string `json:"field"`
+	Local  string `json:"local"`
+	Remote string `json:"remote"`
 }
 
 type Change struct {
-	Action        Action
-	Kind          domain.Kind
-	ID            string
-	Title         string
-	Remote        string
-	Fields        []string
-	Checksum      string
-	Local         *ItemState
-	RemoteState   *ItemState
-	Diffs         []FieldDiff
-	BlockedReason string
+	Action        Action      `json:"action"`
+	Kind          domain.Kind `json:"kind"`
+	ID            string      `json:"id"`
+	Title         string      `json:"title"`
+	Remote        string      `json:"remote,omitempty"`
+	Fields        []string    `json:"fields,omitempty"`
+	Checksum      string      `json:"checksum,omitempty"`
+	Local         *ItemState  `json:"local,omitempty"`
+	RemoteState   *ItemState  `json:"remoteState,omitempty"`
+	Diffs         []FieldDiff `json:"diffs,omitempty"`
+	BlockedReason string      `json:"blockedReason,omitempty"`
 }
 
 type Plan struct {
-	GeneratedAt time.Time
-	Offline     bool
-	BaseTime    *time.Time
-	Changes     []Change
+	GeneratedAt time.Time  `json:"generatedAt"`
+	Offline     bool       `json:"offline"`
+	BaseTime    *time.Time `json:"baseTime,omitempty"`
+	Changes     []Change   `json:"changes"`
 }
 
 func (p Plan) HasChanges() bool {
@@ -138,6 +139,88 @@ func (s *Store) Save(snapshot Snapshot) error {
 		return fmt.Errorf("write sync snapshot: %w", err)
 	}
 	return nil
+}
+
+// RecordImportedWorkItem records a three-way-sync baseline immediately after a
+// GitLab import or refresh has written the remote state into local Markdown.
+// This is deliberately not used for skipped imports because the existing local
+// file may have diverged from GitLab.
+func (s *Store) RecordImportedWorkItem(remoteName string, item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
+	if s == nil || item == nil {
+		return nil
+	}
+	remoteName = strings.TrimSpace(remoteName)
+	if remoteName == "" {
+		return fmt.Errorf("sync baseline remote name is required")
+	}
+	ref, ok := item.Remotes[remoteName]
+	if !ok || strings.TrimSpace(ref.ID) == "" {
+		return fmt.Errorf("work item %s has no remote mapping for %q", item.ID, remoteName)
+	}
+
+	snapshot, err := s.Load(remoteName)
+	if err != nil {
+		return err
+	}
+	if snapshot.Items == nil {
+		snapshot.Items = map[string]SnapshotItem{}
+	}
+	snapshot.Remote = remoteName
+	snapshot.RefreshedAt = time.Now().UTC()
+	snapshot.Items[item.ID] = SnapshotItem{
+		ID:              item.ID,
+		Kind:            item.Kind,
+		Title:           item.Title,
+		State:           item.State,
+		Checksum:        Checksum(item),
+		RemoteID:        ref.ID,
+		Reference:       ref.Reference,
+		RemoteUpdatedAt: remoteItem.UpdatedAt,
+		RemoteChecksum:  RemoteWorkItemChecksum(remoteItem),
+	}
+	return s.Save(snapshot)
+}
+
+// RecordImportedMilestone is the milestone equivalent of
+// RecordImportedWorkItem.
+func (s *Store) RecordImportedMilestone(remoteName string, milestone *domain.Milestone, remoteMilestone gitlabremote.Milestone) error {
+	if s == nil || milestone == nil {
+		return nil
+	}
+	remoteName = strings.TrimSpace(remoteName)
+	if remoteName == "" {
+		return fmt.Errorf("sync baseline remote name is required")
+	}
+	ref, ok := milestone.Remotes[remoteName]
+	if !ok || strings.TrimSpace(ref.ID) == "" {
+		return fmt.Errorf("milestone %s has no remote mapping for %q", milestone.ID, remoteName)
+	}
+
+	snapshot, err := s.Load(remoteName)
+	if err != nil {
+		return err
+	}
+	if snapshot.Items == nil {
+		snapshot.Items = map[string]SnapshotItem{}
+	}
+	var remoteUpdatedAt time.Time
+	if strings.TrimSpace(remoteMilestone.UpdatedAt) != "" {
+		remoteUpdatedAt, _ = time.Parse(time.RFC3339, remoteMilestone.UpdatedAt)
+	}
+	snapshot.Remote = remoteName
+	snapshot.RefreshedAt = time.Now().UTC()
+	snapshot.Items[milestone.ID] = SnapshotItem{
+		ID:              milestone.ID,
+		Kind:            domain.KindMilestone,
+		Title:           milestone.Title,
+		State:           milestone.State,
+		Checksum:        ChecksumMilestone(milestone),
+		RemoteID:        ref.ID,
+		Reference:       ref.Reference,
+		RemoteUpdatedAt: remoteUpdatedAt,
+		RemoteChecksum:  RemoteMilestoneChecksum(remoteMilestone),
+	}
+	return s.Save(snapshot)
 }
 
 type Planner struct {

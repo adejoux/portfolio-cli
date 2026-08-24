@@ -11,6 +11,7 @@ import (
 	"github.com/example/portfolio-cli/internal/markdown"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
 // GitLabOptions controls a targeted import from a configured GitLab remote.
@@ -31,10 +32,18 @@ type GitLabImporter struct {
 	items      *markdown.Repository
 	projects   *markdown.ProjectRepository
 	milestones *markdown.MilestoneRepository
+	syncStore  *portfoliosync.Store
 }
 
 func NewGitLab(client *gitlabremote.Client, items *markdown.Repository, projects *markdown.ProjectRepository, milestones *markdown.MilestoneRepository) *GitLabImporter {
-	return &GitLabImporter{client: client, items: items, projects: projects, milestones: milestones}
+	var syncStore *portfoliosync.Store
+	if items != nil {
+		syncStore = portfoliosync.NewStore(items.Root())
+	}
+	return &GitLabImporter{
+		client: client, items: items, projects: projects, milestones: milestones,
+		syncStore: syncStore,
+	}
 }
 
 // ImportEpic imports one group-scoped epic by IID. Missing parent epics and a
@@ -179,6 +188,11 @@ func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote
 		} else if err := i.items.Save(item); err != nil {
 			return nil, err
 		}
+		if i.syncStore != nil {
+			if err := i.syncStore.RecordImportedWorkItem(opts.RemoteName, item, remote); err != nil {
+				return nil, fmt.Errorf("record sync baseline for %s %s: %w", remote.Kind, remote.IID, err)
+			}
+		}
 	}
 	*results = append(*results, Result{Kind: remote.Kind, Action: action, RemoteID: remote.ID, LocalID: item.ID, Title: item.Title, Path: item.Path})
 	return item, nil
@@ -307,6 +321,11 @@ func (i *GitLabImporter) importMilestone(ctx context.Context, remote gitlabremot
 			}
 		} else if err := i.milestones.Save(m); err != nil {
 			return "", err
+		}
+		if i.syncStore != nil {
+			if err := i.syncStore.RecordImportedMilestone(opts.RemoteName, m, rm); err != nil {
+				return "", fmt.Errorf("record sync baseline for milestone %s: %w", rm.Title, err)
+			}
 		}
 	}
 	return m.ID, nil

@@ -43,6 +43,7 @@ func serverFixture(t *testing.T) (*Server, config.Config) {
 	epic := &domain.WorkItem{
 		ID: "epc_auth", Slug: "auth", Kind: domain.KindEpic,
 		Title: "Authentication", State: "open", CreatedAt: now, UpdatedAt: now,
+		Description: "# Authentication\n\nEpic **content** from Markdown.",
 	}
 	if err := items.Save(epic); err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func serverFixture(t *testing.T) (*Server, config.Config) {
 		ID: "iss_oauth", Slug: "oauth", Kind: domain.KindIssue,
 		Title: "OAuth callback", State: "open", Project: "api", Parent: epic.ID,
 		CreatedAt: now, UpdatedAt: now,
+		Description: "## Acceptance criteria\n\n- callback validates state\n- errors are traced",
 	}
 	if err := items.Save(issue); err != nil {
 		t.Fatal(err)
@@ -81,6 +83,45 @@ func TestGraphEndpoint(t *testing.T) {
 	}
 	if len(graph.Nodes) != 2 || len(graph.Edges) != 1 {
 		t.Fatalf("graph=%#v", graph)
+	}
+}
+
+func TestIssueDetailEndpointReturnsMarkdownContent(t *testing.T) {
+	srv, _ := serverFixture(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var item WorkItemDTO
+	if err := json.NewDecoder(rec.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	if item.ID != "iss_oauth" {
+		t.Fatalf("id=%q", item.ID)
+	}
+	if item.Description != "## Acceptance criteria\n\n- callback validates state\n- errors are traced" {
+		t.Fatalf("description=%q", item.Description)
+	}
+}
+
+func TestEpicDetailEndpointReturnsMarkdownContent(t *testing.T) {
+	srv, _ := serverFixture(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/epics/epc_auth", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var item WorkItemDTO
+	if err := json.NewDecoder(rec.Body).Decode(&item); err != nil {
+		t.Fatal(err)
+	}
+	if item.Description != "# Authentication\n\nEpic **content** from Markdown." {
+		t.Fatalf("description=%q", item.Description)
 	}
 }
 

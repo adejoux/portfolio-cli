@@ -8,19 +8,65 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/service"
 )
 
-// watchPortfolio uses a lightweight filesystem fingerprint rather than adding a
-// process-global watcher dependency. The externally observable contract is the
-// same: Markdown/YAML changes trigger a reload and an SSE portfolio.changed
-// event. The interval is intentionally short for local interactive use.
-func watchPortfolio(
+// portfolioWatcher tracks the last observed filesystem fingerprint. It is shared
+// with server-side mutations so a successful API write can advance the watcher
+// baseline immediately and avoid a duplicate reload/event on the next poll.
+type portfolioWatcher struct {
+	paths []string
+
+	mu   sync.Mutex
+	last string
+}
+
+func newPortfolioWatcher(cfg config.Config) *portfolioWatcher {
+	return &portfolioWatcher{paths: portfolioWatchPaths(cfg)}
+}
+
+func (w *portfolioWatcher) init() error {
+	current, err := fingerprint(w.paths)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.last = current
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *portfolioWatcher) markCurrent() error {
+	current, err := fingerprint(w.paths)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.last = current
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *portfolioWatcher) changed() (bool, error) {
+	current, err := fingerprint(w.paths)
+	if err != nil {
+		return false, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if current == w.last {
+		return false, nil
+	}
+	w.last = current
+	return true, nil
+}
+
+func (w *portfolioWatcher) run(
 	ctx context.Context,
-	cfg config.Config,
 	readModel *service.ReadModel,
 	broker *eventBroker,
 	interval time.Duration,
@@ -29,9 +75,7 @@ func watchPortfolio(
 	if interval <= 0 {
 		interval = 750 * time.Millisecond
 	}
-	paths := portfolioWatchPaths(cfg)
-	last, err := fingerprint(paths)
-	if err != nil && onError != nil {
+	if err := w.init(); err != nil && onError != nil {
 		onError(err)
 	}
 
@@ -43,17 +87,17 @@ func watchPortfolio(
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			current, err := fingerprint(paths)
+			changed, err := w.changed()
 			if err != nil {
 				if onError != nil {
 					onError(err)
 				}
 				continue
 			}
-			if current == last {
+			if !changed {
 				continue
 			}
-			last = current
+
 			snapshot, err := readModel.Load(ctx)
 			if err != nil {
 				if onError != nil {
@@ -69,6 +113,7 @@ func watchPortfolio(
 				Type:     "portfolio.changed",
 				Revision: snapshot.Revision,
 				Data: map[string]any{
+					"source":     "filesystem",
 					"epics":      len(snapshot.Epics),
 					"issues":     len(snapshot.Issues),
 					"projects":   len(snapshot.Projects),

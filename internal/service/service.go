@@ -50,7 +50,10 @@ func NewMilestoneID() string {
 type CreateInput struct {
 	Kind                                                     domain.Kind
 	Title, Project, Parent, Milestone, Template, Description string
+	Status                                                   string
 	Labels                                                   []string
+	Assignees                                                []string
+	DependsOn                                                []string
 }
 
 func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
@@ -71,6 +74,7 @@ func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 			templateName = project.Defaults.IssueTemplate
 		}
 		in.Labels = mergeStrings(project.Defaults.Labels, in.Labels)
+		in.Assignees = mergeStrings(project.Defaults.Assignees, in.Assignees)
 	case domain.KindEpic:
 		if strings.TrimSpace(in.Project) != "" {
 			return nil, errors.New("epics are global and cannot reference a project")
@@ -79,9 +83,18 @@ func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 	if templateName == "" {
 		templateName = s.renderer.DefaultTemplate(in.Kind)
 	}
-	item := &domain.WorkItem{ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title, Project: in.Project, Parent: in.Parent, Milestone: in.Milestone, Template: templateName, Labels: in.Labels, State: "open", CreatedAt: now, UpdatedAt: now, Description: in.Description}
+	item := &domain.WorkItem{
+		ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title,
+		Project: in.Project, Parent: in.Parent, Milestone: in.Milestone,
+		Template: templateName, Labels: in.Labels, Assignees: in.Assignees,
+		DependsOn: in.DependsOn, State: "open", CreatedAt: now, UpdatedAt: now,
+		Description: in.Description,
+	}
 	if in.Kind == domain.KindIssue {
-		item.Status = "To do"
+		item.Status = strings.TrimSpace(in.Status)
+		if item.Status == "" {
+			item.Status = "To do"
+		}
 	}
 	if item.Description == "" && item.Template != "" {
 		d, err := s.renderer.Render(item)
@@ -123,6 +136,188 @@ func (s *Service) IssuesByEpic(ref string) (*domain.WorkItem, []*domain.WorkItem
 		}
 	}
 	return epic, children, nil
+}
+
+type UpdateWorkItemInput struct {
+	Title       *string
+	Project     *string
+	Parent      *string
+	Milestone   *string
+	Description *string
+	State       *string
+	Status      *string
+	Labels      *[]string
+	Assignees   *[]string
+	DependsOn   *[]string
+}
+
+func (s *Service) UpdateWorkItem(kind domain.Kind, ref string, in UpdateWorkItemInput) (*domain.WorkItem, error) {
+	item, err := s.repo.Find(kind, ref)
+	if err != nil {
+		return nil, err
+	}
+
+	if in.Title != nil {
+		title := strings.TrimSpace(*in.Title)
+		if title == "" {
+			return nil, errors.New("title cannot be empty")
+		}
+		if title != item.Title {
+			renamed, err := s.RenameWorkItem(kind, item.ID, title)
+			if err != nil {
+				return nil, err
+			}
+			item = renamed.Item
+		}
+	}
+
+	if in.Project != nil {
+		projectRef := strings.TrimSpace(*in.Project)
+		if kind == domain.KindEpic && projectRef != "" {
+			return nil, errors.New("epics are global and cannot reference a project")
+		}
+		if kind == domain.KindIssue {
+			if projectRef == "" {
+				return nil, errors.New("issues require a project")
+			}
+			project, err := s.projects.Find(projectRef)
+			if err != nil {
+				return nil, err
+			}
+			item.Project = project.ID
+		}
+	}
+	if in.Parent != nil {
+		item.Parent = strings.TrimSpace(*in.Parent)
+	}
+	if in.Milestone != nil {
+		item.Milestone = strings.TrimSpace(*in.Milestone)
+	}
+	if in.Description != nil {
+		item.Description = *in.Description
+	}
+	if in.State != nil {
+		state := strings.ToLower(strings.TrimSpace(*in.State))
+		if state != "open" && state != "closed" {
+			return nil, fmt.Errorf("unsupported state %q: expected open or closed", *in.State)
+		}
+		item.State = state
+	}
+	if in.Status != nil {
+		if kind != domain.KindIssue && strings.TrimSpace(*in.Status) != "" {
+			return nil, errors.New("status is only supported on issues")
+		}
+		item.Status = strings.TrimSpace(*in.Status)
+	}
+	if in.Labels != nil {
+		item.Labels = append([]string(nil), (*in.Labels)...)
+	}
+	if in.Assignees != nil {
+		item.Assignees = append([]string(nil), (*in.Assignees)...)
+	}
+	if in.DependsOn != nil {
+		item.DependsOn = append([]string(nil), (*in.DependsOn)...)
+	}
+
+	item.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Save(item); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+type CreateProjectInput struct {
+	ID, Name, Description, Remote, GitLabPath, IssueTemplate string
+	Labels, Owners, Assignees                                []string
+}
+
+func (s *Service) CreateProject(in CreateProjectInput) (*domain.Project, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return nil, errors.New("project name is required")
+	}
+	if strings.TrimSpace(in.ID) == "" {
+		in.ID = Slug(in.Name)
+	}
+	if in.ID == "" {
+		return nil, errors.New("project id is required")
+	}
+	if existing, err := s.projects.Find(in.ID); err == nil && existing != nil {
+		return nil, fmt.Errorf("project %q already exists", in.ID)
+	}
+	now := time.Now().UTC()
+	project := &domain.Project{
+		ID: in.ID, Name: in.Name, Description: in.Description,
+		GitLab: domain.ProjectGitLab{Remote: strings.TrimSpace(in.Remote), Path: strings.TrimSpace(in.GitLabPath)},
+		Defaults: domain.ProjectDefaults{
+			IssueTemplate: strings.TrimSpace(in.IssueTemplate),
+			Labels:        append([]string(nil), in.Labels...),
+			Assignees:     append([]string(nil), in.Assignees...),
+		},
+		Owners:    append([]string(nil), in.Owners...),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.projects.Save(project); err != nil {
+		return nil, err
+	}
+	return project, nil
+}
+
+type UpdateProjectInput struct {
+	Name          *string
+	Description   *string
+	Remote        *string
+	GitLabPath    *string
+	IssueTemplate *string
+	Labels        *[]string
+	Owners        *[]string
+	Assignees     *[]string
+}
+
+func (s *Service) UpdateProject(ref string, in UpdateProjectInput) (*domain.Project, error) {
+	project, err := s.projects.Find(ref)
+	if err != nil {
+		return nil, err
+	}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			return nil, errors.New("project name cannot be empty")
+		}
+		if !strings.EqualFold(name, project.Name) {
+			renamed, _, err := s.RenameProject(project.ID, name)
+			if err != nil {
+				return nil, err
+			}
+			project = renamed
+		}
+	}
+	if in.Description != nil {
+		project.Description = *in.Description
+	}
+	if in.Remote != nil {
+		project.GitLab.Remote = strings.TrimSpace(*in.Remote)
+	}
+	if in.GitLabPath != nil {
+		project.GitLab.Path = strings.TrimSpace(*in.GitLabPath)
+	}
+	if in.IssueTemplate != nil {
+		project.Defaults.IssueTemplate = strings.TrimSpace(*in.IssueTemplate)
+	}
+	if in.Labels != nil {
+		project.Defaults.Labels = append([]string(nil), (*in.Labels)...)
+	}
+	if in.Assignees != nil {
+		project.Defaults.Assignees = append([]string(nil), (*in.Assignees)...)
+	}
+	if in.Owners != nil {
+		project.Owners = append([]string(nil), (*in.Owners)...)
+	}
+	project.UpdatedAt = time.Now().UTC()
+	if err := s.projects.Save(project); err != nil {
+		return nil, err
+	}
+	return project, nil
 }
 
 func mergeStrings(defaults, explicit []string) []string {

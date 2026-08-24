@@ -12,6 +12,13 @@
   let edges = $state.raw([]);
   let graph = $state.raw({ revision: 0, nodes: [], edges: [] });
   let selected = $state(null);
+  let selectedLoading = $state(false);
+  let selectedError = $state('');
+  let panel = $state('node');
+  let syncPlan = $state(null);
+  let operations = $state.raw([]);
+  let activeOperation = $state(null);
+  let panelError = $state('');
   let query = $state('');
   let status = $state('loading');
   let lastEvent = $state('');
@@ -115,14 +122,122 @@
     status = 'connected';
   }
 
-  function selectNode(payload) {
-    const node = payload?.node;
-    if (!node) return;
-    selected = graph.nodes.find((n) => n.id === node.id) ?? null;
+  async function selectNode(payload) {
+    const flowNode = payload?.node ?? payload?.detail?.node ?? payload;
+    const graphNode = graph.nodes.find((n) => n.id === flowNode?.id);
+    if (!graphNode) return;
+
+    panel = 'node';
+    selected = graphNode;
+    selectedLoading = true;
+    selectedError = '';
+
+    try {
+      const collection = graphNode.kind === 'epic' ? 'epics' : 'issues';
+      const response = await apiFetch(`/api/v1/${collection}/${encodeURIComponent(graphNode.id)}`);
+      if (!response.ok) throw new Error(`detail HTTP ${response.status}`);
+      const full = await response.json();
+
+      selected = {
+        ...graphNode,
+        ...full,
+        projectName: graphNode.projectName || full.project,
+        url: full.remote?.url || graphNode.url || '',
+      };
+    } catch (error) {
+      selectedError = error.message;
+    } finally {
+      selectedLoading = false;
+    }
+  }
+
+  function actionSymbol(action) {
+    return ({ create: '+', update: '↑', pull: '↓', conflict: '!', blocked: '×', close: '−', noop: '=' })[action] ?? '·';
+  }
+
+  async function showSyncPlan() {
+    panel = 'sync';
+    selected = null;
+    syncPlan = null;
+    panelError = '';
+    try {
+      const response = await apiFetch('/api/v1/sync/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!response.ok) throw new Error(`sync plan HTTP ${response.status}: ${await response.text()}`);
+      syncPlan = await response.json();
+    } catch (error) {
+      panelError = error.message;
+    }
+  }
+
+  async function applySync() {
+    if (!syncPlan) return;
+    panelError = '';
+    try {
+      const response = await apiFetch('/api/v1/sync/apply', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': `"${syncPlan.revision}"`,
+        },
+        body: JSON.stringify({ conflictPolicy: 'fail' }),
+      });
+      if (!response.ok) throw new Error(`sync apply HTTP ${response.status}: ${await response.text()}`);
+      activeOperation = await response.json();
+      panel = 'operation';
+      pollOperation(activeOperation.id);
+    } catch (error) {
+      panelError = error.message;
+    }
+  }
+
+  async function showOperations() {
+    panel = 'operations';
+    selected = null;
+    panelError = '';
+    try {
+      const response = await apiFetch('/api/v1/operations');
+      if (!response.ok) throw new Error(`operations HTTP ${response.status}`);
+      operations = await response.json();
+    } catch (error) {
+      panelError = error.message;
+    }
+  }
+
+  async function showOperation(id) {
+    panel = 'operation';
+    selected = null;
+    panelError = '';
+    await pollOperation(id);
+  }
+
+  async function pollOperation(id) {
+    try {
+      const response = await apiFetch(`/api/v1/operations/${encodeURIComponent(id)}`);
+      if (!response.ok) throw new Error(`operation HTTP ${response.status}`);
+      activeOperation = await response.json();
+      if (activeOperation.status === 'queued' || activeOperation.status === 'running') {
+        setTimeout(() => pollOperation(id), 700);
+      }
+    } catch (error) {
+      panelError = error.message;
+    }
+  }
+
+  function closeDrawer() {
+    selected = null;
+    panel = 'node';
+    syncPlan = null;
+    activeOperation = null;
+    panelError = '';
   }
 
   function openRemote() {
-    if (selected?.url) window.open(selected.url, '_blank', 'noopener,noreferrer');
+    const url = selected?.remote?.url || selected?.url;
+    if (url) window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   $effect(() => {
@@ -218,6 +333,8 @@
       <input bind:value={query} placeholder="Filter title, project, status or label…" />
       {#if query}<button onclick={() => (query = '')}>×</button>{/if}
     </label>
+    <button class="toolbar-action" onclick={showSyncPlan}>Sync plan</button>
+    <button class="toolbar-action" onclick={showOperations}>Operations</button>
     <span class="event">{lastEvent}</span>
   </div>
 
@@ -237,31 +354,119 @@
       </SvelteFlow>
     </section>
 
-    <aside class:open={selected !== null} class="drawer">
-      {#if selected}
-        <button class="close" onclick={() => (selected = null)}>×</button>
+    <aside class:open={selected !== null || panel !== 'node'} class="drawer">
+      {#if selected || panel !== 'node'}
+        <button class="close" onclick={closeDrawer}>×</button>
+      {/if}
+
+      {#if panel === 'node' && selected}
         <div class="kind">{selected.kind}</div>
         <h2>{selected.title}</h2>
 
         <dl>
           <div><dt>State</dt><dd>{selected.state}</dd></div>
           {#if selected.status}<div><dt>Status</dt><dd>{selected.status}</dd></div>{/if}
-          {#if selected.projectName}<div><dt>Project</dt><dd>{selected.projectName}</dd></div>{/if}
+          {#if selected.projectName || selected.project}
+            <div><dt>Project</dt><dd>{selected.projectName || selected.project}</dd></div>
+          {/if}
+          {#if selected.parent}<div><dt>Parent</dt><dd>{selected.parent}</dd></div>{/if}
           {#if selected.milestone}<div><dt>Milestone</dt><dd>{selected.milestone}</dd></div>{/if}
+          {#if selected.remote?.reference}<div><dt>GitLab</dt><dd>{selected.remote.reference}</dd></div>{/if}
         </dl>
 
         {#if selected.labels?.length}
-          <div class="chips">
-            {#each selected.labels as label}<span>{label}</span>{/each}
+          <h3>Labels</h3>
+          <div class="chips">{#each selected.labels as label}<span>{label}</span>{/each}</div>
+        {/if}
+
+        {#if selected.assignees?.length}
+          <h3>Assignees</h3>
+          <div class="chips">{#each selected.assignees as assignee}<span>{assignee}</span>{/each}</div>
+        {/if}
+
+        {#if selected.dependsOn?.length}
+          <h3>Depends on</h3>
+          <div class="chips">{#each selected.dependsOn as dependency}<span>{dependency}</span>{/each}</div>
+        {/if}
+
+        <h3>Content</h3>
+        {#if selectedLoading}
+          <div class="description loading">Loading content…</div>
+        {:else if selectedError}
+          <div class="description error">Could not load content: {selectedError}</div>
+        {:else if selected.description}
+          <div class="description">{selected.description}</div>
+        {:else}
+          <div class="description empty">No Markdown content.</div>
+        {/if}
+
+        {#if selected.remote?.url || selected.url}
+          <button class="remote" onclick={openRemote}>Open in GitLab ↗</button>
+        {/if}
+
+      {:else if panel === 'sync'}
+        <div class="kind">sync</div>
+        <h2>GitLab sync plan</h2>
+        {#if panelError}
+          <div class="description error">{panelError}</div>
+        {:else if !syncPlan}
+          <div class="description loading">Calculating three-way diff…</div>
+        {:else}
+          {@const changes = [...(syncPlan.milestones ?? []), ...(syncPlan.plan?.changes ?? [])].filter((change) => change.action !== 'noop')}
+          <div class="sync-summary">{changes.length} change(s) · revision {syncPlan.revision}</div>
+          <div class="sync-list">
+            {#each changes as change}
+              <div class="sync-change {change.action}">
+                <span class="sync-symbol">{actionSymbol(change.action)}</span>
+                <div>
+                  <b>{change.title}</b>
+                  <small>{change.kind} · {change.action}{change.fields?.length ? ` · ${change.fields.join(', ')}` : ''}</small>
+                </div>
+              </div>
+            {/each}
+          </div>
+          {#if changes.length}
+            <button class="remote" onclick={applySync}>Apply plan</button>
+          {:else}
+            <div class="description empty">No changes.</div>
+          {/if}
+        {/if}
+
+      {:else if panel === 'operations'}
+        <div class="kind">operations</div>
+        <h2>Recent operations</h2>
+        {#if panelError}
+          <div class="description error">{panelError}</div>
+        {:else if operations.length === 0}
+          <div class="description empty">No operations yet.</div>
+        {:else}
+          <div class="operation-list">
+            {#each operations as op}
+              <button class="operation-row" onclick={() => showOperation(op.id)}>
+                <b>{op.kind}</b>
+                <small>{op.status} · {op.progress}/{op.total || '—'}</small>
+              </button>
+            {/each}
           </div>
         {/if}
 
-        {#if selected.description}
-          <div class="description">{selected.description}</div>
-        {/if}
-
-        {#if selected.url}
-          <button class="remote" onclick={openRemote}>Open in GitLab ↗</button>
+      {:else if panel === 'operation'}
+        <div class="kind">{activeOperation?.status ?? 'operation'}</div>
+        <h2>{activeOperation?.kind ?? 'Operation'}</h2>
+        {#if panelError}
+          <div class="description error">{panelError}</div>
+        {:else if !activeOperation}
+          <div class="description loading">Loading…</div>
+        {:else}
+          <dl>
+            <div><dt>ID</dt><dd>{activeOperation.id}</dd></div>
+            <div><dt>Progress</dt><dd>{activeOperation.progress}/{activeOperation.total || '—'}</dd></div>
+          </dl>
+          {#if activeOperation.message}<div class="description">{activeOperation.message}</div>{/if}
+          {#if activeOperation.error}<div class="description error">{activeOperation.error}</div>{/if}
+          {#if activeOperation.result}
+            <pre class="operation-result">{JSON.stringify(activeOperation.result, null, 2)}</pre>
+          {/if}
         {/if}
       {/if}
     </aside>

@@ -1613,3 +1613,276 @@ Go binary with `go:embed`.
 A dependency-free prebuilt fallback UI is committed under
 `internal/server/static` so `portfolio server` remains usable even when the
 frontend toolchain is not installed.
+
+
+### Multi-select issue import
+
+The TUI issue import browser supports importing several GitLab issues in one
+operation:
+
+```text
+Space   select/deselect current issue
+a       select/deselect all currently visible issues
+Enter   import/refresh all selected issues
+/       filter/search
+```
+
+Selections are keyed by `project + IID`, so two projects may safely contain the
+same issue IID. Selection survives search filters and progressive pagination.
+If no issue is selected, `Enter` keeps the previous single-item import behavior.
+
+Batch imports run sequentially through one GitLab client/importer instance.
+Already imported rows are refreshed (`Update=true`); new rows are imported.
+Partial failures do not roll back successful imports: the TUI reports how many
+succeeded and how many failed, then reloads the local portfolio.
+
+
+### Sync baseline after GitLab import
+
+A successful GitLab import or refresh now records the corresponding three-way
+sync baseline immediately in `.portfolio/sync/<remote>.json`.
+
+For every imported issue/epic, the snapshot stores both sides independently:
+
+```text
+Checksum          local Markdown state immediately after import
+RemoteChecksum    GitLab managed state returned by the import request
+RemoteUpdatedAt   GitLab updatedAt
+RemoteID/IID      existing remote mapping
+```
+
+Therefore, after:
+
+```text
+GitLab -> import -> Markdown + baseline
+                     |
+                     +-- local edit
+```
+
+a later sync can distinguish the change correctly:
+
+```text
+local changed + remote unchanged  -> UPDATE GitLab
+local unchanged + remote changed  -> PULL
+both changed                       -> CONFLICT
+neither changed                    -> NOOP
+```
+
+The importer records baselines for creates, refreshes, automatically imported
+parent epics, recursive descendants, and automatically imported milestones.
+A skipped existing item (`Update=false`) is deliberately **not** baselined,
+because its local contents may already differ from GitLab.
+
+This preserves the conservative rule for genuinely unknown historical state:
+unknown baseline + differing local/remote state remains a conflict.
+
+
+### Full issue/epic details from graph nodes
+
+The graph projection is used only for topology and lightweight node metadata.
+Clicking an issue or epic now loads the authoritative full work item:
+
+```text
+issue node -> GET /api/v1/issues/{id}
+epic node  -> GET /api/v1/epics/{id}
+```
+
+The detail drawer therefore receives the Markdown body plus state/status,
+project, parent, milestone, labels, assignees, dependencies and GitLab remote
+mapping. The graph no longer needs to be the source of truth for detail
+content. If the item has no Markdown body, the drawer explicitly displays
+`No Markdown content.` rather than silently showing an empty area.
+
+
+## Server V2: write API, sync and GitLab imports
+
+The embedded server is no longer read-only. CLI, TUI and HTTP now share the
+same application services and Markdown repositories for local mutations.
+
+### Local mutations
+
+```text
+POST  /api/v1/issues
+PATCH /api/v1/issues/{id}
+
+POST  /api/v1/epics
+PATCH /api/v1/epics/{id}
+
+POST  /api/v1/projects
+PATCH /api/v1/projects/{id}
+```
+
+Example:
+
+```bash
+curl -X PATCH http://127.0.0.1:8080/api/v1/issues/iss_oauth \
+  -H 'Content-Type: application/json' \
+  -H 'If-Match: "12"' \
+  -d '{
+    "status": "In progress",
+    "description": "Updated from the web API",
+    "labels": ["backend", "oauth"]
+  }'
+```
+
+Every read response carries:
+
+```text
+ETag: "<portfolio revision>"
+X-Portfolio-Revision: <portfolio revision>
+```
+
+`If-Match` is optional for compatibility, but when supplied it enables
+optimistic concurrency. A stale revision returns HTTP `409` and the current
+revision instead of overwriting a Markdown edit made in another client.
+
+Successful mutations reload the shared read model, rebuild the FTS index,
+advance the filesystem watcher baseline, and publish both a precise SSE event
+(`issue.updated`, `epic.created`, `project.updated`, etc.) and the generic
+`portfolio.changed` fallback event.
+
+### Three-way sync over HTTP
+
+```text
+POST /api/v1/sync/plan
+POST /api/v1/sync/apply
+```
+
+A plan reuses the existing three-way sync engine and returns the same actions
+as the CLI/TUI:
+
+```text
+create
+update
+pull
+conflict
+blocked
+close
+noop
+```
+
+Example:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/sync/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"remote":"gitlab-main"}'
+```
+
+`sync/apply` is asynchronous because GitLab reconciliation can be long-running:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/sync/apply \
+  -H 'Content-Type: application/json' \
+  -H 'If-Match: "12"' \
+  -d '{
+    "remote": "gitlab-main",
+    "conflictPolicy": "fail",
+    "itemIds": ["iss_oauth"]
+  }'
+```
+
+The response is HTTP `202` with an operation ID. Conflict policy supports
+`fail`, `local`, and `remote`, plus per-item overrides.
+
+### Asynchronous operations
+
+```text
+GET /api/v1/operations
+GET /api/v1/operations/{id}
+```
+
+Operations expose:
+
+```json
+{
+  "id": "op_...",
+  "kind": "sync.apply",
+  "status": "running",
+  "progress": 3,
+  "total": 12,
+  "message": "Applying synchronization to GitLab"
+}
+```
+
+The in-memory operation registry retains the 200 most recent operations. SSE
+also publishes:
+
+```text
+operation.queued
+operation.started
+operation.progress
+operation.completed
+operation.failed
+```
+
+### GitLab discovery and batch import
+
+```text
+GET  /api/v1/remotes/{remote}/issues
+GET  /api/v1/remotes/{remote}/epics
+
+POST /api/v1/import/issues
+POST /api/v1/import/epics
+```
+
+Issue discovery uses the GitLab group Issues REST endpoint and maps
+`references.full` back to local Portfolio projects. Epic discovery continues
+to use GitLab Work Items GraphQL.
+
+Multi-issue import example:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/import/issues \
+  -H 'Content-Type: application/json' \
+  -H 'If-Match: "12"' \
+  -d '{
+    "remote": "gitlab-main",
+    "update": true,
+    "items": [
+      {"project":"api","iid":"42"},
+      {"project":"worker","iid":"17"}
+    ]
+  }'
+```
+
+Imports run as asynchronous operations and reuse the GitLab importer, including
+the automatic sync-baseline creation introduced for imported/refreshed work
+items.
+
+### Watcher coordination
+
+The server still uses the dependency-free filesystem fingerprint watcher rather
+than introducing a new runtime dependency. The watcher is now stateful and is
+advanced immediately after server-side writes, preventing an API mutation from
+being detected a second time on the next polling cycle.
+
+External editor changes still trigger:
+
+```text
+filesystem change
+  -> read-model reload
+  -> FTS rebuild
+  -> revision++
+  -> portfolio.changed
+```
+
+### OpenAPI
+
+The current HTTP surface is published at:
+
+```text
+GET /openapi.json
+```
+
+The document includes the read API, CRUD mutations, sync, imports and
+asynchronous operations. This keeps the server build dependency-free; a future
+Huma migration can replace the hand-maintained document without changing the
+public routes.
+
+### Embedded Web UI
+
+The embedded UI and the Svelte/Svelte Flow source now expose **Sync plan** and
+**Operations** controls. Sync plan renders the three-way actions in the detail
+drawer and can start an apply operation using the portfolio revision returned
+by the plan.

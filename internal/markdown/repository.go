@@ -18,6 +18,8 @@ type Repository struct{ cfg config.Config }
 
 func New(cfg config.Config) *Repository { return &Repository{cfg: cfg} }
 
+func (r *Repository) Root() string { return r.cfg.Storage.Root }
+
 func (r *Repository) dir(kind domain.Kind) string {
 	rel := r.cfg.Storage.IssuesDir
 	if kind == domain.KindEpic {
