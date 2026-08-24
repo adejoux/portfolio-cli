@@ -64,12 +64,14 @@ func (o ApplyOptions) conflictPolicyFor(id string) ConflictPolicy {
 }
 
 type ApplyResult struct {
-	Created int `json:"created"`
-	Updated int `json:"updated"`
-	Pulled  int `json:"pulled"`
-	Closed  int `json:"closed"`
-	Skipped int `json:"skipped"`
-	Blocked int `json:"blocked"`
+	Created              int `json:"created"`
+	Updated              int `json:"updated"`
+	Pulled               int `json:"pulled"`
+	Closed               int `json:"closed"`
+	Skipped              int `json:"skipped"`
+	Blocked              int `json:"blocked"`
+	ImportedMembers      int `json:"importedMembers,omitempty"`
+	MissingRemoteMembers int `json:"missingRemoteMembers,omitempty"`
 }
 
 type Applier struct {
@@ -148,6 +150,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	}
 
 	needsDetails := make(map[string]bool)
+	missingRemote := make(map[string]bool)
 	detailIDs := make([]string, 0)
 	for _, item := range items {
 		if !opts.selected(item.ID) {
@@ -159,7 +162,8 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		summary, ok := summaries[ref.ID]
 		if !ok {
-			return milestoneResult, fmt.Errorf("summary read remote %s %s: GitLab work item %s was not returned", item.Kind, item.ID, ref.ID)
+			missingRemote[item.ID] = true
+			continue
 		}
 		prev, known := snapshot.Items[item.ID]
 		localChanged := !known || prev.Checksum != Checksum(item)
@@ -192,6 +196,14 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		ref, linked := item.Remotes[remoteName]
 		if !linked || strings.TrimSpace(ref.ID) == "" {
+			continue
+		}
+		if missingRemote[item.ID] {
+			c := changes[item.ID]
+			c.Action = ActionBlocked
+			c.Fields = []string{"remote missing"}
+			c.BlockedReason = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
+			changes[item.ID] = c
 			continue
 		}
 
@@ -245,6 +257,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	// Preflight dependency validation. Invalid milestone references block only
 	// the affected work item; independent items continue to synchronize.
 	blocked := map[string]string{}
+	for id := range missingRemote {
+		blocked[id] = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
+	}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
 			continue

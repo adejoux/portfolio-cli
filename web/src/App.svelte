@@ -55,6 +55,9 @@
   let importLoading = $state(false);
   let importError = $state('');
   let importIncludeImported = $state(false);
+  let importIssues = $state(true);
+  let importRefreshIssues = $state(true);
+  let importIncludeClosedIssues = $state(false);
   let panel = $state('node');
   let syncPlan = $state(null);
   let syncOverrides = $state({});
@@ -1210,6 +1213,9 @@
     importError = '';
     importSelected = [];
     importIncludeImported = false;
+    importIssues = true;
+    importRefreshIssues = true;
+    importIncludeClosedIssues = false;
     try {
       await loadRemotes();
       await loadRemoteItems(true);
@@ -1254,12 +1260,18 @@
         body = {
           remote: importRemote,
           update: importIncludeImported,
+          importIssues,
+          refreshIssues: importRefreshIssues,
+          includeClosedIssues: importIncludeClosedIssues,
           items: selectedItems.map((item) => ({path: item.pathWithNamespace || item.path})),
         };
       } else if (importKind === 'milestones') {
         body = {
           remote: importRemote,
           update: importIncludeImported,
+          importIssues,
+          refreshIssues: importRefreshIssues,
+          includeClosedIssues: importIncludeClosedIssues,
           items: selectedItems.map((item) => ({iid: String(item.iid)})),
         };
       } else {
@@ -1289,13 +1301,20 @@
   }
 
   function actionSymbol(action) {
-    return ({ create: '+', update: '↑', pull: '↓', conflict: '!', blocked: '×', close: '−', noop: '=' })[action] ?? '·';
+    return ({
+      create: '+', update: '↑', pull: '↓', conflict: '!', blocked: '×', close: '−', noop: '=',
+      import: '+', missing_remote: '?', remote_membership: '↓'
+    })[action] ?? '·';
   }
 
   function syncAllChanges() {
     if (!syncPlan) return [];
     return [...(syncPlan.milestones ?? []), ...(syncPlan.plan?.changes ?? [])]
       .filter((change) => change.action !== 'noop');
+  }
+
+  function syncCollectionChanges() {
+    return syncPlan?.collections ?? [];
   }
 
   function syncConflicts() {
@@ -2233,9 +2252,9 @@
           </div>
           <div class="import-kind-hint">
             {importKind === 'projects'
-              ? 'Projects create or refresh local project mappings from GitLab group projects.'
+              ? 'Projects create or refresh local mappings and, by default, import their open issues.'
               : importKind === 'milestones'
-                ? 'Milestones import group milestones and immediately establish their sync baseline.'
+                ? 'Milestones import the group milestone and, by default, its open issues with collection baselines.'
                 : importKind === 'issues'
                   ? 'Issues require a mapped local project before they can be imported.'
                   : 'Epics are imported from the configured GitLab group.'}
@@ -2252,6 +2271,32 @@
               <small>Allow selecting items already linked to local Markdown.</small>
             </span>
           </label>
+
+          {#if importKind === 'projects' || importKind === 'milestones'}
+            <div class="import-recursive-options">
+              <label>
+                <input type="checkbox" bind:checked={importIssues}>
+                <span>
+                  <b>Import issues</b>
+                  <small>Import issues contained by the selected {importKind === 'projects' ? 'projects' : 'milestones'}.</small>
+                </span>
+              </label>
+              <label>
+                <input type="checkbox" bind:checked={importRefreshIssues} disabled={!importIssues}>
+                <span>
+                  <b>Refresh existing issues</b>
+                  <small>Refresh already imported collection members.</small>
+                </span>
+              </label>
+              <label>
+                <input type="checkbox" bind:checked={importIncludeClosedIssues} disabled={!importIssues}>
+                <span>
+                  <b>Include closed issues</b>
+                  <small>Closed issues are excluded by default from collection tracking.</small>
+                </span>
+              </label>
+            </div>
+          {/if}
         </div>
 
         <div class="import-toolbar">
@@ -2286,7 +2331,7 @@
                 </small>
               </span>
               {#if item.imported}<span class="import-badge">{importIncludeImported ? 'refresh' : 'imported'}</span>{/if}
-              {#if disabled}<span class="import-badge warning">unmapped</span>{/if}
+              {#if importKind === 'issues' && !item.mapped}<span class="import-badge warning">unmapped</span>{/if}
             </label>
           {:else}
             <div class="description empty">{importLoading ? 'Loading GitLab items…' : 'No items match the current filter.'}</div>
@@ -2423,6 +2468,8 @@
           {#if !panelError}<div class="description loading">Calculating three-way diff…</div>{/if}
         {:else}
           {@const changes = syncAllChanges()}
+          {@const collectionChanges = syncCollectionChanges()}
+          {@const totalChanges = changes.length + collectionChanges.length}
           {@const conflicts = syncConflicts()}
           {@const unresolved = unresolvedSyncConflicts()}
           {@const resolvedCount = conflicts.length - unresolved.length}
@@ -2435,7 +2482,7 @@
           </div>
 
           <div class="sync-summary-grid">
-            <div><b>{changes.length}</b><span>changes</span></div>
+            <div><b>{totalChanges}</b><span>changes</span></div>
             <div class:attention={conflicts.length > 0}><b>{conflicts.length}</b><span>conflicts</span></div>
             <div class:attention={unresolved.length > 0} class:ok={unresolved.length === 0}>
               <b>{unresolved.length}</b><span>unresolved</span>
@@ -2541,6 +2588,32 @@
             </div>
           {/if}
 
+          {#if collectionChanges.length}
+            <div class="sync-section-title">Tracked collections <span>{collectionChanges.length}</span></div>
+            <div class="sync-collection-list">
+              {#each collectionChanges as change (change.id)}
+                <div class="sync-collection-change {change.action}">
+                  <span class="sync-symbol">{actionSymbol(change.action)}</span>
+                  <div class="sync-change-main">
+                    <b>{change.member?.title || `${change.member?.projectPath || ''}#${change.member?.iid || ''}`}</b>
+                    <small>
+                      {change.action === 'import'
+                        ? 'IMPORT'
+                        : change.action === 'missing_remote'
+                          ? 'MISSING REMOTE'
+                          : 'REMOTE MEMBERSHIP'}
+                      · {change.collectionKind} {change.collectionTitle || change.collectionId}
+                    </small>
+                    <div class="sync-collection-meta">
+                      {[change.member?.projectPath, change.member?.iid ? `#${change.member.iid}` : '', change.member?.state, change.member?.localId ? `local ${change.member.localId}` : ''].filter(Boolean).join(' · ')}
+                    </div>
+                    {#if change.reason}<div class="sync-collection-reason">{change.reason}</div>{/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
           {#if regularChanges.length}
             <div class="sync-section-title">Other changes <span>{regularChanges.length}</span></div>
             <div class="sync-list">
@@ -2580,7 +2653,7 @@
             </div>
           {/if}
 
-          {#if !changes.length}
+          {#if !totalChanges}
             <div class="description empty">Local Markdown and GitLab are already synchronized.</div>
           {:else}
             <div class="sync-apply-bar">
@@ -2596,7 +2669,7 @@
               <button type="button" class="primary-action" onclick={applySync} disabled={unresolved.length > 0}>
                 {unresolved.length
                   ? `Resolve ${unresolved.length} conflict${unresolved.length === 1 ? '' : 's'} to apply`
-                  : `Apply ${changes.length} change${changes.length === 1 ? '' : 's'}`}
+                  : `Apply ${totalChanges} change${totalChanges === 1 ? '' : 's'}`}
               </button>
             </div>
           {/if}

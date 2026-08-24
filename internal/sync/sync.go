@@ -91,9 +91,10 @@ type SnapshotItem struct {
 }
 
 type Snapshot struct {
-	Remote      string                  `json:"remote"`
-	RefreshedAt time.Time               `json:"refreshed_at"`
-	Items       map[string]SnapshotItem `json:"items"`
+	Remote      string                        `json:"remote"`
+	RefreshedAt time.Time                     `json:"refreshed_at"`
+	Items       map[string]SnapshotItem       `json:"items"`
+	Collections map[string]CollectionSnapshot `json:"collections,omitempty"`
 }
 
 type Store struct {
@@ -111,7 +112,11 @@ func (s *Store) path(remote string) string {
 func (s *Store) Load(remote string) (Snapshot, error) {
 	b, err := os.ReadFile(s.path(remote))
 	if errors.Is(err, os.ErrNotExist) {
-		return Snapshot{Remote: remote, Items: map[string]SnapshotItem{}}, nil
+		return Snapshot{
+			Remote:      remote,
+			Items:       map[string]SnapshotItem{},
+			Collections: map[string]CollectionSnapshot{},
+		}, nil
 	}
 	if err != nil {
 		return Snapshot{}, err
@@ -122,6 +127,9 @@ func (s *Store) Load(remote string) (Snapshot, error) {
 	}
 	if snapshot.Items == nil {
 		snapshot.Items = map[string]SnapshotItem{}
+	}
+	if snapshot.Collections == nil {
+		snapshot.Collections = map[string]CollectionSnapshot{}
 	}
 	return snapshot, nil
 }

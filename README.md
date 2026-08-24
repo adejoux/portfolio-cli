@@ -2474,3 +2474,164 @@ explicit refresh mode
 asynchronous operation progress
 If-Match revision protection
 ```
+
+
+## Recursive collection import and membership synchronization
+
+Projects and milestones are now synchronized as **tracked collections**, in
+addition to their own object fields.
+
+### Recursive import
+
+Project and milestone import requests accept:
+
+```json
+{
+  "importIssues": true,
+  "refreshIssues": true,
+  "includeClosedIssues": false
+}
+```
+
+The defaults are:
+
+```text
+Import issues             true
+Refresh existing issues   true
+Include closed issues     false
+```
+
+Importing a project therefore performs:
+
+```text
+GitLab project
+    ↓
+create/refresh local project mapping
+    ↓
+discover project issues
+    ↓
+GitLabImporter.ImportIssue(...)
+    ↓
+Markdown issue + parent epic/milestone when required
+    ↓
+work-item baseline
+    ↓
+project collection baseline
+```
+
+Importing a milestone follows the same path, but issue discovery spans the
+configured GitLab group and filters by the group milestone. If one of those
+issues belongs to a GitLab project that has no local mapping yet, the import
+creates that local project mapping automatically before reusing the normal
+issue importer.
+
+The issue importer remains the only implementation that writes imported issue
+state, so parent epics, labels, assignees, milestones, stable local IDs and
+three-way work-item baselines retain the same semantics as direct issue import.
+
+### Tracked collection snapshot
+
+The existing file:
+
+```text
+.portfolio/sync/<remote>.json
+```
+
+now contains a backward-compatible `collections` section:
+
+```json
+{
+  "collections": {
+    "project:api": {
+      "kind": "project",
+      "localId": "api",
+      "remotePath": "platform/api",
+      "members": [
+        {
+          "kind": "issue",
+          "iid": "42",
+          "projectPath": "platform/api"
+        }
+      ]
+    },
+    "milestone:mil_release": {
+      "kind": "milestone",
+      "localId": "mil_release",
+      "remoteId": "123",
+      "members": []
+    }
+  }
+}
+```
+
+Membership identity deliberately uses:
+
+```text
+projectPath + IID
+```
+
+instead of GitLab's REST numeric issue ID or GraphQL WorkItem global ID. This
+bridges the two APIs without confusing different GitLab identifier types.
+
+### Sync discovery
+
+Online `POST /api/v1/sync/plan` now returns:
+
+```json
+{
+  "collections": [
+    {
+      "action": "import",
+      "collectionKind": "milestone",
+      "collectionTitle": "Release 2.0",
+      "member": {
+        "iid": "71",
+        "projectPath": "platform/api",
+        "title": "New endpoint"
+      }
+    }
+  ]
+}
+```
+
+Collection actions are:
+
+```text
+import
+  A new remote issue is not present locally. Sync apply imports it through the
+  normal GitLab issue importer.
+
+remote_membership
+  The issue already exists locally but its milestone membership changed
+  remotely. The ordinary work-item three-way reconciliation handles the
+  milestone field.
+
+missing_remote
+  A baseline member is no longer returned by the collection. For milestones
+  the ordinary issue sync reconciles the milestone field; for projects this is
+  reported as lifecycle/discovery information because GitLab project
+  membership is not a normal editable issue field.
+```
+
+The interactive sync drawer has a dedicated `Tracked collections` section for
+these changes.
+
+During `sync apply`, collection imports run first. The work-item list is then
+re-read from Markdown and passed to the existing `Applier`, so newly discovered
+issues participate in the same operation. Collection baselines advance only
+after work-item/milestone synchronization succeeds.
+
+### Closed issue semantics
+
+When `includeClosedIssues=false`, new closed issues are not discovered as new
+collection members. However a previously tracked open issue remains tracked
+after it closes. The reconciliation read therefore includes closed GitLab
+issues internally and filters only *new* closed members. This prevents a normal
+open → closed transition from being misreported as a project/milestone removal.
+
+### Existing imports from older versions
+
+Collection tracking is established when a project or milestone is imported
+with this version. Existing objects imported by older versions can be seeded by
+opening the GitLab import browser, enabling `Refresh imported`, and refreshing
+the relevant projects/milestones once.

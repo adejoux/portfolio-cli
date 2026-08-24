@@ -229,6 +229,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 	}
 
 	needsDetails := make(map[string]bool)
+	missingRemote := make(map[string]bool)
 	detailIDs := make([]string, 0)
 	for _, change := range localPlan.Changes {
 		item := index.Item(change.ID)
@@ -241,7 +242,8 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		}
 		summary, ok := summaries[ref.ID]
 		if !ok {
-			return Plan{}, fmt.Errorf("plan remote %s %s: GitLab work item %s was not returned by summary batch", item.Kind, item.ID, ref.ID)
+			missingRemote[item.ID] = true
+			continue
 		}
 		prev, known := snapshot.Items[item.ID]
 		localChanged := !known || prev.Checksum != Checksum(item)
@@ -280,6 +282,12 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 
 		ref, linked := item.Remotes[remoteName]
 		if !linked || strings.TrimSpace(ref.ID) == "" {
+			continue
+		}
+		if missingRemote[item.ID] {
+			c.Action = ActionBlocked
+			c.Fields = []string{"remote missing"}
+			c.BlockedReason = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
 			continue
 		}
 

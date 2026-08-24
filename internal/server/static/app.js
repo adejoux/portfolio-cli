@@ -72,6 +72,9 @@
     loading: false,
     error: '',
     includeImported: false,
+    importIssues: true,
+    refreshIssues: true,
+    includeClosedIssues: false,
   };
   let apiToken = sessionStorage.getItem('portfolioToken') || '';
   let serverInstanceID = '';
@@ -918,9 +921,9 @@
         </div>
         <div class="import-kind-hint">${
           importState.kind==='projects'
-            ? 'Projects create or refresh local project mappings from GitLab group projects.'
+            ? 'Projects create or refresh local mappings and, by default, import their open issues.'
             : importState.kind==='milestones'
-              ? 'Milestones import group milestones and immediately establish their sync baseline.'
+              ? 'Milestones import the group milestone and, by default, its open issues with collection baselines.'
               : importState.kind==='issues'
                 ? 'Issues require a mapped local project before they can be imported.'
                 : 'Epics are imported from the configured GitLab group.'
@@ -933,6 +936,12 @@
             <small>Allow selecting items already linked to local Markdown.</small>
           </span>
         </label>
+        ${(importState.kind==='projects' || importState.kind==='milestones') ? `
+          <div class="import-recursive-options">
+            <label><input id="import-child-issues" type="checkbox"${importState.importIssues?' checked':''}><span><b>Import issues</b><small>Import issues contained by the selected ${importState.kind==='projects'?'projects':'milestones'}.</small></span></label>
+            <label><input id="refresh-child-issues" type="checkbox"${importState.refreshIssues?' checked':''}${importState.importIssues?'':' disabled'}><span><b>Refresh existing issues</b><small>Refresh already imported issues while importing collection members.</small></span></label>
+            <label><input id="include-closed-issues" type="checkbox"${importState.includeClosedIssues?' checked':''}${importState.importIssues?'':' disabled'}><span><b>Include closed issues</b><small>Closed issues are excluded by default from collection tracking.</small></span></label>
+          </div>` : ''}
       </div>
       <div class="import-toolbar">
         <button type="button" id="select-visible" class="secondary-action">${allVisibleSelected?'Clear visible':'Select visible'}</button>
@@ -968,6 +977,20 @@
         }
       }
       renderImportPanel();
+    };
+
+    const importChildIssues = detail.querySelector('#import-child-issues');
+    if (importChildIssues) importChildIssues.onchange = () => {
+      importState.importIssues = importChildIssues.checked;
+      renderImportPanel();
+    };
+    const refreshChildIssues = detail.querySelector('#refresh-child-issues');
+    if (refreshChildIssues) refreshChildIssues.onchange = () => {
+      importState.refreshIssues = refreshChildIssues.checked;
+    };
+    const includeClosedIssues = detail.querySelector('#include-closed-issues');
+    if (includeClosedIssues) includeClosedIssues.onchange = () => {
+      importState.includeClosedIssues = includeClosedIssues.checked;
     };
 
     const searchInput = detail.querySelector('#import-search');
@@ -1048,6 +1071,9 @@
     importState.error = '';
     importState.selected.clear();
     importState.includeImported = false;
+    importState.importIssues = true;
+    importState.refreshIssues = true;
+    importState.includeClosedIssues = false;
     try {
       await loadRemotes();
       renderImportPanel();
@@ -1087,12 +1113,18 @@
         body = {
           remote: importState.remote,
           update: importState.includeImported,
+          importIssues: importState.importIssues,
+          refreshIssues: importState.refreshIssues,
+          includeClosedIssues: importState.includeClosedIssues,
           items: selectedItems.map(item => ({path:item.pathWithNamespace || item.path})),
         };
       } else if (importState.kind === 'milestones') {
         body = {
           remote: importState.remote,
           update: importState.includeImported,
+          importIssues: importState.importIssues,
+          refreshIssues: importState.refreshIssues,
+          includeClosedIssues: importState.includeClosedIssues,
           items: selectedItems.map(item => ({iid:String(item.iid)})),
         };
       } else {
@@ -1121,13 +1153,20 @@
   }
 
   function actionSymbol(action) {
-    return ({create:'+',update:'↑',pull:'↓',conflict:'!',blocked:'×',close:'−',noop:'='})[action] || '·';
+    return ({
+      create:'+',update:'↑',pull:'↓',conflict:'!',blocked:'×',close:'−',noop:'=',
+      import:'+',missing_remote:'?',remote_membership:'↓'
+    })[action] || '·';
   }
 
   function syncAllChanges(plan = syncPlanState) {
     if (!plan) return [];
     return [...(plan.milestones || []), ...(plan.plan?.changes || [])]
       .filter(change => change.action !== 'noop');
+  }
+
+  function syncCollectionChanges(plan = syncPlanState) {
+    return plan?.collections || [];
   }
 
   function syncConflicts(plan = syncPlanState) {
@@ -1259,6 +1298,31 @@
       </div>`;
   }
 
+  function renderCollectionChange(change) {
+    const member = change.member || {};
+    const actionLabel = change.action === 'import'
+      ? 'IMPORT'
+      : change.action === 'missing_remote'
+        ? 'MISSING REMOTE'
+        : 'REMOTE MEMBERSHIP';
+    const tone = change.action === 'import' ? 'import' : change.action;
+    return `
+      <div class="sync-collection-change ${escapeAttr(tone)}">
+        <span class="sync-symbol">${escapeHtml(actionSymbol(change.action))}</span>
+        <div class="sync-change-main">
+          <b>${escapeHtml(member.title || `${member.projectPath || ''}#${member.iid || ''}`)}</b>
+          <small>${escapeHtml(actionLabel)} · ${escapeHtml(change.collectionKind || '')} ${escapeHtml(change.collectionTitle || change.collectionId || '')}</small>
+          <div class="sync-collection-meta">${escapeHtml([
+            member.projectPath,
+            member.iid ? `#${member.iid}` : '',
+            member.state,
+            member.localId ? `local ${member.localId}` : '',
+          ].filter(Boolean).join(' · '))}</div>
+          ${change.reason ? `<div class="sync-collection-reason">${escapeHtml(change.reason)}</div>` : ''}
+        </div>
+      </div>`;
+  }
+
   function wireSyncPlanActions() {
     detail.querySelectorAll('[data-sync-toggle]').forEach(button => {
       button.onclick = () => {
@@ -1310,6 +1374,8 @@
     if (!plan) return;
 
     const changes = syncAllChanges(plan);
+    const collections = syncCollectionChanges(plan);
+    const totalChanges = changes.length + collections.length;
     const conflicts = syncConflicts(plan);
     const unresolved = unresolvedSyncConflicts(plan);
     const regular = changes.filter(change => change.action !== 'conflict');
@@ -1329,6 +1395,10 @@
       </div>
       <div class="sync-conflicts">${conflicts.map(renderSyncConflict).join('')}</div>` : '';
 
+    const collectionSection = collections.length ? `
+      <div class="sync-section-title">Tracked collections <span>${collections.length}</span></div>
+      <div class="sync-collection-list">${collections.map(renderCollectionChange).join('')}</div>` : '';
+
     const regularSection = regular.length ? `
       <div class="sync-section-title">Other changes <span>${regular.length}</span></div>
       <div class="sync-list">${regular.map(renderRegularSyncChange).join('')}</div>` : '';
@@ -1336,7 +1406,7 @@
     const applyDisabled = unresolved.length > 0;
     const applyLabel = unresolved.length
       ? `Resolve ${unresolved.length} conflict${unresolved.length === 1 ? '' : 's'} to apply`
-      : `Apply ${changes.length} change${changes.length === 1 ? '' : 's'}`;
+      : `Apply ${totalChanges} change${totalChanges === 1 ? '' : 's'}`;
 
     detail.innerHTML = `
       <span class="kind">sync</span>
@@ -1347,15 +1417,16 @@
         <button type="button" id="sync-recalculate">Recalculate</button>
       </div>
       <div class="sync-summary-grid">
-        <div><b>${changes.length}</b><span>changes</span></div>
+        <div><b>${totalChanges}</b><span>changes</span></div>
         <div class="${conflicts.length ? 'attention' : ''}"><b>${conflicts.length}</b><span>conflicts</span></div>
         <div class="${unresolved.length ? 'attention' : 'ok'}"><b>${unresolved.length}</b><span>unresolved</span></div>
       </div>
       ${conflictSection}
+      ${collectionSection}
       ${regularSection}
-      ${!changes.length ? '<div class="description empty">Local Markdown and GitLab are already synchronized.</div>' : ''}
+      ${!totalChanges ? '<div class="description empty">Local Markdown and GitLab are already synchronized.</div>' : ''}
       ${syncApplyError ? `<div class="sync-apply-error">${escapeHtml(syncApplyError)}</div>` : ''}
-      ${changes.length ? `
+      ${totalChanges ? `
         <div class="sync-apply-bar">
           <div>
             ${unresolved.length

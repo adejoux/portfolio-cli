@@ -1325,6 +1325,114 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 	return result, nil
 }
 
+func (c *Client) ListProjectIssues(ctx context.Context, projectPath string, includeClosed bool) ([]RecentIssueSummary, error) {
+	projectPath = strings.TrimSpace(projectPath)
+	if projectPath == "" {
+		return nil, fmt.Errorf("GitLab project path is required")
+	}
+	state := "opened"
+	if includeClosed {
+		state = "all"
+	}
+	const perPage = 100
+	var all []RecentIssueSummary
+	for page := 1; ; page++ {
+		path := fmt.Sprintf(
+			"/api/v4/projects/%s/issues?state=%s&order_by=created_at&sort=asc&per_page=%d&page=%d",
+			url.PathEscape(projectPath), state, perPage, page,
+		)
+		var batch []struct {
+			ID        int64     `json:"id"`
+			IID       int       `json:"iid"`
+			Title     string    `json:"title"`
+			State     string    `json:"state"`
+			CreatedAt time.Time `json:"created_at"`
+		}
+		if err := c.restJSON(ctx, http.MethodGet, path, nil, &batch); err != nil {
+			return nil, err
+		}
+		for _, issue := range batch {
+			all = append(all, RecentIssueSummary{
+				ID:          strconv.FormatInt(issue.ID, 10),
+				IID:         strconv.Itoa(issue.IID),
+				Title:       issue.Title,
+				State:       issue.State,
+				CreatedAt:   issue.CreatedAt,
+				ProjectPath: projectPath,
+				ProjectName: pathBase(projectPath),
+			})
+		}
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
+}
+
+func (c *Client) ListGroupMilestoneIssues(ctx context.Context, groupPath, milestoneTitle string, includeClosed bool) ([]RecentIssueSummary, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	milestoneTitle = strings.TrimSpace(milestoneTitle)
+	if groupPath == "" {
+		return nil, fmt.Errorf("GitLab group path is required")
+	}
+	if milestoneTitle == "" {
+		return nil, fmt.Errorf("GitLab milestone title is required")
+	}
+	state := "opened"
+	if includeClosed {
+		state = "all"
+	}
+	const perPage = 100
+	var all []RecentIssueSummary
+	for page := 1; ; page++ {
+		path := fmt.Sprintf(
+			"/api/v4/groups/%s/issues?state=%s&milestone=%s&order_by=created_at&sort=asc&per_page=%d&page=%d",
+			url.PathEscape(groupPath), state, url.QueryEscape(milestoneTitle), perPage, page,
+		)
+		var batch []struct {
+			ID         int64     `json:"id"`
+			IID        int       `json:"iid"`
+			Title      string    `json:"title"`
+			State      string    `json:"state"`
+			CreatedAt  time.Time `json:"created_at"`
+			WebURL     string    `json:"web_url"`
+			References struct {
+				Full string `json:"full"`
+			} `json:"references"`
+		}
+		if err := c.restJSON(ctx, http.MethodGet, path, nil, &batch); err != nil {
+			return nil, err
+		}
+		for _, issue := range batch {
+			projectPath := projectPathFromIssueReference(issue.References.Full)
+			if projectPath == "" {
+				projectPath = projectPathFromIssueWebURL(c.baseURL, issue.WebURL)
+			}
+			all = append(all, RecentIssueSummary{
+				ID:          strconv.FormatInt(issue.ID, 10),
+				IID:         strconv.Itoa(issue.IID),
+				Title:       issue.Title,
+				State:       issue.State,
+				CreatedAt:   issue.CreatedAt,
+				ProjectPath: projectPath,
+				ProjectName: pathBase(projectPath),
+			})
+		}
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
+}
+
+func pathBase(path string) string {
+	path = strings.Trim(strings.TrimSpace(path), "/")
+	if idx := strings.LastIndex(path, "/"); idx >= 0 {
+		return path[idx+1:]
+	}
+	return path
+}
+
 func projectPathFromIssueReference(full string) string {
 	full = strings.TrimSpace(full)
 	if full == "" {

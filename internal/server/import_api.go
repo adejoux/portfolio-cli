@@ -10,6 +10,7 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
 func parseLimit(r *http.Request, fallback, max int) int {
@@ -33,6 +34,172 @@ func projectPathWithinGroup(projectPath, groupPath string) bool {
 	}
 	return strings.EqualFold(projectPath, groupPath) ||
 		strings.HasPrefix(strings.ToLower(projectPath), strings.ToLower(groupPath)+"/")
+}
+
+func boolOption(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+func (s *Server) ensureLocalProjectForRemotePath(
+	ctx context.Context,
+	client *gitlabremote.Client,
+	remoteName string,
+	groupPath string,
+	projectPath string,
+) (*domain.Project, bool, error) {
+	projectPath = strings.Trim(strings.TrimSpace(projectPath), "/")
+	if projectPath == "" {
+		return nil, false, fmt.Errorf("GitLab issue has no project path")
+	}
+	projects, err := s.projects.List()
+	if err != nil {
+		return nil, false, err
+	}
+	for _, project := range projects {
+		if strings.EqualFold(strings.Trim(project.GitLab.Path, "/"), projectPath) &&
+			(strings.TrimSpace(project.GitLab.Remote) == "" || project.GitLab.Remote == remoteName) {
+			return project, false, nil
+		}
+	}
+
+	remote, err := client.GetProject(ctx, projectPath)
+	if err != nil {
+		return nil, false, err
+	}
+	if !projectPathWithinGroup(remote.PathWithNamespace, groupPath) {
+		return nil, false, fmt.Errorf("GitLab project %q is outside configured group %q", remote.PathWithNamespace, groupPath)
+	}
+	project, created, err := portfolioimport.NewProjectGitLab(s.projects).ImportRemote(remoteName, remote, false)
+	if err != nil {
+		return nil, false, err
+	}
+	return project, created, nil
+}
+
+func localIssueForSummary(
+	issues []*domain.WorkItem,
+	projects []*domain.Project,
+	remoteName string,
+	summary gitlabremote.RecentIssueSummary,
+) *domain.WorkItem {
+	projectPath := strings.Trim(strings.TrimSpace(summary.ProjectPath), "/")
+	for _, issue := range issues {
+		if issue == nil || issue.Kind != domain.KindIssue {
+			continue
+		}
+		ref, linked := issue.Remotes[remoteName]
+		if !linked || strings.TrimSpace(ref.IID) != strings.TrimSpace(summary.IID) {
+			continue
+		}
+		for _, project := range projects {
+			if project != nil && project.ID == issue.Project &&
+				strings.EqualFold(strings.Trim(project.GitLab.Path, "/"), projectPath) {
+				return issue
+			}
+		}
+	}
+	return nil
+}
+
+func milestoneReferenceMatches(item *domain.WorkItem, milestone *domain.Milestone) bool {
+	if item == nil || milestone == nil {
+		return false
+	}
+	ref := strings.TrimSpace(item.Milestone)
+	return ref == milestone.ID || ref == milestone.Slug || strings.EqualFold(ref, milestone.Title)
+}
+
+func (s *Server) importIssueSummaries(
+	ctx context.Context,
+	client *gitlabremote.Client,
+	remoteName string,
+	groupPath string,
+	summaries []gitlabremote.RecentIssueSummary,
+	refresh bool,
+	batch *ImportBatchResult,
+) {
+	importer := portfolioimport.NewGitLab(client, s.items, s.projects, s.milestones)
+	for _, summary := range summaries {
+		project, createdProject, err := s.ensureLocalProjectForRemotePath(
+			ctx, client, remoteName, groupPath, summary.ProjectPath,
+		)
+		if err != nil {
+			batch.Failed++
+			batch.Errors = append(batch.Errors, ImportErrorDTO{
+				Reference: summary.ProjectPath + "#" + summary.IID,
+				Error:     "resolve project: " + err.Error(),
+			})
+			continue
+		}
+		if createdProject {
+			batch.Imported++
+			batch.Items = append(batch.Items, ImportResultDTO{
+				Kind: domain.Kind("project"), Action: string(portfolioimport.ActionCreate),
+				LocalID: project.ID, Title: project.Name, Path: project.Path,
+			})
+		}
+
+		results, err := importer.ImportIssue(ctx, summary.IID, portfolioimport.GitLabOptions{
+			RemoteName:  remoteName,
+			GroupPath:   groupPath,
+			ProjectID:   project.ID,
+			ProjectPath: project.GitLab.Path,
+			Update:      refresh,
+		})
+		if err != nil {
+			batch.Failed++
+			batch.Errors = append(batch.Errors, ImportErrorDTO{
+				Reference: summary.ProjectPath + "#" + summary.IID,
+				Error:     err.Error(),
+			})
+			continue
+		}
+		appendImportResults(batch, results)
+	}
+}
+
+func (s *Server) commonCollectionMembers(
+	remoteName string,
+	kind portfoliosync.CollectionKind,
+	collectionID string,
+	summaries []gitlabremote.RecentIssueSummary,
+) ([]portfoliosync.CollectionMember, error) {
+	issues, err := s.items.List(domain.KindIssue)
+	if err != nil {
+		return nil, err
+	}
+	projects, err := s.projects.List()
+	if err != nil {
+		return nil, err
+	}
+	var milestone *domain.Milestone
+	if kind == portfoliosync.CollectionMilestone {
+		milestone, err = s.milestones.Find(collectionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	members := make([]portfoliosync.CollectionMember, 0, len(summaries))
+	for _, summary := range summaries {
+		local := localIssueForSummary(issues, projects, remoteName, summary)
+		if local == nil {
+			continue
+		}
+		if kind == portfoliosync.CollectionProject && local.Project != collectionID {
+			continue
+		}
+		if kind == portfoliosync.CollectionMilestone && !milestoneReferenceMatches(local, milestone) {
+			continue
+		}
+		member := portfoliosync.MembersFromIssueSummaries([]gitlabremote.RecentIssueSummary{summary})[0]
+		member.LocalID = local.ID
+		members = append(members, member)
+	}
+	return members, nil
 }
 
 func (s *Server) handleRemoteIssues(w http.ResponseWriter, r *http.Request) {
@@ -461,6 +628,7 @@ func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, 
 	if !s.ensureOperationRevision(operationID, acceptedRevision) {
 		return
 	}
+	ctx := context.Background()
 	remoteCfg := s.cfg.Remotes[remoteName]
 	client, err := gitlabremote.New(remoteCfg)
 	if err != nil {
@@ -468,14 +636,14 @@ func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, 
 		return
 	}
 	importer := portfolioimport.NewProjectGitLab(s.projects)
-	update := false
-	if input.Update != nil {
-		update = *input.Update
-	}
+	updateProject := boolOption(input.Update, false)
+	importIssues := boolOption(input.ImportIssues, true)
+	refreshIssues := boolOption(input.RefreshIssues, true)
+	includeClosed := boolOption(input.IncludeClosedIssues, false)
 
 	result := ImportBatchResult{}
 	for idx, ref := range input.Items {
-		remote, err := client.GetProject(context.Background(), strings.TrimSpace(ref.Path))
+		remote, err := client.GetProject(ctx, strings.TrimSpace(ref.Path))
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportErrorDTO{Reference: ref.Path, Error: err.Error()})
@@ -489,7 +657,8 @@ func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, 
 			s.operations.progress(operationID, idx+1, "Rejected project "+ref.Path)
 			continue
 		}
-		local, created, err := importer.ImportRemote(remoteName, remote, update)
+
+		local, created, err := importer.ImportRemote(remoteName, remote, updateProject)
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportErrorDTO{Reference: ref.Path, Error: err.Error()})
@@ -499,7 +668,7 @@ func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, 
 		action := portfolioimport.ActionUpdate
 		if created {
 			action = portfolioimport.ActionCreate
-		} else if !update {
+		} else if !updateProject {
 			action = portfolioimport.ActionSkip
 		}
 		switch action {
@@ -515,7 +684,57 @@ func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, 
 			RemoteID: strconv.Itoa(remote.ID), LocalID: local.ID,
 			Title: local.Name, Path: local.Path,
 		})
-		s.operations.progress(operationID, idx+1, fmt.Sprintf("%s project %s", action, remote.PathWithNamespace))
+
+		var summaries []gitlabremote.RecentIssueSummary
+		if importIssues {
+			summaries, err = client.ListProjectIssues(ctx, remote.PathWithNamespace, includeClosed)
+			if err != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportErrorDTO{
+					Reference: remote.PathWithNamespace,
+					Error:     "list project issues: " + err.Error(),
+				})
+				s.operations.progress(operationID, idx+1, "Project imported, issue discovery failed "+remote.PathWithNamespace)
+				continue
+			}
+			s.importIssueSummaries(
+				ctx, client, remoteName, remoteCfg.GroupPath,
+				summaries, refreshIssues, &result,
+			)
+		}
+
+		commonMembers, err := s.commonCollectionMembers(
+			remoteName, portfoliosync.CollectionProject, local.ID, summaries,
+		)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{
+				Reference: remote.PathWithNamespace,
+				Error:     "record project collection baseline: " + err.Error(),
+			})
+			continue
+		}
+		if err := s.syncStore.RecordCollectionBaseline(remoteName, portfoliosync.CollectionSnapshot{
+			Key:           portfoliosync.CollectionKey(portfoliosync.CollectionProject, local.ID),
+			Kind:          portfoliosync.CollectionProject,
+			LocalID:       local.ID,
+			Title:         local.Name,
+			RemoteID:      strconv.Itoa(remote.ID),
+			RemotePath:    remote.PathWithNamespace,
+			IncludeClosed: includeClosed,
+			Members:       commonMembers,
+		}); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{
+				Reference: remote.PathWithNamespace,
+				Error:     "record project collection baseline: " + err.Error(),
+			})
+			continue
+		}
+		s.operations.progress(operationID, idx+1, fmt.Sprintf(
+			"%s project %s with %d tracked issue(s)",
+			action, remote.PathWithNamespace, len(commonMembers),
+		))
 	}
 	s.finishImportOperation(operationID, remoteName, "projects", result)
 }
@@ -565,13 +784,14 @@ func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64
 	if !s.ensureOperationRevision(operationID, acceptedRevision) {
 		return
 	}
+	ctx := context.Background()
 	remoteCfg := s.cfg.Remotes[remoteName]
 	client, err := gitlabremote.New(remoteCfg)
 	if err != nil {
 		s.operations.fail(operationID, err)
 		return
 	}
-	remoteMilestones, err := client.ListGroupMilestones(context.Background(), remoteCfg.GroupPath)
+	remoteMilestones, err := client.ListGroupMilestones(ctx, remoteCfg.GroupPath)
 	if err != nil {
 		s.operations.fail(operationID, err)
 		return
@@ -581,10 +801,10 @@ func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64
 		byIID[strconv.Itoa(remote.IID)] = remote
 	}
 	importer := portfolioimport.NewMilestoneGitLab(client, s.milestones)
-	update := false
-	if input.Update != nil {
-		update = *input.Update
-	}
+	updateMilestone := boolOption(input.Update, false)
+	importIssues := boolOption(input.ImportIssues, true)
+	refreshIssues := boolOption(input.RefreshIssues, true)
+	includeClosed := boolOption(input.IncludeClosedIssues, false)
 
 	localMilestones, err := s.milestones.List()
 	if err != nil {
@@ -593,10 +813,8 @@ func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64
 	}
 	importedByIID := map[string]bool{}
 	for _, local := range localMilestones {
-		if mapping, linked := local.Remotes[remoteName]; linked {
-			if strings.TrimSpace(mapping.IID) != "" {
-				importedByIID[strings.TrimSpace(mapping.IID)] = true
-			}
+		if mapping, linked := local.Remotes[remoteName]; linked && strings.TrimSpace(mapping.IID) != "" {
+			importedByIID[strings.TrimSpace(mapping.IID)] = true
 		}
 	}
 
@@ -611,33 +829,40 @@ func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64
 			continue
 		}
 
-		if importedByIID[iid] && !update {
-			result.Skipped++
-			s.operations.progress(operationID, idx+1, "Skipped milestone %"+iid)
-			continue
-		}
-
-		local, created, err := importer.ImportRemote(remoteName, remote, update, false)
+		wasImported := importedByIID[iid]
+		local, created, err := importer.ImportRemote(remoteName, remote, updateMilestone, false)
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportErrorDTO{Reference: "%" + iid, Error: err.Error()})
 			s.operations.progress(operationID, idx+1, "Failed milestone %"+iid)
 			continue
 		}
-		if err := s.syncStore.RecordImportedMilestone(remoteName, local, remote); err != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, ImportErrorDTO{Reference: "%" + iid, Error: "record sync baseline: " + err.Error()})
-			s.operations.progress(operationID, idx+1, "Imported milestone but baseline failed %"+iid)
-			continue
-		}
+
 		action := portfolioimport.ActionUpdate
-		if created {
+		switch {
+		case created:
 			action = portfolioimport.ActionCreate
+		case wasImported && !updateMilestone:
+			action = portfolioimport.ActionSkip
 		}
-		if action == portfolioimport.ActionCreate {
+		if action != portfolioimport.ActionSkip {
+			if err := s.syncStore.RecordImportedMilestone(remoteName, local, remote); err != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportErrorDTO{
+					Reference: "%" + iid,
+					Error:     "record sync baseline: " + err.Error(),
+				})
+				s.operations.progress(operationID, idx+1, "Imported milestone but baseline failed %"+iid)
+				continue
+			}
+		}
+		switch action {
+		case portfolioimport.ActionCreate:
 			result.Imported++
-		} else {
+		case portfolioimport.ActionUpdate:
 			result.Updated++
+		case portfolioimport.ActionSkip:
+			result.Skipped++
 		}
 		importedByIID[iid] = true
 		result.Items = append(result.Items, ImportResultDTO{
@@ -645,7 +870,58 @@ func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64
 			RemoteID: strconv.Itoa(remote.ID), LocalID: local.ID,
 			Title: local.Title, Path: local.Path,
 		})
-		s.operations.progress(operationID, idx+1, fmt.Sprintf("%s milestone %%%s", action, iid))
+
+		var summaries []gitlabremote.RecentIssueSummary
+		if importIssues {
+			summaries, err = client.ListGroupMilestoneIssues(
+				ctx, remoteCfg.GroupPath, remote.Title, includeClosed,
+			)
+			if err != nil {
+				result.Failed++
+				result.Errors = append(result.Errors, ImportErrorDTO{
+					Reference: "%" + iid,
+					Error:     "list milestone issues: " + err.Error(),
+				})
+				s.operations.progress(operationID, idx+1, "Milestone imported, issue discovery failed %"+iid)
+				continue
+			}
+			s.importIssueSummaries(
+				ctx, client, remoteName, remoteCfg.GroupPath,
+				summaries, refreshIssues, &result,
+			)
+		}
+
+		commonMembers, err := s.commonCollectionMembers(
+			remoteName, portfoliosync.CollectionMilestone, local.ID, summaries,
+		)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{
+				Reference: "%" + iid,
+				Error:     "record milestone collection baseline: " + err.Error(),
+			})
+			continue
+		}
+		if err := s.syncStore.RecordCollectionBaseline(remoteName, portfoliosync.CollectionSnapshot{
+			Key:           portfoliosync.CollectionKey(portfoliosync.CollectionMilestone, local.ID),
+			Kind:          portfoliosync.CollectionMilestone,
+			LocalID:       local.ID,
+			Title:         local.Title,
+			RemoteID:      strconv.Itoa(remote.ID),
+			IncludeClosed: includeClosed,
+			Members:       commonMembers,
+		}); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{
+				Reference: "%" + iid,
+				Error:     "record milestone collection baseline: " + err.Error(),
+			})
+			continue
+		}
+		s.operations.progress(operationID, idx+1, fmt.Sprintf(
+			"%s milestone %%%s with %d tracked issue(s)",
+			action, iid, len(commonMembers),
+		))
 	}
 	s.finishImportOperation(operationID, remoteName, "milestones", result)
 }

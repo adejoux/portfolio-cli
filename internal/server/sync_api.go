@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
@@ -95,9 +96,22 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var collectionChanges []portfoliosync.CollectionChange
+	if !input.Offline {
+		collectionPlan, collectionErr := portfoliosync.RemoteCollectionPlan(
+			r.Context(), s.cfg, remoteName, items,
+			snapshot.Projects, snapshot.Milestones, s.syncStore,
+		)
+		if collectionErr != nil {
+			writeProblem(w, http.StatusBadGateway, collectionErr.Error())
+			return
+		}
+		collectionChanges = collectionPlan.Changes
+	}
+
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, SyncPlanResponse{
 		Revision: snapshot.Revision, Remote: remoteName,
-		Plan: plan, Milestones: milestoneChanges,
+		Plan: plan, Milestones: milestoneChanges, Collections: collectionChanges,
 	})
 }
 
@@ -151,6 +165,62 @@ func (s *Server) handleSyncApply(w http.ResponseWriter, r *http.Request) {
 	go s.runSyncApply(op.ID, snapshot.Revision, remoteName, input)
 }
 
+func (s *Server) currentWorkItems() ([]*domain.WorkItem, error) {
+	epics, err := s.items.List(domain.KindEpic)
+	if err != nil {
+		return nil, err
+	}
+	issues, err := s.items.List(domain.KindIssue)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]*domain.WorkItem, 0, len(epics)+len(issues))
+	items = append(items, epics...)
+	items = append(items, issues...)
+	return items, nil
+}
+
+func (s *Server) applyCollectionImports(
+	ctx context.Context,
+	remoteName string,
+	plan portfoliosync.CollectionPlan,
+) (imported int, missing int, err error) {
+	remoteCfg := s.cfg.Remotes[remoteName]
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for _, change := range plan.Changes {
+		switch change.Action {
+		case portfoliosync.CollectionImport:
+			summary := gitlabremote.RecentIssueSummary{
+				ID:          change.Member.RemoteID,
+				IID:         change.Member.IID,
+				Title:       change.Member.Title,
+				State:       change.Member.State,
+				ProjectPath: change.Member.ProjectPath,
+			}
+			batch := ImportBatchResult{}
+			s.importIssueSummaries(
+				ctx, client, remoteName, remoteCfg.GroupPath,
+				[]gitlabremote.RecentIssueSummary{summary}, true, &batch,
+			)
+			if batch.Failed > 0 {
+				message := fmt.Sprintf("import collection member %s#%s failed", summary.ProjectPath, summary.IID)
+				if len(batch.Errors) > 0 {
+					message += ": " + batch.Errors[0].Error
+				}
+				return imported, missing, fmt.Errorf("%s", message)
+			}
+			imported++
+		case portfoliosync.CollectionMissingRemote:
+			missing++
+		}
+	}
+	return imported, missing, nil
+}
+
 func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remoteName string, input SyncApplyRequest) {
 	s.operations.start(operationID, "Preparing synchronization")
 
@@ -177,10 +247,36 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		return
 	}
 
-	s.operations.progress(operationID, 0, "Applying synchronization to GitLab")
-	items := snapshotItems(snapshot.Revision, snapshot.Epics, snapshot.Issues)
+	ctx := context.Background()
+	s.operations.progress(operationID, 0, "Discovering tracked collection changes")
+	initialItems := snapshotItems(snapshot.Revision, snapshot.Epics, snapshot.Issues)
+	collectionPlan, err := portfoliosync.RemoteCollectionPlan(
+		ctx, s.cfg, remoteName, initialItems,
+		snapshot.Projects, snapshot.Milestones, s.syncStore,
+	)
+	if err != nil {
+		s.operations.fail(operationID, fmt.Errorf("collection plan: %w", err))
+		return
+	}
+
+	importedMembers, missingMembers, err := s.applyCollectionImports(ctx, remoteName, collectionPlan)
+	if err != nil {
+		s.operations.fail(operationID, err)
+		return
+	}
+
+	// Collection imports can add issues, parent epics, projects and milestones.
+	// Re-read Markdown directly before running the existing work-item applier so
+	// the same synchronization operation sees the newly discovered members.
+	items, err := s.currentWorkItems()
+	if err != nil {
+		s.operations.fail(operationID, fmt.Errorf("reload work items after collection import: %w", err))
+		return
+	}
+
+	s.operations.progress(operationID, importedMembers, "Applying synchronization to GitLab")
 	applier := portfoliosync.NewApplier(s.cfg, s.items, s.projects, s.syncStore)
-	result, err := applier.Apply(context.Background(), remoteName, items, portfoliosync.ApplyOptions{
+	result, err := applier.Apply(ctx, remoteName, items, portfoliosync.ApplyOptions{
 		ConflictPolicy:    input.ConflictPolicy,
 		ConflictOverrides: input.ConflictOverrides,
 		ItemIDs:           input.ItemIDs,
@@ -189,8 +285,18 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		s.operations.fail(operationID, err)
 		return
 	}
+	result.ImportedMembers = importedMembers
+	result.MissingRemoteMembers = missingMembers
 
-	reloaded, err := s.readModel.Load(context.Background())
+	// Only advance collection baselines once work-item/milestone reconciliation
+	// has completed successfully. A partial/failed sync therefore retries the
+	// same collection discovery next time instead of silently accepting it.
+	if err := s.syncStore.RecordCollectionBaselines(remoteName, collectionPlan.Current); err != nil {
+		s.operations.fail(operationID, fmt.Errorf("record collection baselines: %w", err))
+		return
+	}
+
+	reloaded, err := s.readModel.Load(ctx)
 	if err != nil {
 		s.operations.fail(operationID, fmt.Errorf("sync succeeded but portfolio reload failed: %w", err))
 		return

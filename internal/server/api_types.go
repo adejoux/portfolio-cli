@@ -81,10 +81,11 @@ type SyncPlanRequest struct {
 }
 
 type SyncPlanResponse struct {
-	Revision   uint64                 `json:"revision"`
-	Remote     string                 `json:"remote"`
-	Plan       portfoliosync.Plan     `json:"plan"`
-	Milestones []portfoliosync.Change `json:"milestones"`
+	Revision    uint64                           `json:"revision"`
+	Remote      string                           `json:"remote"`
+	Plan        portfoliosync.Plan               `json:"plan"`
+	Milestones  []portfoliosync.Change           `json:"milestones"`
+	Collections []portfoliosync.CollectionChange `json:"collections,omitempty"`
 }
 
 type SyncApplyRequest struct {
@@ -121,9 +122,12 @@ type ImportProjectRef struct {
 }
 
 type ImportProjectsRequest struct {
-	Remote string             `json:"remote,omitempty"`
-	Update *bool              `json:"update,omitempty"`
-	Items  []ImportProjectRef `json:"items"`
+	Remote              string             `json:"remote,omitempty"`
+	Update              *bool              `json:"update,omitempty"`
+	ImportIssues        *bool              `json:"importIssues,omitempty"`
+	RefreshIssues       *bool              `json:"refreshIssues,omitempty"`
+	IncludeClosedIssues *bool              `json:"includeClosedIssues,omitempty"`
+	Items               []ImportProjectRef `json:"items"`
 }
 
 type ImportMilestoneRef struct {
@@ -131,9 +135,12 @@ type ImportMilestoneRef struct {
 }
 
 type ImportMilestonesRequest struct {
-	Remote string               `json:"remote,omitempty"`
-	Update *bool                `json:"update,omitempty"`
-	Items  []ImportMilestoneRef `json:"items"`
+	Remote              string               `json:"remote,omitempty"`
+	Update              *bool                `json:"update,omitempty"`
+	ImportIssues        *bool                `json:"importIssues,omitempty"`
+	RefreshIssues       *bool                `json:"refreshIssues,omitempty"`
+	IncludeClosedIssues *bool                `json:"includeClosedIssues,omitempty"`
+	Items               []ImportMilestoneRef `json:"items"`
 }
 
 type ImportBatchResult struct {
