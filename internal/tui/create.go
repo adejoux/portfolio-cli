@@ -17,6 +17,7 @@ import (
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 type createFieldKind int
@@ -45,8 +46,8 @@ type createField struct {
 	Required        bool
 	Hint            string
 	Input           textinput.Model
-	Candidates      []string
-	Suggestions     []string
+	Candidates      []createOption
+	Suggestions     []createOption
 	SuggestPos      int
 	CompletionWhole bool
 }
@@ -72,6 +73,11 @@ type createForm struct {
 	Context       string
 	Submitting    bool
 	Picker        *pickerState
+}
+
+type assigneeNamesRefreshedMsg struct {
+	count int
+	err   error
 }
 
 type createResultMsg struct {
@@ -225,7 +231,7 @@ func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm
 		selectField("status", "Status", m.issueStatusOptions(), "To do", false),
 		selectField("template", "Template", templates, "", false),
 		completionField("labels", "Labels", "comma-separated", m.localLabelCandidates()),
-		completionField("assignees", "Assignees", "comma-separated usernames", m.localAssigneeCandidates()),
+		completionOptionsField("assignees", "Assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
 	}
 	return &createForm{Title: "New issue", Kind: domain.KindIssue, Fields: fields, Context: "Select existing project / epic / milestone. Description is edited after creation."}
 }
@@ -240,7 +246,7 @@ func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
 		pickerField("milestone", "Milestone", milestones, milestoneID, false),
 		selectField("template", "Template", templates, "", false),
 		completionField("labels", "Labels", "comma-separated", m.localLabelCandidates()),
-		completionField("assignees", "Assignees", "comma-separated usernames", m.localAssigneeCandidates()),
+		completionOptionsField("assignees", "Assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
 	}
 	return &createForm{Title: "New epic", Kind: domain.KindEpic, Fields: fields, Context: "Epics are global. Description is edited after creation."}
 }
@@ -279,32 +285,38 @@ func (m Model) newProjectForm() *createForm {
 			pathCompletionField("gitlab_path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
 			selectField("issue_template", "Issue template", templates, "", false),
 			completionField("labels", "Default labels", "comma-separated", m.localLabelCandidates()),
-			completionField("assignees", "Default assignees", "comma-separated usernames", m.localAssigneeCandidates()),
-			completionField("owners", "Owners", "comma-separated usernames", m.localAssigneeCandidates()),
+			completionOptionsField("assignees", "Default assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
+			completionOptionsField("owners", "Owners", "name or username; stores username", m.localAssigneeCandidates(), false),
 		},
 		Context: "Create the project here; issue forms only select existing projects.",
 	}
 }
 
 func completionField(key, label, hint string, candidates []string) createField {
-	return createField{
-		Key:        key,
-		Label:      label,
-		Kind:       createCompletion,
-		Hint:       hint,
-		Candidates: candidates,
+	options := make([]createOption, 0, len(candidates))
+	for _, candidate := range candidates {
+		options = append(options, createOption{Label: candidate, Value: candidate, SearchText: candidate})
 	}
+	return completionOptionsField(key, label, hint, options, false)
 }
 
-func pathCompletionField(key, label, hint string, candidates []string) createField {
+func completionOptionsField(key, label, hint string, candidates []createOption, whole bool) createField {
 	return createField{
 		Key:             key,
 		Label:           label,
 		Kind:            createCompletion,
 		Hint:            hint,
 		Candidates:      candidates,
-		CompletionWhole: true,
+		CompletionWhole: whole,
 	}
+}
+
+func pathCompletionField(key, label, hint string, candidates []string) createField {
+	options := make([]createOption, 0, len(candidates))
+	for _, candidate := range candidates {
+		options = append(options, createOption{Label: candidate, Value: candidate, SearchText: candidate})
+	}
+	return completionOptionsField(key, label, hint, options, true)
 }
 
 func (m Model) projectPathCandidates() []string {
@@ -382,22 +394,19 @@ func (m Model) localLabelCandidates() []string {
 	return sortedCandidateValues(seen)
 }
 
-func (m Model) localAssigneeCandidates() []string {
-	seen := map[string]string{}
-	if m.portfolioIndex != nil {
-		for _, assignee := range m.portfolioIndex.Assignees() {
-			seen[strings.ToLower(assignee)] = assignee
-		}
-	}
+func (m Model) refreshAssigneeNamesCmd() tea.Cmd {
+	cfg := m.cfg
+	remoteName := strings.TrimSpace(m.remote)
+	usernames := map[string]string{}
 	add := func(values []string) {
 		for _, value := range values {
-			value = strings.TrimSpace(strings.TrimPrefix(value, "@"))
-			if value == "" {
+			username := strings.TrimSpace(strings.TrimPrefix(value, "@"))
+			if username == "" {
 				continue
 			}
-			key := strings.ToLower(value)
-			if _, ok := seen[key]; !ok {
-				seen[key] = value
+			key := strings.ToLower(username)
+			if _, ok := usernames[key]; !ok {
+				usernames[key] = username
 			}
 		}
 	}
@@ -411,7 +420,144 @@ func (m Model) localAssigneeCandidates() []string {
 		add(project.Defaults.Assignees)
 		add(project.Owners)
 	}
-	return sortedCandidateValues(seen)
+
+	return func() tea.Msg {
+		if remoteName == "" || len(usernames) == 0 {
+			return assigneeNamesRefreshedMsg{}
+		}
+		remoteCfg, ok := cfg.Remotes[remoteName]
+		if !ok || !strings.EqualFold(remoteCfg.Type, "gitlab") {
+			return assigneeNamesRefreshedMsg{}
+		}
+
+		cache := usercache.NewStore(cfg.Storage.Root)
+		directory, err := cache.Load(remoteName)
+		if err != nil {
+			directory = usercache.Directory{Version: usercache.Version, Users: map[string]usercache.User{}}
+		}
+		cutoff := time.Now().UTC().Add(-24 * time.Hour)
+		list := make([]string, 0, len(usernames))
+		for key, username := range usernames {
+			if cached, ok := directory.Users[key]; ok && strings.TrimSpace(cached.Name) != "" && cached.FetchedAt.After(cutoff) {
+				continue
+			}
+			list = append(list, username)
+		}
+		if len(list) == 0 {
+			return assigneeNamesRefreshedMsg{}
+		}
+
+		client, err := gitlabremote.New(remoteCfg)
+		if err != nil {
+			return assigneeNamesRefreshedMsg{err: err}
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			return strings.ToLower(list[i]) < strings.ToLower(list[j])
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resolved, err := client.LookupUsers(ctx, list)
+		if err != nil {
+			return assigneeNamesRefreshedMsg{err: err}
+		}
+		cached := make([]usercache.User, 0, len(resolved))
+		now := time.Now().UTC()
+		for _, user := range resolved {
+			cached = append(cached, usercache.User{Username: user.Username, Name: user.Name, FetchedAt: now})
+		}
+		if err := cache.Upsert(remoteName, cached); err != nil {
+			return assigneeNamesRefreshedMsg{err: err}
+		}
+		return assigneeNamesRefreshedMsg{count: len(cached)}
+	}
+}
+
+func (m *Model) refreshAssigneeCompletionFields() {
+	if m == nil || m.createForm == nil {
+		return
+	}
+	candidates := m.localAssigneeCandidates()
+	for i := range m.createForm.Fields {
+		field := &m.createForm.Fields[i]
+		if field.Kind != createCompletion || (field.Key != "assignees" && field.Key != "owners") {
+			continue
+		}
+		field.Candidates = append([]createOption(nil), candidates...)
+		refreshCompletion(field)
+	}
+}
+
+func (m Model) localAssigneeCandidates() []createOption {
+	usernames := map[string]string{}
+	if m.portfolioIndex != nil {
+		for _, assignee := range m.portfolioIndex.Assignees() {
+			username := strings.TrimSpace(strings.TrimPrefix(assignee, "@"))
+			if username != "" {
+				usernames[strings.ToLower(username)] = username
+			}
+		}
+	}
+	add := func(values []string) {
+		for _, value := range values {
+			username := strings.TrimSpace(strings.TrimPrefix(value, "@"))
+			if username == "" {
+				continue
+			}
+			key := strings.ToLower(username)
+			if _, ok := usernames[key]; !ok {
+				usernames[key] = username
+			}
+		}
+	}
+	for _, item := range m.epics {
+		add(item.Assignees)
+	}
+	for _, item := range m.issues {
+		add(item.Assignees)
+	}
+	for _, project := range m.projects {
+		add(project.Defaults.Assignees)
+		add(project.Owners)
+	}
+
+	names := map[string]string{}
+	if directory, err := usercache.NewStore(m.cfg.Storage.Root).Load(m.remote); err == nil {
+		for key, user := range directory.Users {
+			username := strings.TrimSpace(user.Username)
+			if username == "" {
+				continue
+			}
+			normalized := strings.ToLower(username)
+			if key != "" {
+				normalized = strings.ToLower(key)
+			}
+			if _, ok := usernames[normalized]; !ok {
+				usernames[normalized] = username
+			}
+			names[normalized] = strings.TrimSpace(user.Name)
+		}
+	}
+
+	out := make([]createOption, 0, len(usernames))
+	for key, username := range usernames {
+		name := strings.TrimSpace(names[key])
+		label := "@" + username
+		searchText := username
+		if name != "" && !strings.EqualFold(name, username) {
+			label = fmt.Sprintf("%s (@%s)", name, username)
+			searchText = name + " " + username
+		}
+		out = append(out, createOption{Label: label, Value: username, SearchText: searchText})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		li, lj := strings.ToLower(out[i].Label), strings.ToLower(out[j].Label)
+		if li == lj {
+			return strings.ToLower(out[i].Value) < strings.ToLower(out[j].Value)
+		}
+		return li < lj
+	})
+	return out
 }
 
 func sortedCandidateValues(seen map[string]string) []string {
@@ -441,8 +587,8 @@ func refreshCompletion(field *createField) {
 	}
 
 	type ranked struct {
-		value string
-		rank  int
+		option createOption
+		rank   int
 	}
 	var matches []ranked
 	tokenLower := strings.ToLower(token)
@@ -451,35 +597,41 @@ func refreshCompletion(field *createField) {
 		used = map[string]struct{}{}
 	}
 	for _, candidate := range field.Candidates {
-		if _, exists := used[strings.ToLower(candidate)]; exists {
+		if _, exists := used[strings.ToLower(candidate.Value)]; exists {
 			continue
 		}
-		candidateLower := strings.ToLower(candidate)
+		searchText := strings.TrimSpace(candidate.SearchText)
+		if searchText == "" {
+			searchText = candidate.Label + " " + candidate.Value
+		}
+		searchLower := strings.ToLower(searchText)
+		labelLower := strings.ToLower(candidate.Label)
+		valueLower := strings.ToLower(candidate.Value)
 		rank := 2
 		switch {
-		case strings.HasPrefix(candidateLower, tokenLower):
+		case strings.HasPrefix(labelLower, tokenLower), strings.HasPrefix(valueLower, tokenLower), strings.HasPrefix(searchLower, tokenLower):
 			rank = 0
-		case strings.Contains(candidateLower, tokenLower):
+		case strings.Contains(labelLower, tokenLower), strings.Contains(valueLower, tokenLower), strings.Contains(searchLower, tokenLower):
 			rank = 1
-		case fuzzyContains(candidateLower, tokenLower):
+		case fuzzyContains(searchLower, tokenLower):
 			rank = 2
 		default:
 			continue
 		}
-		matches = append(matches, ranked{value: candidate, rank: rank})
+		matches = append(matches, ranked{option: candidate, rank: rank})
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
 		if matches[i].rank != matches[j].rank {
 			return matches[i].rank < matches[j].rank
 		}
-		return strings.ToLower(matches[i].value) < strings.ToLower(matches[j].value)
+		return strings.ToLower(matches[i].option.Label) < strings.ToLower(matches[j].option.Label)
 	})
 	const maxSuggestions = 6
 	for i, match := range matches {
 		if i >= maxSuggestions {
 			break
 		}
-		field.Suggestions = append(field.Suggestions, match.value)
+		field.Suggestions = append(field.Suggestions, match.option)
 	}
 	if field.SuggestPos >= len(field.Suggestions) {
 		field.SuggestPos = 0
@@ -512,7 +664,7 @@ func acceptCompletion(field *createField) bool {
 	if field == nil || len(field.Suggestions) == 0 {
 		return false
 	}
-	selected := field.Suggestions[field.SuggestPos]
+	selected := field.Suggestions[field.SuggestPos].Value
 	value := field.Input.Value()
 	prefix := ""
 	if !field.CompletionWhole {
@@ -1395,7 +1547,7 @@ func (m Model) renderCreateForm(width, height int) string {
 				if suggestionIndex == field.SuggestPos {
 					prefix = "  › "
 				}
-				lines = append(lines, m.styles.Muted.Render(prefix+suggestion))
+				lines = append(lines, m.styles.Muted.Render(prefix+suggestion.Label))
 			}
 			lines = append(lines, m.styles.Muted.Render("    ↑/↓ select   tab/enter complete"))
 		}

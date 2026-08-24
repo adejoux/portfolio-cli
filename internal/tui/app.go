@@ -373,6 +373,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectID(m.selectAfterLoad)
 			m.selectAfterLoad = ""
 		}
+		return m, m.refreshAssigneeNamesCmd()
+	case assigneeNamesRefreshedMsg:
+		if msg.err != nil {
+			m.logDebug("could not refresh GitLab assignee names", "error", msg.err)
+			return m, nil
+		}
+		if msg.count > 0 {
+			m.logDebug("refreshed GitLab assignee names", "count", msg.count)
+			m.refreshAssigneeCompletionFields()
+		}
 		return m, nil
 	case boardStatusesMsg:
 		m.busy = false

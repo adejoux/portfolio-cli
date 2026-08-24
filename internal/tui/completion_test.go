@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 func TestLocalCompletionCandidatesAreDeduplicated(t *testing.T) {
@@ -40,8 +41,8 @@ func TestCompletionUsesCurrentCommaSeparatedToken(t *testing.T) {
 	if len(f.Suggestions) != 2 {
 		t.Fatalf("suggestions=%#v", f.Suggestions)
 	}
-	if f.Suggestions[0] != "security" {
-		t.Fatalf("first suggestion=%q", f.Suggestions[0])
+	if f.Suggestions[0].Value != "security" {
+		t.Fatalf("first suggestion=%#v", f.Suggestions[0])
 	}
 	if !acceptCompletion(f) {
 		t.Fatal("expected completion")
@@ -61,5 +62,62 @@ func TestCompletionDoesNotSuggestAlreadyEnteredValue(t *testing.T) {
 	refreshCompletion(f)
 	if len(f.Suggestions) != 0 {
 		t.Fatalf("already used label suggested: %#v", f.Suggestions)
+	}
+}
+
+func TestAssigneeCompletionMatchesDisplayNameAndStoresUsername(t *testing.T) {
+	root := t.TempDir()
+	store := usercache.NewStore(root)
+	if err := store.Upsert("gitlab-main", []usercache.User{
+		{Username: "jsmith", Name: "John Smith"},
+		{Username: "amartin", Name: "Alice Martin"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := Model{remote: "gitlab-main"}
+	m.cfg.Storage.Root = root
+	m.issues = []*domain.WorkItem{{Assignees: []string{"jsmith"}}}
+
+	form := &createForm{Fields: []createField{
+		completionOptionsField("assignees", "Assignees", "", m.localAssigneeCandidates(), false),
+	}}
+	_ = prepareCreateForm(form)
+	f := &form.Fields[0]
+	f.Input.SetValue("John")
+	refreshCompletion(f)
+	if len(f.Suggestions) == 0 {
+		t.Fatal("expected display-name suggestion")
+	}
+	if got := f.Suggestions[0].Label; got != "John Smith (@jsmith)" {
+		t.Fatalf("label=%q", got)
+	}
+	if !acceptCompletion(f) {
+		t.Fatal("expected completion")
+	}
+	if got := f.Input.Value(); got != "jsmith" {
+		t.Fatalf("stored value=%q, want username", got)
+	}
+}
+
+func TestAssigneeCompletionStillMatchesUsername(t *testing.T) {
+	root := t.TempDir()
+	if err := usercache.NewStore(root).Upsert("gitlab-main", []usercache.User{
+		{Username: "jsmith", Name: "John Smith"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := Model{remote: "gitlab-main"}
+	m.cfg.Storage.Root = root
+
+	form := &createForm{Fields: []createField{
+		completionOptionsField("assignees", "Assignees", "", m.localAssigneeCandidates(), false),
+	}}
+	_ = prepareCreateForm(form)
+	f := &form.Fields[0]
+	f.Input.SetValue("jsm")
+	refreshCompletion(f)
+	if len(f.Suggestions) == 0 || f.Suggestions[0].Value != "jsmith" {
+		t.Fatalf("suggestions=%#v", f.Suggestions)
 	}
 }
