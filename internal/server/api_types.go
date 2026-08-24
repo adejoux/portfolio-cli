@@ -56,6 +56,25 @@ type PatchProjectRequest struct {
 	Assignees     *[]string `json:"assignees,omitempty"`
 }
 
+type CreateMilestoneRequest struct {
+	ID          string `json:"id,omitempty"`
+	Slug        string `json:"slug,omitempty"`
+	Title       string `json:"title"`
+	State       string `json:"state,omitempty"`
+	StartDate   string `json:"startDate,omitempty"`
+	DueDate     string `json:"dueDate,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type PatchMilestoneRequest struct {
+	Slug        *string `json:"slug,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	State       *string `json:"state,omitempty"`
+	StartDate   *string `json:"startDate,omitempty"`
+	DueDate     *string `json:"dueDate,omitempty"`
+	Description *string `json:"description,omitempty"`
+}
+
 type SyncPlanRequest struct {
 	Remote  string `json:"remote,omitempty"`
 	Offline bool   `json:"offline,omitempty"`

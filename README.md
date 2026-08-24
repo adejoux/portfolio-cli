@@ -2217,3 +2217,117 @@ Conflict choices are plan-scoped. `Recalculate` fetches a fresh plan and clears
 all previous decisions. `If-Match` still protects apply from editor changes
 that occur after the plan was calculated; a stale plan returns HTTP 409 and the
 UI asks the user to recalculate.
+
+
+### Imported items in the GitLab browser
+
+The GitLab import browser now distinguishes a new import from an explicit
+refresh.
+
+By default, an item returned with:
+
+```json
+{"imported": true}
+```
+
+remains visible for context but its checkbox is disabled. It is therefore not
+included by `Select visible` and cannot accidentally be sent back through the
+import endpoint.
+
+The import panel exposes an explicit:
+
+```text
+[ ] Refresh imported
+```
+
+mode. Enabling it makes already-linked issues/epics selectable and changes the
+batch request to `update: true`. With the mode disabled, import requests use
+`update: false`.
+
+This keeps the normal import flow conservative while preserving the existing
+refresh capability when it is intentionally requested.
+
+
+## Projects and Milestones CRUD
+
+The server web UI now treats projects and milestones as first-class editable
+resources while keeping the local files as the source of truth.
+
+### Projects
+
+Routes:
+
+```text
+GET    /api/v1/projects
+GET    /api/v1/projects/{id}
+POST   /api/v1/projects
+PATCH  /api/v1/projects/{id}
+DELETE /api/v1/projects/{id}
+```
+
+Editable fields:
+
+```text
+id (create only)
+name
+description
+GitLab remote
+GitLab path
+issue template
+default labels
+default assignees
+owners
+```
+
+The web navigation contains a dedicated `Projects` view. Clicking a row opens
+the project detail drawer with `Edit` and `Delete` actions.
+
+Project deletion is protected: a project referenced by one or more issues
+returns HTTP 409 and must first have those issues moved or deleted. A project ID
+is stable and is not editable after creation.
+
+### Milestones
+
+Routes:
+
+```text
+GET    /api/v1/milestones
+GET    /api/v1/milestones/{id}
+POST   /api/v1/milestones
+PATCH  /api/v1/milestones/{id}
+DELETE /api/v1/milestones/{id}
+```
+
+Editable fields:
+
+```text
+title
+slug
+state (active / closed)
+start date
+due date
+description Markdown
+```
+
+A missing slug is generated from the title. Date values use `YYYY-MM-DD`, and
+the API rejects a due date earlier than the start date.
+
+Changing a milestone slug renames its Markdown file. Work items still using the
+old slug/title are normalized to the milestone stable ID so the rename cannot
+break references.
+
+Milestone deletion is protected while any epic or issue references it and
+returns HTTP 409 in that case.
+
+Both project and milestone mutations use the current portfolio revision through
+`If-Match`; stale browser edits therefore cannot silently overwrite newer local
+Markdown/YAML changes.
+
+The toolbar `+ Create` is contextual:
+
+```text
+Issues      -> Create issue
+Epics       -> Create epic
+Projects    -> Create project
+Milestones  -> Create milestone
+```

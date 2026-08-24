@@ -50,7 +50,9 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 		`id="import-gitlab"`,
 		`id="view-issues"`,
 		`id="view-epics"`,
+		`id="view-projects"`,
 		`id="work-items-view"`,
+		`id="include-imported"`,
 		`Sync plan`,
 		`Milestones`,
 	} {

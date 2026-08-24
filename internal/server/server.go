@@ -101,7 +101,7 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 		cfg:        cfg,
 		opts:       opts,
 		readModel:  service.NewReadModel(cfg, remote),
-		service:    service.New(items, projects, template.New(cfg)),
+		service:    service.New(items, projects, template.New(cfg), milestones),
 		items:      items,
 		projects:   projects,
 		milestones: milestones,
@@ -210,6 +210,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/epics/{id}", s.handlePatchEpic)
 	mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
 	mux.HandleFunc("PATCH /api/v1/projects/{id}", s.handlePatchProject)
+	mux.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
+	mux.HandleFunc("POST /api/v1/milestones", s.handleCreateMilestone)
+	mux.HandleFunc("PATCH /api/v1/milestones/{id}", s.handlePatchMilestone)
+	mux.HandleFunc("DELETE /api/v1/milestones/{id}", s.handleDeleteMilestone)
 
 	mux.HandleFunc("POST /api/v1/sync/plan", s.handleSyncPlan)
 	mux.HandleFunc("POST /api/v1/sync/apply", s.handleSyncApply)

@@ -15,13 +15,27 @@ import (
 )
 
 type Service struct {
-	repo     *markdown.Repository
-	projects *markdown.ProjectRepository
-	renderer *template.Renderer
+	repo       *markdown.Repository
+	projects   *markdown.ProjectRepository
+	milestones *markdown.MilestoneRepository
+	renderer   *template.Renderer
 }
 
-func New(repo *markdown.Repository, projects *markdown.ProjectRepository, renderer *template.Renderer) *Service {
-	return &Service{repo: repo, projects: projects, renderer: renderer}
+// New keeps the milestone repository optional so existing CLI/TUI construction
+// remains source-compatible. Server CRUD passes it explicitly.
+func New(repo *markdown.Repository, projects *markdown.ProjectRepository, renderer *template.Renderer, milestoneRepos ...*markdown.MilestoneRepository) *Service {
+	var milestones *markdown.MilestoneRepository
+	if len(milestoneRepos) > 0 {
+		milestones = milestoneRepos[0]
+	}
+	return &Service{repo: repo, projects: projects, milestones: milestones, renderer: renderer}
+}
+
+func (s *Service) milestoneRepository() (*markdown.MilestoneRepository, error) {
+	if s.milestones == nil {
+		return nil, errors.New("milestone repository is not configured")
+	}
+	return s.milestones, nil
 }
 
 var slugRx = regexp.MustCompile(`[^a-z0-9]+`)
@@ -318,6 +332,270 @@ func (s *Service) UpdateProject(ref string, in UpdateProjectInput) (*domain.Proj
 		return nil, err
 	}
 	return project, nil
+}
+
+func (s *Service) DeleteProject(ref string) (*domain.Project, error) {
+	project, err := s.projects.Find(ref)
+	if err != nil {
+		return nil, err
+	}
+	issues, err := s.repo.List(domain.KindIssue)
+	if err != nil {
+		return nil, err
+	}
+	usedBy := 0
+	for _, issue := range issues {
+		if issue.Project == project.ID || strings.EqualFold(issue.Project, project.Name) {
+			usedBy++
+		}
+	}
+	if usedBy > 0 {
+		return nil, fmt.Errorf("project %q is in use by %d issue(s); move or delete those issues first", project.ID, usedBy)
+	}
+	return s.projects.Delete(project.ID)
+}
+
+type CreateMilestoneInput struct {
+	ID          string
+	Slug        string
+	Title       string
+	State       string
+	StartDate   string
+	DueDate     string
+	Description string
+}
+
+type UpdateMilestoneInput struct {
+	Slug        *string
+	Title       *string
+	State       *string
+	StartDate   *string
+	DueDate     *string
+	Description *string
+}
+
+func normalizeMilestoneState(raw string) (string, error) {
+	state := strings.ToLower(strings.TrimSpace(raw))
+	switch state {
+	case "", "active", "open", "opened":
+		return "active", nil
+	case "closed":
+		return "closed", nil
+	default:
+		return "", fmt.Errorf("unsupported milestone state %q: expected active or closed", raw)
+	}
+}
+
+func validateMilestoneDates(startDate, dueDate string) error {
+	startDate = strings.TrimSpace(startDate)
+	dueDate = strings.TrimSpace(dueDate)
+	var start, due time.Time
+	var err error
+	if startDate != "" {
+		start, err = time.Parse("2006-01-02", startDate)
+		if err != nil {
+			return fmt.Errorf("start date must use YYYY-MM-DD")
+		}
+	}
+	if dueDate != "" {
+		due, err = time.Parse("2006-01-02", dueDate)
+		if err != nil {
+			return fmt.Errorf("due date must use YYYY-MM-DD")
+		}
+	}
+	if !start.IsZero() && !due.IsZero() && due.Before(start) {
+		return errors.New("due date cannot be before start date")
+	}
+	return nil
+}
+
+func (s *Service) CreateMilestone(in CreateMilestoneInput) (*domain.Milestone, error) {
+	repo, err := s.milestoneRepository()
+	if err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return nil, errors.New("milestone title is required")
+	}
+	slug := strings.TrimSpace(in.Slug)
+	if slug == "" {
+		slug = Slug(title)
+	}
+	if slug == "" {
+		return nil, errors.New("milestone slug is required")
+	}
+	state, err := normalizeMilestoneState(in.State)
+	if err != nil {
+		return nil, err
+	}
+	startDate := strings.TrimSpace(in.StartDate)
+	dueDate := strings.TrimSpace(in.DueDate)
+	if err := validateMilestoneDates(startDate, dueDate); err != nil {
+		return nil, err
+	}
+
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		id = NewMilestoneID()
+	}
+	items, err := repo.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range items {
+		if existing.ID == id {
+			return nil, fmt.Errorf("milestone id %q already exists", id)
+		}
+		if existing.Slug == slug {
+			return nil, fmt.Errorf("milestone slug %q already exists", slug)
+		}
+	}
+
+	now := time.Now().UTC()
+	m := &domain.Milestone{
+		ID:          id,
+		Slug:        slug,
+		Title:       title,
+		State:       state,
+		StartDate:   startDate,
+		DueDate:     dueDate,
+		Description: in.Description,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Remotes:     map[string]domain.RemoteRef{},
+	}
+	if err := repo.Save(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (s *Service) UpdateMilestone(ref string, in UpdateMilestoneInput) (*domain.Milestone, error) {
+	repo, err := s.milestoneRepository()
+	if err != nil {
+		return nil, err
+	}
+	m, err := repo.Find(ref)
+	if err != nil {
+		return nil, err
+	}
+	oldSlug, oldTitle, oldPath := m.Slug, m.Title, m.Path
+
+	if in.Title != nil {
+		title := strings.TrimSpace(*in.Title)
+		if title == "" {
+			return nil, errors.New("milestone title cannot be empty")
+		}
+		m.Title = title
+	}
+	if in.Slug != nil {
+		slug := strings.TrimSpace(*in.Slug)
+		if slug == "" {
+			return nil, errors.New("milestone slug cannot be empty")
+		}
+		m.Slug = slug
+	}
+	if in.State != nil {
+		state, err := normalizeMilestoneState(*in.State)
+		if err != nil {
+			return nil, err
+		}
+		m.State = state
+	}
+	if in.StartDate != nil {
+		m.StartDate = strings.TrimSpace(*in.StartDate)
+	}
+	if in.DueDate != nil {
+		m.DueDate = strings.TrimSpace(*in.DueDate)
+	}
+	if err := validateMilestoneDates(m.StartDate, m.DueDate); err != nil {
+		return nil, err
+	}
+	if in.Description != nil {
+		m.Description = *in.Description
+	}
+
+	if m.Slug != oldSlug {
+		items, err := repo.List()
+		if err != nil {
+			return nil, err
+		}
+		for _, existing := range items {
+			if existing.ID != m.ID && existing.Slug == m.Slug {
+				return nil, fmt.Errorf("milestone slug %q already exists", m.Slug)
+			}
+		}
+	}
+
+	m.UpdatedAt = time.Now().UTC()
+	if m.Slug != oldSlug {
+		if err := repo.Rename(m, oldPath); err != nil {
+			return nil, err
+		}
+	} else if err := repo.Save(m); err != nil {
+		return nil, err
+	}
+
+	if m.Slug != oldSlug || m.Title != oldTitle {
+		if _, err := s.normalizeMilestoneReferences(m.ID, oldSlug, oldTitle); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (s *Service) normalizeMilestoneReferences(stableID, oldSlug, oldTitle string) (int, error) {
+	updated := 0
+	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+		items, err := s.repo.List(kind)
+		if err != nil {
+			return updated, err
+		}
+		for _, item := range items {
+			ref := strings.TrimSpace(item.Milestone)
+			if ref == "" {
+				continue
+			}
+			if ref == oldSlug || strings.EqualFold(ref, oldTitle) {
+				item.Milestone = stableID
+				item.UpdatedAt = time.Now().UTC()
+				if err := s.repo.Save(item); err != nil {
+					return updated, err
+				}
+				updated++
+			}
+		}
+	}
+	return updated, nil
+}
+
+func (s *Service) DeleteMilestone(ref string) (*domain.Milestone, error) {
+	repo, err := s.milestoneRepository()
+	if err != nil {
+		return nil, err
+	}
+	m, err := repo.Find(ref)
+	if err != nil {
+		return nil, err
+	}
+	usedBy := 0
+	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+		items, err := s.repo.List(kind)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			value := strings.TrimSpace(item.Milestone)
+			if value == m.ID || value == m.Slug || strings.EqualFold(value, m.Title) {
+				usedBy++
+			}
+		}
+	}
+	if usedBy > 0 {
+		return nil, fmt.Errorf("milestone %q is in use by %d work item(s); detach those work items first", m.ID, usedBy)
+	}
+	return repo.Delete(m.ID)
 }
 
 func mergeStrings(defaults, explicit []string) []string {

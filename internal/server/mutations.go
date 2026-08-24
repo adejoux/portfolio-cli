@@ -108,7 +108,7 @@ func writeMutationError(w http.ResponseWriter, err error) {
 	if strings.Contains(msg, "not found") {
 		status = http.StatusNotFound
 	}
-	if strings.Contains(msg, "already exists") {
+	if strings.Contains(msg, "already exists") || strings.Contains(msg, "is in use") {
 		status = http.StatusConflict
 	}
 	writeProblem(w, status, err.Error())
@@ -313,4 +313,124 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, projectDTO(s.cfg, snapshot.Remote, project))
+}
+
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+
+	project, err := s.service.DeleteProject(r.PathValue("id"))
+	if err != nil {
+		writeMutationError(w, err)
+		return
+	}
+	snapshot, err := s.reloadAndPublish(r, "project.deleted", map[string]any{"id": project.ID})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, map[string]any{
+		"deleted": true,
+		"id":      project.ID,
+		"kind":    "project",
+	})
+}
+
+func (s *Server) handleCreateMilestone(w http.ResponseWriter, r *http.Request) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+	var input CreateMilestoneRequest
+	if err := decodeJSONBody(r, &input); err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+
+	milestone, err := s.service.CreateMilestone(service.CreateMilestoneInput{
+		ID: input.ID, Slug: input.Slug, Title: input.Title, State: input.State,
+		StartDate: input.StartDate, DueDate: input.DueDate, Description: input.Description,
+	})
+	if err != nil {
+		writeMutationError(w, err)
+		return
+	}
+	snapshot, err := s.reloadAndPublish(r, "milestone.created", map[string]any{"id": milestone.ID})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSONRevision(w, http.StatusCreated, snapshot.Revision, milestoneDTO(s.cfg, snapshot.Remote, milestone))
+}
+
+func (s *Server) handlePatchMilestone(w http.ResponseWriter, r *http.Request) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+	var input PatchMilestoneRequest
+	if err := decodeJSONBody(r, &input); err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+
+	milestone, err := s.service.UpdateMilestone(r.PathValue("id"), service.UpdateMilestoneInput{
+		Slug: input.Slug, Title: input.Title, State: input.State,
+		StartDate: input.StartDate, DueDate: input.DueDate, Description: input.Description,
+	})
+	if err != nil {
+		writeMutationError(w, err)
+		return
+	}
+	snapshot, err := s.reloadAndPublish(r, "milestone.updated", map[string]any{"id": milestone.ID})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, milestoneDTO(s.cfg, snapshot.Remote, milestone))
+}
+
+func (s *Server) handleDeleteMilestone(w http.ResponseWriter, r *http.Request) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+
+	milestone, err := s.service.DeleteMilestone(r.PathValue("id"))
+	if err != nil {
+		writeMutationError(w, err)
+		return
+	}
+	snapshot, err := s.reloadAndPublish(r, "milestone.deleted", map[string]any{"id": milestone.ID})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, map[string]any{
+		"deleted": true,
+		"id":      milestone.ID,
+		"kind":    "milestone",
+	})
 }

@@ -61,15 +61,19 @@ type RemoteRefDTO struct {
 }
 
 type ProjectDTO struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	GitLabPath  string   `json:"gitlabPath,omitempty"`
-	GitLabURL   string   `json:"gitlabUrl,omitempty"`
-	Owners      []string `json:"owners,omitempty"`
-	Labels      []string `json:"defaultLabels,omitempty"`
-	Assignees   []string `json:"defaultAssignees,omitempty"`
-	Path        string   `json:"path,omitempty"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Description   string    `json:"description,omitempty"`
+	Remote        string    `json:"remote,omitempty"`
+	GitLabPath    string    `json:"gitlabPath,omitempty"`
+	GitLabURL     string    `json:"gitlabUrl,omitempty"`
+	IssueTemplate string    `json:"issueTemplate,omitempty"`
+	Owners        []string  `json:"owners,omitempty"`
+	Labels        []string  `json:"defaultLabels,omitempty"`
+	Assignees     []string  `json:"defaultAssignees,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+	Path          string    `json:"path,omitempty"`
 }
 
 type MilestoneDTO struct {
@@ -81,6 +85,8 @@ type MilestoneDTO struct {
 	DueDate     string        `json:"dueDate,omitempty"`
 	Description string        `json:"description,omitempty"`
 	Remote      *RemoteRefDTO `json:"remote,omitempty"`
+	CreatedAt   time.Time     `json:"createdAt"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
 	Path        string        `json:"path,omitempty"`
 }
 
@@ -200,12 +206,14 @@ func workItemDTO(cfg config.Config, snap service.Snapshot, item *domain.WorkItem
 func projectDTO(cfg config.Config, activeRemote string, project *domain.Project) ProjectDTO {
 	return ProjectDTO{
 		ID: project.ID, Name: project.Name, Description: project.Description,
-		GitLabPath: project.GitLab.Path,
-		GitLabURL:  gitLabProjectURL(cfg, activeRemote, project),
-		Owners:     append([]string(nil), project.Owners...),
-		Labels:     append([]string(nil), project.Defaults.Labels...),
-		Assignees:  append([]string(nil), project.Defaults.Assignees...),
-		Path:       project.Path,
+		Remote: project.GitLab.Remote, GitLabPath: project.GitLab.Path,
+		GitLabURL:     gitLabProjectURL(cfg, activeRemote, project),
+		IssueTemplate: project.Defaults.IssueTemplate,
+		Owners:        append([]string(nil), project.Owners...),
+		Labels:        append([]string(nil), project.Defaults.Labels...),
+		Assignees:     append([]string(nil), project.Defaults.Assignees...),
+		CreatedAt:     project.CreatedAt, UpdatedAt: project.UpdatedAt,
+		Path: project.Path,
 	}
 }
 
@@ -213,7 +221,9 @@ func milestoneDTO(cfg config.Config, activeRemote string, m *domain.Milestone) M
 	dto := MilestoneDTO{
 		ID: m.ID, Slug: m.Slug, Title: m.Title, State: m.State,
 		StartDate: m.StartDate, DueDate: m.DueDate,
-		Description: m.Description, Path: m.Path,
+		Description: m.Description,
+		CreatedAt:   m.CreatedAt, UpdatedAt: m.UpdatedAt,
+		Path: m.Path,
 	}
 	if ref, ok := m.Remotes[activeRemote]; ok {
 		url := strings.TrimSpace(ref.URL)

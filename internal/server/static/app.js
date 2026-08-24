@@ -11,11 +11,14 @@
   const counts = document.querySelector('#counts');
   const lastEvent = document.querySelector('#last-event');
   const canvas = document.querySelector('#canvas');
+  const projectsView = document.querySelector('#projects-view');
+  const projectsShell = document.querySelector('#projects-shell');
   const milestonesView = document.querySelector('#milestones-view');
   const milestoneGrid = document.querySelector('#milestone-grid');
   const viewPortfolio = document.querySelector('#view-portfolio');
   const viewIssues = document.querySelector('#view-issues');
   const viewEpics = document.querySelector('#view-epics');
+  const viewProjects = document.querySelector('#view-projects');
   const viewMilestones = document.querySelector('#view-milestones');
   const workItemsView = document.querySelector('#work-items-view');
   const workItemsShell = document.querySelector('#work-items-shell');
@@ -55,6 +58,7 @@
     hasNextPage: false,
     loading: false,
     error: '',
+    includeImported: false,
   };
   let apiToken = sessionStorage.getItem('portfolioToken') || '';
   let serverInstanceID = '';
@@ -833,19 +837,25 @@
     const q = importState.search.trim().toLowerCase();
     if (!q) return importState.items;
     return importState.items.filter(item => [
-      item.title, item.state, item.projectName, item.projectPath, item.iid
+      item.title, item.state, item.projectName, item.projectPath, item.iid, item.localId
     ].filter(Boolean).join(' ').toLowerCase().includes(q));
+  }
+
+  function importItemEligible(item) {
+    if (importState.kind === 'issues' && !item.mapped) return false;
+    if (item.imported && !importState.includeImported) return false;
+    return true;
   }
 
   function renderImportPanel() {
     drawer.classList.add('open');
     const visible = visibleImportItems();
-    const eligible = visible.filter(item => importState.kind === 'epics' || item.mapped);
+    const eligible = visible.filter(importItemEligible);
     const allVisibleSelected = eligible.length > 0 && eligible.every(item => importState.selected.has(importItemKey(item)));
     const rows = visible.length ? visible.map(item => {
       const key = importItemKey(item);
-      const disabled = importState.kind === 'issues' && !item.mapped;
-      const checked = importState.selected.has(key);
+      const disabled = !importItemEligible(item);
+      const checked = !disabled && importState.selected.has(key);
       const meta = importState.kind === 'issues'
         ? [item.projectName || item.projectPath || 'Unmapped project', `#${item.iid}`, item.state].filter(Boolean).join(' · ')
         : [`&${item.iid}`, item.state].filter(Boolean).join(' · ');
@@ -855,8 +865,8 @@
           <b>${escapeHtml(item.title)}</b>
           <small>${escapeHtml(meta)}</small>
         </span>
-        ${item.imported?'<span class="import-badge">imported</span>':''}
-        ${disabled?'<span class="import-badge warning">unmapped</span>':''}
+        ${item.imported?`<span class="import-badge">${importState.includeImported?'refresh':'imported'}</span>`:''}
+        ${importState.kind==='issues' && !item.mapped?'<span class="import-badge warning">unmapped</span>':''}
       </label>`;
     }).join('') : `<div class="description empty">${importState.loading?'Loading GitLab items…':'No items match the current filter.'}</div>`;
 
@@ -872,6 +882,13 @@
           <button type="button" data-import-kind="epics" class="${importState.kind==='epics'?'active':''}">Epics</button>
         </div>
         <label>Filter<input id="import-search" value="${escapeAttr(importState.search)}" placeholder="title, project, IID…"></label>
+        <label class="import-refresh-toggle">
+          <input id="include-imported" type="checkbox"${importState.includeImported?' checked':''}>
+          <span>
+            <b>Refresh imported</b>
+            <small>Allow selecting items already linked to local Markdown.</small>
+          </span>
+        </label>
       </div>
       <div class="import-toolbar">
         <button type="button" id="select-visible" class="secondary-action">${allVisibleSelected?'Clear visible':'Select visible'}</button>
@@ -881,7 +898,7 @@
       <div class="import-list">${rows}</div>
       <div class="drawer-actions">
         ${importState.hasNextPage?'<button type="button" class="secondary-action" id="load-more-import">Load more</button>':''}
-        <button type="button" class="primary-action" id="run-import"${importState.selected.size?'':' disabled'}>Import ${importState.selected.size || ''}</button>
+        <button type="button" class="primary-action" id="run-import"${importState.selected.size?'':' disabled'}>${importState.includeImported?'Import / refresh':'Import'} ${importState.selected.size || ''}</button>
       </div>`;
 
     const remoteSelect = detail.querySelector('#import-remote');
@@ -898,6 +915,17 @@
         await loadRemoteItems(true);
       };
     });
+    const includeImported = detail.querySelector('#include-imported');
+    if (includeImported) includeImported.onchange = () => {
+      importState.includeImported = includeImported.checked;
+      if (!importState.includeImported) {
+        for (const item of importState.items) {
+          if (item.imported) importState.selected.delete(importItemKey(item));
+        }
+      }
+      renderImportPanel();
+    };
+
     const searchInput = detail.querySelector('#import-search');
     if (searchInput) searchInput.oninput = () => {
       importState.search = searchInput.value;
@@ -975,6 +1003,7 @@
     selected = null;
     importState.error = '';
     importState.selected.clear();
+    importState.includeImported = false;
     try {
       await loadRemotes();
       renderImportPanel();
@@ -986,7 +1015,9 @@
   }
 
   async function runSelectedImport() {
-    const selectedItems = importState.items.filter(item => importState.selected.has(importItemKey(item)));
+    const selectedItems = importState.items.filter(item =>
+      importState.selected.has(importItemKey(item)) && importItemEligible(item)
+    );
     if (!selectedItems.length) return;
     const button = detail.querySelector('#run-import');
     if (button) {
@@ -997,11 +1028,11 @@
       const isIssues = importState.kind === 'issues';
       const body = isIssues ? {
         remote: importState.remote,
-        update: true,
+        update: importState.includeImported,
         items: selectedItems.map(item => ({project:item.projectId, iid:item.iid})),
       } : {
         remote: importState.remote,
-        update: true,
+        update: importState.includeImported,
         withChildren: false,
         items: selectedItems.map(item => ({iid:item.iid})),
       };
@@ -1392,6 +1423,8 @@
   function renderCurrentView() {
     if (currentView === 'milestones') {
       renderMilestones();
+    } else if (currentView === 'projects') {
+      renderProjects();
     } else if (currentView === 'issues' || currentView === 'epics') {
       renderWorkItemsTable();
     } else {
@@ -1402,25 +1435,30 @@
   function setViewVisibility(view) {
     const portfolioMode = view === 'portfolio';
     const workItemsMode = view === 'issues' || view === 'epics';
+    const projectMode = view === 'projects';
     const milestoneMode = view === 'milestones';
 
     canvas.hidden = !portfolioMode;
     workItemsView.hidden = !workItemsMode;
+    projectsView.hidden = !projectMode;
     milestonesView.hidden = !milestoneMode;
 
     viewPortfolio.classList.toggle('active', portfolioMode);
     viewIssues.classList.toggle('active', view === 'issues');
     viewEpics.classList.toggle('active', view === 'epics');
+    viewProjects.classList.toggle('active', projectMode);
     viewMilestones.classList.toggle('active', milestoneMode);
 
     fitButton.hidden = !portfolioMode;
     search.placeholder = milestoneMode
       ? 'Filter milestones by title, state or date…'
-      : workItemsMode
-        ? (view === 'issues'
-            ? 'Search issues by title, project, label, assignee…'
-            : 'Search epics by title, milestone, label, assignee…')
-        : 'Filter title, project, status or label…';
+      : projectMode
+        ? 'Search projects by name, ID, GitLab path, owner or default label…'
+        : workItemsMode
+          ? (view === 'issues'
+              ? 'Search issues by title, project, label, assignee…'
+              : 'Search epics by title, milestone, label, assignee…')
+          : 'Filter title, project, status or label…';
   }
 
   async function switchView(view) {
@@ -1432,6 +1470,8 @@
 
     if (view === 'milestones') {
       await loadMilestones();
+    } else if (view === 'projects') {
+      renderProjects();
     } else if (view === 'issues' || view === 'epics') {
       renderWorkItemsTable();
     } else {
@@ -2032,6 +2072,212 @@
     }
   }
 
+  function projectIssueCount(projectID) {
+    return (portfolioData.issues || []).filter(issue => issue.project === projectID).length;
+  }
+
+  function renderProjects() {
+    const q = search.value.trim().toLowerCase();
+    const projects = (portfolioData.projects || [])
+      .filter(project => !q || [
+        project.id, project.name, project.remote, project.gitlabPath,
+        ...(project.owners || []), ...(project.defaultLabels || []),
+        ...(project.defaultAssignees || []),
+      ].filter(Boolean).join(' ').toLowerCase().includes(q))
+      .slice()
+      .sort((a,b) => a.name.localeCompare(b.name, undefined, {sensitivity:'base'}));
+
+    const rows = projects.length ? projects.map(project => {
+      const issueCount = projectIssueCount(project.id);
+      const labels = (project.defaultLabels || []).slice(0,3)
+        .map(label => `<span>${escapeHtml(label)}</span>`).join('');
+      const more = (project.defaultLabels || []).length > 3
+        ? `<em>+${project.defaultLabels.length - 3}</em>` : '';
+      return `<tr data-project="${escapeAttr(project.id)}" tabindex="0">
+        <td class="project-title-cell"><b>${escapeHtml(project.name)}</b><small>${escapeHtml(project.id)}</small></td>
+        <td>${escapeHtml(project.gitlabPath || '—')}</td>
+        <td>${escapeHtml(project.remote || portfolioData.remote || '—')}</td>
+        <td><div class="wi-labels">${labels}${more}</div></td>
+        <td>${escapeHtml((project.owners || []).join(', ') || '—')}</td>
+        <td><span class="project-issue-count">${issueCount}</span></td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="6" class="work-items-empty">No projects match this view.</td></tr>';
+
+    projectsShell.innerHTML = `
+      <div class="work-items-header">
+        <div>
+          <span class="kind">project list</span>
+          <h2>Projects</h2>
+          <p>${projects.length} of ${(portfolioData.projects || []).length} shown</p>
+        </div>
+      </div>
+      <div class="work-items-table-wrap">
+        <table class="work-items-table project-table">
+          <thead><tr>
+            <th>Project</th><th>GitLab path</th><th>Remote</th><th>Default labels</th><th>Owners</th><th>Issues</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+
+    projectsShell.querySelectorAll('[data-project]').forEach(row => {
+      const open = () => showProjectDetail(row.dataset.project);
+      row.onclick = open;
+      row.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open();
+        }
+      };
+    });
+  }
+
+  async function projectRemoteOptions(selected='') {
+    try { await loadRemotes(); } catch (_) {}
+    const names = new Set((remoteOptions || []).map(remote => remote.name));
+    if (selected) names.add(selected);
+    if (portfolioData.remote) names.add(portfolioData.remote);
+    return [...names].sort().map(name =>
+      `<option value="${escapeAttr(name)}"${name===selected?' selected':''}>${escapeHtml(name)}</option>`
+    ).join('');
+  }
+
+  async function showProjectDetail(id) {
+    drawer.classList.add('open');
+    detail.innerHTML = '<span class="kind">project</span><h2>Loading…</h2><div class="description loading">Loading project…</div>';
+    try {
+      const path = `/api/v1/projects/${encodeURIComponent(id)}`;
+      const response = await apiFetch(path);
+      if (!response.ok) throw new Error(await apiHTTPError(path, response, 'project detail'));
+      const project = await response.json();
+      detailRevision = responseRevision(response) || graph.revision;
+      const issueCount = projectIssueCount(project.id);
+      detail.innerHTML = `
+        <span class="kind">project</span>
+        <h2>${escapeHtml(project.name)}</h2>
+        <dl>
+          <div><dt>ID</dt><dd>${escapeHtml(project.id)}</dd></div>
+          ${project.remote ? `<div><dt>Remote</dt><dd>${escapeHtml(project.remote)}</dd></div>` : ''}
+          ${project.gitlabPath ? `<div><dt>GitLab path</dt><dd>${escapeHtml(project.gitlabPath)}</dd></div>` : ''}
+          ${project.issueTemplate ? `<div><dt>Issue template</dt><dd>${escapeHtml(project.issueTemplate)}</dd></div>` : ''}
+          <div><dt>Issues</dt><dd>${issueCount}</dd></div>
+        </dl>
+        ${(project.defaultLabels || []).length ? `<h3>Default labels</h3><div class="chips">${project.defaultLabels.map(v=>`<span>${escapeHtml(v)}</span>`).join('')}</div>` : ''}
+        ${(project.defaultAssignees || []).length ? `<h3>Default assignees</h3><div class="chips">${project.defaultAssignees.map(v=>`<span>${escapeHtml(v)}</span>`).join('')}</div>` : ''}
+        ${(project.owners || []).length ? `<h3>Owners</h3><div class="chips">${project.owners.map(v=>`<span>${escapeHtml(v)}</span>`).join('')}</div>` : ''}
+        ${project.description ? `<h3>Description</h3><div class="description markdown-body">${renderMarkdown(project.description)}</div>` : ''}
+        <div class="crud-error" id="project-crud-error"></div>
+        ${issueCount ? `<div class="crud-guard">Delete is protected while ${issueCount} issue${issueCount===1?'':'s'} reference this project.</div>` : ''}
+        <div class="drawer-actions">
+          <button type="button" class="secondary-action" id="edit-project">Edit</button>
+          <button type="button" class="danger-action" id="delete-project"${issueCount?' disabled':''}>Delete</button>
+        </div>
+        ${project.gitlabUrl ? `<a class="remote" href="${escapeAttr(project.gitlabUrl)}" target="_blank" rel="noopener noreferrer">Open in GitLab ↗</a>` : ''}
+      `;
+      detail.querySelector('#edit-project').onclick = () => showProjectForm(project);
+      const del = detail.querySelector('#delete-project');
+      if (del) del.onclick = () => deleteProject(project);
+    } catch (error) {
+      detail.innerHTML = `<span class="kind">project</span><h2>Project</h2><div class="description error">${escapeHtml(error.message)}</div>`;
+    }
+  }
+
+  async function showProjectForm(project=null) {
+    drawer.classList.add('open');
+    const editing = !!project;
+    const remoteHTML = await projectRemoteOptions(project?.remote || portfolioData.remote || '');
+    detail.innerHTML = `
+      <span class="kind">${editing?'project edit':'project create'}</span>
+      <h2>${editing ? `Edit ${escapeHtml(project.name)}` : 'Create project'}</h2>
+      <form id="project-form" class="item-form">
+        ${editing
+          ? `<label>ID<input value="${escapeAttr(project.id)}" disabled></label>`
+          : `<label>ID <small>optional</small><input name="id" placeholder="platform-api"></label>`}
+        <label>Name<input name="name" required value="${escapeAttr(project?.name || '')}" placeholder="Platform API"></label>
+        <div class="form-row">
+          <label>Remote<select name="remote"><option value="">No remote</option>${remoteHTML}</select></label>
+          <label>GitLab path<input name="gitlabPath" value="${escapeAttr(project?.gitlabPath || '')}" placeholder="group/project"></label>
+        </div>
+        <label>Issue template<input name="issueTemplate" value="${escapeAttr(project?.issueTemplate || '')}" placeholder="issue.md"></label>
+        <label>Default labels<input name="labels" value="${escapeAttr((project?.defaultLabels || []).join(', '))}" placeholder="backend, platform"></label>
+        <label>Default assignees<input name="assignees" value="${escapeAttr((project?.defaultAssignees || []).join(', '))}" placeholder="alice, bob"></label>
+        <label>Owners<input name="owners" value="${escapeAttr((project?.owners || []).join(', '))}" placeholder="team-platform"></label>
+        <div class="markdown-editor">
+          <div class="editor-head"><b>Description</b><button type="button" id="project-preview-toggle">Preview</button></div>
+          <textarea name="description" rows="12">${escapeHtml(project?.description || '')}</textarea>
+          <div class="markdown-preview markdown-body" hidden></div>
+        </div>
+        <div class="form-error" id="project-form-error"></div>
+        <div class="drawer-actions">
+          <button type="button" class="secondary-action" id="project-cancel">Cancel</button>
+          <button type="submit" class="primary-action">${editing?'Save':'Create project'}</button>
+        </div>
+      </form>`;
+
+    const form = detail.querySelector('#project-form');
+    const textarea = form.elements.description;
+    const preview = detail.querySelector('.markdown-preview');
+    const toggle = detail.querySelector('#project-preview-toggle');
+    let previewing=false;
+    toggle.onclick=()=>{
+      previewing=!previewing;
+      textarea.hidden=previewing; preview.hidden=!previewing;
+      toggle.textContent=previewing?'Edit Markdown':'Preview';
+      if(previewing) preview.innerHTML=renderMarkdown(textarea.value);
+    };
+    detail.querySelector('#project-cancel').onclick=()=>editing?showProjectDetail(project.id):(showDetail(null),renderProjects());
+
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const errorBox=detail.querySelector('#project-form-error');
+      errorBox.textContent='';
+      const body={
+        name:form.elements.name.value.trim(),
+        description:textarea.value,
+        remote:form.elements.remote.value,
+        gitlabPath:form.elements.gitlabPath.value.trim(),
+        issueTemplate:form.elements.issueTemplate.value.trim(),
+        labels:splitList(form.elements.labels.value),
+        assignees:splitList(form.elements.assignees.value),
+        owners:splitList(form.elements.owners.value),
+      };
+      if(!editing) body.id=form.elements.id.value.trim();
+      const path=editing?`/api/v1/projects/${encodeURIComponent(project.id)}`:'/api/v1/projects';
+      try{
+        const response=await apiFetch(path,{
+          method:editing?'PATCH':'POST',
+          headers:{'Content-Type':'application/json','If-Match':`"${editing?detailRevision:graph.revision}"`},
+          body:JSON.stringify(body),
+        });
+        if(!response.ok){
+          const problem=await response.json().catch(()=>({}));
+          throw new Error(problem.detail || `${editing?'update':'create'} project HTTP ${response.status}`);
+        }
+        const saved=await response.json();
+        await load();
+        currentView='projects'; setViewVisibility('projects'); renderProjects();
+        await showProjectDetail(saved.id);
+      }catch(error){ errorBox.textContent=error.message; }
+    };
+  }
+
+  async function deleteProject(project) {
+    if (!window.confirm(`Delete project "${project.name}"? This only succeeds when no issues reference it.`)) return;
+    const errorBox=detail.querySelector('#project-crud-error');
+    if(errorBox) errorBox.textContent='';
+    try{
+      const path=`/api/v1/projects/${encodeURIComponent(project.id)}`;
+      const response=await apiFetch(path,{method:'DELETE',headers:{'If-Match':`"${detailRevision || graph.revision}"`}});
+      if(!response.ok){
+        const problem=await response.json().catch(()=>({}));
+        throw new Error(problem.detail || `delete project HTTP ${response.status}`);
+      }
+      await load();
+      selected=null; showDetail(null);
+      currentView='projects'; setViewVisibility('projects'); renderProjects();
+    }catch(error){ if(errorBox) errorBox.textContent=error.message; else alert(error.message); }
+  }
+
   async function loadMilestones() {
     const path = '/api/v1/milestones-view';
     const response = await apiFetch(path);
@@ -2095,6 +2341,7 @@
       const response = await apiFetch(path);
       if (!response.ok) throw new Error(await apiHTTPError(path, response, 'milestone detail'));
       const m = await response.json();
+      detailRevision = responseRevision(response) || graph.revision;
       const items = m.items || [];
       const itemRows = items.length ? items.map(item => `
         <button class="milestone-item" data-item="${escapeAttr(item.id)}">
@@ -2112,6 +2359,8 @@
         <span class="kind">milestone</span>
         <h2>${escapeHtml(m.title)}</h2>
         <dl>
+          <div><dt>ID</dt><dd>${escapeHtml(m.id)}</dd></div>
+          <div><dt>Slug</dt><dd>${escapeHtml(m.slug)}</dd></div>
           <div><dt>State</dt><dd>${escapeHtml(m.state || '')}</dd></div>
           ${m.startDate ? `<div><dt>Start</dt><dd>${escapeHtml(m.startDate)}</dd></div>` : ''}
           ${m.dueDate ? `<div><dt>Due</dt><dd>${escapeHtml(m.dueDate)}</dd></div>` : ''}
@@ -2122,6 +2371,12 @@
         ${m.description ? `<h3>Description</h3><div class="description markdown-body">${renderMarkdown(m.description)}</div>` : ''}
         <h3>Work items</h3>
         <div class="milestone-item-list">${itemRows}</div>
+        <div class="crud-error" id="milestone-crud-error"></div>
+        ${m.totalItems ? `<div class="crud-guard">Delete is protected while ${m.totalItems} work item${m.totalItems===1?'':'s'} reference this milestone.</div>` : ''}
+        <div class="drawer-actions">
+          <button type="button" class="secondary-action" id="edit-milestone">Edit</button>
+          <button type="button" class="danger-action" id="delete-milestone"${m.totalItems?' disabled':''}>Delete</button>
+        </div>
         ${remoteURL ? `<a class="remote" href="${escapeAttr(remoteURL)}" target="_blank" rel="noopener noreferrer">Open in GitLab ↗</a>` : ''}
       `;
 
@@ -2137,10 +2392,107 @@
           await loadDetail(graphNode);
         };
       });
+      detail.querySelector('#edit-milestone').onclick=()=>showMilestoneForm(m);
+      const del=detail.querySelector('#delete-milestone');
+      if(del) del.onclick=()=>deleteMilestone(m);
     } catch (error) {
       detail.innerHTML = `<span class="kind">milestone</span><h2>Milestone</h2>
         <div class="description error">${escapeHtml(error.message)}</div>`;
     }
+  }
+
+  function showMilestoneForm(milestone=null) {
+    const editing=!!milestone;
+    drawer.classList.add('open');
+    detail.innerHTML=`
+      <span class="kind">${editing?'milestone edit':'milestone create'}</span>
+      <h2>${editing?`Edit ${escapeHtml(milestone.title)}`:'Create milestone'}</h2>
+      <form id="milestone-form" class="item-form">
+        ${editing?`<label>ID<input value="${escapeAttr(milestone.id)}" disabled></label>`:''}
+        <label>Title<input name="title" required value="${escapeAttr(milestone?.title || '')}" placeholder="Release 2.0"></label>
+        <label>Slug <small>${editing?'changing it renames the Markdown file':'optional'}</small><input name="slug" value="${escapeAttr(milestone?.slug || '')}" placeholder="release-2-0"></label>
+        <div class="form-row">
+          <label>State<select name="state">
+            <option value="active"${(milestone?.state || 'active')!=='closed'?' selected':''}>Active</option>
+            <option value="closed"${milestone?.state==='closed'?' selected':''}>Closed</option>
+          </select></label>
+          <label>Start date<input name="startDate" type="date" value="${escapeAttr(milestone?.startDate || '')}"></label>
+        </div>
+        <label>Due date<input name="dueDate" type="date" value="${escapeAttr(milestone?.dueDate || '')}"></label>
+        <div class="markdown-editor">
+          <div class="editor-head"><b>Description</b><button type="button" id="milestone-preview-toggle">Preview</button></div>
+          <textarea name="description" rows="14">${escapeHtml(milestone?.description || '')}</textarea>
+          <div class="markdown-preview markdown-body" hidden></div>
+        </div>
+        <div class="form-error" id="milestone-form-error"></div>
+        <div class="drawer-actions">
+          <button type="button" class="secondary-action" id="milestone-cancel">Cancel</button>
+          <button type="submit" class="primary-action">${editing?'Save':'Create milestone'}</button>
+        </div>
+      </form>`;
+
+    const form=detail.querySelector('#milestone-form');
+    const textarea=form.elements.description;
+    const preview=detail.querySelector('.markdown-preview');
+    const toggle=detail.querySelector('#milestone-preview-toggle');
+    let previewing=false;
+    toggle.onclick=()=>{
+      previewing=!previewing;
+      textarea.hidden=previewing;preview.hidden=!previewing;
+      toggle.textContent=previewing?'Edit Markdown':'Preview';
+      if(previewing) preview.innerHTML=renderMarkdown(textarea.value);
+    };
+    detail.querySelector('#milestone-cancel').onclick=()=>editing?showMilestoneDetail(milestone.id):(showDetail(null),renderMilestones());
+
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const errorBox=detail.querySelector('#milestone-form-error');
+      errorBox.textContent='';
+      const body={
+        title:form.elements.title.value.trim(),
+        slug:form.elements.slug.value.trim(),
+        state:form.elements.state.value,
+        startDate:form.elements.startDate.value,
+        dueDate:form.elements.dueDate.value,
+        description:textarea.value,
+      };
+      if(!editing && !body.slug) delete body.slug;
+      const path=editing?`/api/v1/milestones/${encodeURIComponent(milestone.id)}`:'/api/v1/milestones';
+      try{
+        const response=await apiFetch(path,{
+          method:editing?'PATCH':'POST',
+          headers:{'Content-Type':'application/json','If-Match':`"${editing?detailRevision:graph.revision}"`},
+          body:JSON.stringify(body),
+        });
+        if(!response.ok){
+          const problem=await response.json().catch(()=>({}));
+          throw new Error(problem.detail || `${editing?'update':'create'} milestone HTTP ${response.status}`);
+        }
+        const saved=await response.json();
+        await load();
+        currentView='milestones';setViewVisibility('milestones');
+        await loadMilestones();
+        await showMilestoneDetail(saved.id);
+      }catch(error){ errorBox.textContent=error.message; }
+    };
+  }
+
+  async function deleteMilestone(milestone) {
+    if (!window.confirm(`Delete milestone "${milestone.title}"? This only succeeds when no work items reference it.`)) return;
+    const errorBox=detail.querySelector('#milestone-crud-error');
+    if(errorBox) errorBox.textContent='';
+    try{
+      const path=`/api/v1/milestones/${encodeURIComponent(milestone.id)}`;
+      const response=await apiFetch(path,{method:'DELETE',headers:{'If-Match':`"${detailRevision || graph.revision}"`}});
+      if(!response.ok){
+        const problem=await response.json().catch(()=>({}));
+        throw new Error(problem.detail || `delete milestone HTTP ${response.status}`);
+      }
+      await load();
+      currentView='milestones';setViewVisibility('milestones');
+      await loadMilestones();
+      selected=null;showDetail(null);
+    }catch(error){ if(errorBox) errorBox.textContent=error.message; else alert(error.message); }
   }
 
   async function load() {
@@ -2161,11 +2513,16 @@
   });
   document.querySelector('#close').onclick=()=>{selected=null;showDetail(null);renderCurrentView()};
   document.querySelector('#fit').onclick=fit;
-  document.querySelector('#create-item').onclick=()=>showCreateItem(currentView==='epics'?'epic':'issue');
+  document.querySelector('#create-item').onclick=()=>{
+    if(currentView==='projects') return showProjectForm();
+    if(currentView==='milestones') return showMilestoneForm();
+    return showCreateItem(currentView==='epics'?'epic':'issue');
+  };
   document.querySelector('#import-gitlab').onclick=showImportGitLab;
   viewPortfolio.onclick=()=>switchView('portfolio').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   viewIssues.onclick=()=>switchView('issues').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   viewEpics.onclick=()=>switchView('epics').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
+  viewProjects.onclick=()=>switchView('projects').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   viewMilestones.onclick=()=>switchView('milestones').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   document.querySelector('#sync-plan').onclick=showSyncPlan;
   document.querySelector('#operations').onclick=showOperations;

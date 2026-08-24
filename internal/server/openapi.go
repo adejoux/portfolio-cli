@@ -48,8 +48,18 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 				"post": map[string]any{"summary": "Create a local project"},
 			},
 			"/api/v1/projects/{id}": map[string]any{
-				"get":   map[string]any{"summary": "Get one local project"},
-				"patch": map[string]any{"summary": "Update one local project"},
+				"get":    map[string]any{"summary": "Get one local project"},
+				"patch":  map[string]any{"summary": "Update one local project"},
+				"delete": map[string]any{"summary": "Delete an unused local project"},
+			},
+			"/api/v1/milestones": map[string]any{
+				"get":  map[string]any{"summary": "List local milestones"},
+				"post": map[string]any{"summary": "Create a local milestone"},
+			},
+			"/api/v1/milestones/{id}": map[string]any{
+				"get":    map[string]any{"summary": "Get one local milestone"},
+				"patch":  map[string]any{"summary": "Update one local milestone"},
+				"delete": map[string]any{"summary": "Delete an unused local milestone"},
 			},
 			"/api/v1/milestones-view": map[string]any{
 				"get": map[string]any{"summary": "Milestone overview with progress and work-item counts"},
