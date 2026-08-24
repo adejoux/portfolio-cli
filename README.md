@@ -2331,3 +2331,146 @@ Epics       -> Create epic
 Projects    -> Create project
 Milestones  -> Create milestone
 ```
+
+## Portfolio Board
+
+The server web UI now exposes a milestone-oriented Kanban board:
+
+```text
+Portfolio | Board | Issues | Epics | Projects | Milestones
+```
+
+The Board follows the same semantics as the TUI board:
+
+```text
+- one selected milestone at a time
+- issues only (epics remain contextual metadata on cards)
+- empty issue status => "To do"
+- GitLab allowed work-item statuses first
+- fallback columns: To do / In progress / Done / Won't do / Duplicate
+- unknown local statuses are retained as additional columns
+```
+
+The milestone picker is searchable and shows the issue count for each milestone,
+so the board remains usable with a large milestone catalog.
+
+Cards display project, parent epic, labels and assignees. Clicking a card opens
+the existing authoritative issue drawer.
+
+### Drag and drop
+
+Issue cards can be moved between columns. A drop performs only a local Markdown
+mutation through the existing optimistic-concurrency endpoint:
+
+```http
+PATCH /api/v1/issues/{id}
+If-Match: "<portfolio revision>"
+Content-Type: application/json
+
+{"status":"In progress"}
+```
+
+The Board deliberately does **not** update GitLab directly. Markdown remains the
+source of truth; the normal Sync plan then exposes the local status change and
+pushes it to GitLab when applied.
+
+A stale drag receives HTTP 409 rather than overwriting a concurrent local edit.
+
+### Status discovery
+
+The server exposes:
+
+```text
+GET /api/v1/remotes/{remote}/statuses
+```
+
+which reads GitLab `workItemAllowedStatuses`. The response is merged with the
+stable fallback statuses. Unknown local statuses are added only when they occur
+on an issue in the selected milestone, matching the TUI board and avoiding
+irrelevant empty columns from other milestones. If GitLab status discovery is
+unavailable, the board stays functional with fallback/local columns and
+displays a warning.
+
+`+ Create` while the Board is active creates an issue with the selected
+milestone pre-filled.
+
+
+## GitLab project and milestone import
+
+The web GitLab import browser now exposes four resource tabs:
+
+```text
+Issues | Epics | Projects | Milestones
+```
+
+### Projects
+
+Projects are discovered recursively below the configured GitLab group using:
+
+```text
+GET /api/v1/remotes/{remote}/projects
+```
+
+The endpoint is paginated and uses GitLab's group-project REST API with
+`include_subgroups=true`.
+
+Selected projects are imported asynchronously through:
+
+```text
+POST /api/v1/import/projects
+```
+
+A new local project gets a stable local ID derived from the GitLab project
+path. Local ID collisions are resolved with a deterministic GitLab-ID suffix.
+The import stores:
+
+```yaml
+gitlab:
+  remote: gitlab-main
+  path: group/subgroup/project
+```
+
+A refresh updates the GitLab-derived name, description and mapping while
+preserving local project defaults, owners, issue template, labels and
+assignees.
+
+Already-mapped projects are marked `imported` and are not selectable unless
+`Refresh imported` is enabled.
+
+### Milestones
+
+Group milestones are browsed through:
+
+```text
+GET /api/v1/remotes/{remote}/milestones
+```
+
+and imported asynchronously with:
+
+```text
+POST /api/v1/import/milestones
+```
+
+The imported milestone keeps its stable local ID and records the GitLab
+`id`, `iid`, reference and URL in `remotes`.
+
+After every new milestone import or explicit refresh, the server immediately
+calls `RecordImportedMilestone`, establishing the three-way-sync baseline.
+This preserves the existing rule that an import represents an accepted common
+state between local Markdown and GitLab.
+
+Already-linked milestones are disabled by default in the browser. Enabling
+`Refresh imported` makes them selectable and sends `update: true`.
+
+Both project and milestone browsers support:
+
+```text
+search
+multi-select
+Select visible
+pagination / Load more
+imported markers
+explicit refresh mode
+asynchronous operation progress
+If-Match revision protection
+```

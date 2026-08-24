@@ -17,6 +17,7 @@
     <div class="toolbar">
       <div class="view-tabs">
         <button id="view-portfolio" class="active">Portfolio</button>
+        <button id="view-board">Board</button>
         <button id="view-issues">Issues</button>
         <button id="view-epics">Epics</button>
         <button id="view-projects">Projects</button>
@@ -32,6 +33,9 @@
     </div>
     <main>
       <section id="canvas"><svg id="graph"><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg></section>
+      <section id="board-view" hidden>
+        <div id="board-shell"></div>
+      </section>
       <section id="work-items-view" hidden>
         <div id="work-items-shell"></div>
       </section>

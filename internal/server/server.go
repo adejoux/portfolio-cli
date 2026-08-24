@@ -220,8 +220,13 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/remotes/{remote}/issues", s.handleRemoteIssues)
 	mux.HandleFunc("GET /api/v1/remotes/{remote}/epics", s.handleRemoteEpics)
+	mux.HandleFunc("GET /api/v1/remotes/{remote}/projects", s.handleRemoteProjects)
+	mux.HandleFunc("GET /api/v1/remotes/{remote}/milestones", s.handleRemoteMilestones)
+	mux.HandleFunc("GET /api/v1/remotes/{remote}/statuses", s.handleRemoteStatuses)
 	mux.HandleFunc("POST /api/v1/import/issues", s.handleImportIssues)
 	mux.HandleFunc("POST /api/v1/import/epics", s.handleImportEpics)
+	mux.HandleFunc("POST /api/v1/import/projects", s.handleImportProjects)
+	mux.HandleFunc("POST /api/v1/import/milestones", s.handleImportMilestones)
 
 	mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 

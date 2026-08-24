@@ -1513,6 +1513,65 @@ func (c *Client) ListGroupProjects(ctx context.Context, groupPath string) ([]Pro
 	return all, nil
 }
 
+type ProjectPage struct {
+	Items       []Project
+	HasNextPage bool
+	EndCursor   string
+}
+
+func (c *Client) ListGroupProjectsPage(ctx context.Context, groupPath string, limit int, after string) (ProjectPage, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	if groupPath == "" {
+		return ProjectPage{}, fmt.Errorf("GitLab group path is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	pageNumber := 1
+	if cursor := strings.TrimSpace(after); cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		if err != nil || n < 1 {
+			return ProjectPage{}, fmt.Errorf("invalid group project page cursor %q", after)
+		}
+		pageNumber = n
+	}
+
+	path := fmt.Sprintf(
+		"/api/v4/groups/%s/projects?include_subgroups=true&with_shared=false&order_by=path&sort=asc&per_page=%d&page=%d",
+		url.PathEscape(groupPath), limit, pageNumber,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return ProjectPage{}, err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.token)
+	resp, err := c.do(req, nil, "rest")
+	if err != nil {
+		return ProjectPage{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return ProjectPage{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ProjectPage{}, fmt.Errorf("gitlab REST group projects: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var batch []Project
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		return ProjectPage{}, fmt.Errorf("decode GitLab group projects: %w", err)
+	}
+	result := ProjectPage{Items: batch}
+	if next := strings.TrimSpace(resp.Header.Get("X-Next-Page")); next != "" {
+		result.HasNextPage = true
+		result.EndCursor = next
+	} else if len(batch) == limit {
+		result.HasNextPage = true
+		result.EndCursor = strconv.Itoa(pageNumber + 1)
+	}
+	return result, nil
+}
+
 func (c *Client) GetProject(ctx context.Context, projectPath string) (Project, error) {
 	projectPath = strings.TrimSpace(projectPath)
 	if projectPath == "" {
@@ -1563,6 +1622,65 @@ func (c *Client) ListGroupMilestones(ctx context.Context, groupPath string) ([]M
 		}
 	}
 	return all, nil
+}
+
+type MilestonePage struct {
+	Items       []Milestone
+	HasNextPage bool
+	EndCursor   string
+}
+
+func (c *Client) ListGroupMilestonesPage(ctx context.Context, groupPath string, limit int, after string) (MilestonePage, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	if groupPath == "" {
+		return MilestonePage{}, fmt.Errorf("GitLab group path is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	pageNumber := 1
+	if cursor := strings.TrimSpace(after); cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		if err != nil || n < 1 {
+			return MilestonePage{}, fmt.Errorf("invalid group milestone page cursor %q", after)
+		}
+		pageNumber = n
+	}
+
+	path := fmt.Sprintf(
+		"/api/v4/groups/%s/milestones?state=all&per_page=%d&page=%d",
+		url.PathEscape(groupPath), limit, pageNumber,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return MilestonePage{}, err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.token)
+	resp, err := c.do(req, nil, "rest")
+	if err != nil {
+		return MilestonePage{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return MilestonePage{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return MilestonePage{}, fmt.Errorf("gitlab REST group milestones: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var batch []Milestone
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		return MilestonePage{}, fmt.Errorf("decode GitLab group milestones: %w", err)
+	}
+	result := MilestonePage{Items: batch}
+	if next := strings.TrimSpace(resp.Header.Get("X-Next-Page")); next != "" {
+		result.HasNextPage = true
+		result.EndCursor = next
+	} else if len(batch) == limit {
+		result.HasNextPage = true
+		result.EndCursor = strconv.Itoa(pageNumber + 1)
+	}
+	return result, nil
 }
 
 func (c *Client) CreateGroupMilestone(ctx context.Context, groupPath string, in MilestoneInput) (Milestone, error) {

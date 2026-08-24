@@ -116,6 +116,26 @@ type ImportEpicsRequest struct {
 	Items        []ImportEpicRef `json:"items"`
 }
 
+type ImportProjectRef struct {
+	Path string `json:"path"`
+}
+
+type ImportProjectsRequest struct {
+	Remote string             `json:"remote,omitempty"`
+	Update *bool              `json:"update,omitempty"`
+	Items  []ImportProjectRef `json:"items"`
+}
+
+type ImportMilestoneRef struct {
+	IID string `json:"iid"`
+}
+
+type ImportMilestonesRequest struct {
+	Remote string               `json:"remote,omitempty"`
+	Update *bool                `json:"update,omitempty"`
+	Items  []ImportMilestoneRef `json:"items"`
+}
+
 type ImportBatchResult struct {
 	Imported int               `json:"imported"`
 	Updated  int               `json:"updated"`
@@ -169,6 +189,30 @@ type RemoteEpicDTO struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Imported  bool      `json:"imported"`
 	LocalID   string    `json:"localId,omitempty"`
+}
+
+type RemoteProjectDTO struct {
+	ID                int    `json:"id"`
+	Name              string `json:"name"`
+	Path              string `json:"path"`
+	PathWithNamespace string `json:"pathWithNamespace"`
+	Description       string `json:"description,omitempty"`
+	WebURL            string `json:"webUrl,omitempty"`
+	Imported          bool   `json:"imported"`
+	LocalID           string `json:"localId,omitempty"`
+}
+
+type RemoteMilestoneDTO struct {
+	ID          int    `json:"id"`
+	IID         int    `json:"iid"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	State       string `json:"state"`
+	StartDate   string `json:"startDate,omitempty"`
+	DueDate     string `json:"dueDate,omitempty"`
+	WebURL      string `json:"webUrl,omitempty"`
+	Imported    bool   `json:"imported"`
+	LocalID     string `json:"localId,omitempty"`
 }
 
 type RemoteListResponse[T any] struct {

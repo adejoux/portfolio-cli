@@ -51,6 +51,8 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 		`id="view-issues"`,
 		`id="view-epics"`,
 		`id="view-projects"`,
+		`id="view-board"`,
+		`id="board-view"`,
 		`id="work-items-view"`,
 		`id="include-imported"`,
 		`Sync plan`,

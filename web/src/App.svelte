@@ -16,6 +16,12 @@
   let portfolioData = $state.raw({ remote: '', projects: [], epics: [], issues: [], milestones: [], counts: {} });
   let milestones = $state.raw([]);
   let currentView = $state('portfolio');
+  let boardMilestone = $state('');
+  let boardStatuses = $state.raw([]);
+  let boardStatusError = $state('');
+  let boardDraggingIssue = $state('');
+  let boardDragOverStatus = $state('');
+  let boardDroppedAt = $state(0);
   let tableFilters = $state({
     project: '',
     status: '',
@@ -458,6 +464,188 @@
     await selectNode({node});
   }
 
+  const BOARD_FALLBACK_STATUSES = ['To do', 'In progress', 'Done', "Won't do", 'Duplicate'];
+
+  function ensureBoardMilestone() {
+    const all = portfolioData.milestones ?? [];
+    if (boardMilestone && all.some((milestone) => milestone.id === boardMilestone)) return boardMilestone;
+    const active = all.find((milestone) => ['active','open','opened'].includes(String(milestone.state ?? '').toLowerCase()));
+    boardMilestone = active?.id ?? all[0]?.id ?? '';
+    return boardMilestone;
+  }
+
+  function boardSelectedMilestone() {
+    const id = ensureBoardMilestone();
+    return (portfolioData.milestones ?? []).find((milestone) => milestone.id === id) ?? null;
+  }
+
+  function boardEpicName(ref) {
+    if (!ref) return '';
+    const key = String(ref).trim().toLowerCase();
+    const epic = (portfolioData.epics ?? []).find((item) =>
+      [item.id, item.slug, item.title].filter(Boolean).some((value) => String(value).trim().toLowerCase() === key)
+    );
+    return epic?.title ?? ref;
+  }
+
+  function boardIssueStatus(issue) {
+    return String(issue.status ?? '').trim() || 'To do';
+  }
+
+  function boardMilestoneOptions() {
+    const issues = portfolioData.issues ?? [];
+    return (portfolioData.milestones ?? [])
+      .map((milestone) => ({
+        value: milestone.id,
+        label: milestone.title,
+        meta: [milestone.state, milestone.dueDate ? `Due ${milestone.dueDate}` : ''].filter(Boolean).join(' · '),
+        count: issues.filter((issue) => milestoneKey(issue.milestone) === milestone.id).length,
+      }))
+      .sort((a,b) => b.count - a.count || a.label.localeCompare(b.label, undefined, {sensitivity:'base'}));
+  }
+
+  function boardIssues() {
+    const milestoneID = ensureBoardMilestone();
+    if (!milestoneID) return [];
+    const needle = query.trim().toLowerCase();
+    return (portfolioData.issues ?? []).filter((issue) => {
+      if (milestoneKey(issue.milestone) !== milestoneID) return false;
+      if (!needle) return true;
+      return [
+        issue.title,
+        projectName(issue.project),
+        boardEpicName(issue.parent),
+        issue.status,
+        issue.state,
+        ...(issue.labels ?? []),
+        ...(issue.assignees ?? []),
+      ].filter(Boolean).join(' ').toLowerCase().includes(needle);
+    });
+  }
+
+  function boardStatusDefinitions() {
+    const seen = new Set();
+    const out = [];
+    const add = (name, category = '') => {
+      name = String(name ?? '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({name, category: String(category ?? '')});
+    };
+    for (const status of boardStatuses) add(status.name, status.category);
+    for (const name of BOARD_FALLBACK_STATUSES) add(name);
+    return out;
+  }
+
+  function boardColumns() {
+    const columns = boardStatusDefinitions().map((status) => ({...status, items: []}));
+    const index = new Map(columns.map((column, idx) => [column.name.toLowerCase(), idx]));
+    for (const issue of boardIssues()) {
+      const status = boardIssueStatus(issue);
+      let idx = index.get(status.toLowerCase());
+      if (idx === undefined) {
+        idx = columns.length;
+        index.set(status.toLowerCase(), idx);
+        columns.push({name: status, category: '', items: []});
+      }
+      columns[idx].items.push(issue);
+    }
+    for (const column of columns) {
+      column.items.sort((a,b) => String(a.title ?? '').localeCompare(String(b.title ?? ''), undefined, {sensitivity:'base'}));
+    }
+    return columns;
+  }
+
+  function boardTerminalStatus(name, category = '') {
+    const normalized = String(name ?? '').trim().toLowerCase();
+    const cat = String(category ?? '').trim().toLowerCase();
+    return ['done', "won't do", 'duplicate'].includes(normalized) || ['done','closed','canceled','cancelled'].includes(cat);
+  }
+
+  function boardProgress() {
+    const milestoneID = ensureBoardMilestone();
+    const all = (portfolioData.issues ?? []).filter((issue) => milestoneKey(issue.milestone) === milestoneID);
+    if (!all.length) return {total: 0, terminal: 0, percent: 0};
+    const defs = boardStatusDefinitions();
+    let terminal = 0;
+    for (const issue of all) {
+      const status = boardIssueStatus(issue);
+      const def = defs.find((candidate) => candidate.name.toLowerCase() === status.toLowerCase());
+      if (String(issue.state ?? '').toLowerCase() === 'closed' || boardTerminalStatus(status, def?.category)) terminal++;
+    }
+    return {total: all.length, terminal, percent: Math.round(terminal * 100 / all.length)};
+  }
+
+  async function loadBoardStatuses(force = false) {
+    if (!force && boardStatuses.length) return;
+    boardStatusError = '';
+    try {
+      await loadRemotes();
+      const remote = portfolioData.remote || remoteOptions.find((candidate) => candidate.active)?.name || remoteOptions[0]?.name || '';
+      if (!remote) throw new Error('No GitLab remote configured; using default statuses.');
+      const path = `/api/v1/remotes/${encodeURIComponent(remote)}/statuses`;
+      const response = await apiFetch(path);
+      if (!response.ok) throw new Error(await apiHTTPError(path, response, 'board statuses'));
+      const payload = await response.json();
+      boardStatuses = payload.statuses ?? [];
+    } catch (error) {
+      boardStatuses = [];
+      boardStatusError = error.message;
+    }
+  }
+
+  function startBoardDrag(event, issue) {
+    boardDraggingIssue = issue.id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', issue.id);
+  }
+
+  function finishBoardDrag() {
+    boardDraggingIssue = '';
+    boardDragOverStatus = '';
+  }
+
+  async function dropBoardIssue(event, statusName) {
+    event.preventDefault();
+    const issueID = event.dataTransfer.getData('text/plain') || boardDraggingIssue;
+    boardDragOverStatus = '';
+    if (!issueID) return;
+    const issue = (portfolioData.issues ?? []).find((candidate) => candidate.id === issueID);
+    if (!issue || boardIssueStatus(issue).toLowerCase() === statusName.toLowerCase()) return;
+
+    boardStatusError = '';
+    try {
+      const path = `/api/v1/issues/${encodeURIComponent(issue.id)}`;
+      const response = await apiFetch(path, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json', 'If-Match': `"${graph.revision}"`},
+        body: JSON.stringify({status: statusName}),
+      });
+      if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          await loadGraph();
+          throw new Error(`Portfolio changed while moving the issue. The board was reloaded; retry on revision ${problem.currentRevision ?? graph.revision}.`);
+        }
+        throw new Error(problem.detail || `move issue HTTP ${response.status}`);
+      }
+      boardDroppedAt = Date.now();
+      await loadGraph();
+      lastEvent = `moved ${issue.title} → ${statusName}`;
+    } catch (error) {
+      boardStatusError = error.message;
+    } finally {
+      finishBoardDrag();
+    }
+  }
+
+  async function openBoardIssue(issue) {
+    if (Date.now() - boardDroppedAt < 350) return;
+    await openTableItem(issue);
+  }
+
   async function loadMilestones() {
     const path = '/api/v1/milestones-view';
     const response = await apiFetch(path);
@@ -469,7 +657,10 @@
   async function switchView(view) {
     currentView = view;
     closeDrawer();
-    if (view === 'milestones') {
+    if (view === 'board') {
+      ensureBoardMilestone();
+      await loadBoardStatuses();
+    } else if (view === 'milestones') {
       await loadMilestones();
     }
   }
@@ -706,6 +897,7 @@
   }
 
   function showContextCreate() {
+    if (currentView === 'board') return showCreate('issue', {milestone: ensureBoardMilestone()});
     if (currentView === 'projects') return showProjectForm();
     if (currentView === 'milestones') return showMilestoneForm();
     return showCreate(currentView === 'epics' ? 'epic' : 'issue');
@@ -831,7 +1023,7 @@
     }
   }
 
-  function showCreate(kind = 'issue') {
+  function showCreate(kind = 'issue', defaults = {}) {
     selected = null;
     panel = 'create';
     createKind = kind;
@@ -839,10 +1031,10 @@
     panelError = '';
     createDraft = {
       title: '',
-      project: '',
-      status: 'To do',
-      parent: '',
-      milestone: '',
+      project: defaults.project ?? '',
+      status: defaults.status ?? 'To do',
+      parent: defaults.parent ?? '',
+      milestone: defaults.milestone ?? '',
       labels: '',
       assignees: '',
       dependsOn: '',
@@ -884,8 +1076,9 @@
       }
       const created = await response.json();
       detailRevision = responseRevision(response) || graph.revision;
+      const returnToBoard = currentView === 'board';
       await loadGraph();
-      currentView = 'portfolio';
+      currentView = returnToBoard ? 'board' : 'portfolio';
       const node = graph.nodes.find((candidate) => candidate.id === created.id) ?? created;
       selected = {...node, ...created, projectName: node.projectName || created.project};
       panel = 'node';
@@ -908,17 +1101,29 @@
   }
 
   function importItemKey(item) {
-    return importKind === 'issues'
-      ? `${item.projectId || item.projectPath || 'unmapped'}:${item.iid}`
-      : `epic:${item.iid}`;
+    switch (importKind) {
+      case 'issues':
+        return `${item.projectId || item.projectPath || 'unmapped'}:${item.iid}`;
+      case 'epics':
+        return `epic:${item.iid}`;
+      case 'projects':
+        return `project:${item.pathWithNamespace || item.path || item.id}`;
+      case 'milestones':
+        return `milestone:${item.iid}`;
+      default:
+        return `${importKind}:${item.id || item.iid || item.title}`;
+    }
   }
 
   function importVisibleItems() {
     const query = importSearch.trim().toLowerCase();
     if (!query) return importItems;
     return importItems.filter((item) =>
-      [item.title, item.state, item.projectName, item.projectPath, item.iid, item.localId]
-        .filter(Boolean).join(' ').toLowerCase().includes(query)
+      [
+        item.title, item.name, item.state, item.projectName, item.projectPath,
+        item.path, item.pathWithNamespace, item.iid, item.localId,
+        item.startDate, item.dueDate
+      ].filter(Boolean).join(' ').toLowerCase().includes(query)
     );
   }
 
@@ -1031,17 +1236,35 @@
     if (!selectedItems.length) return;
     importError = '';
     try {
-      const isIssues = importKind === 'issues';
-      const body = isIssues ? {
-        remote: importRemote,
-        update: importIncludeImported,
-        items: selectedItems.map((item) => ({project: item.projectId, iid: item.iid})),
-      } : {
-        remote: importRemote,
-        update: importIncludeImported,
-        withChildren: false,
-        items: selectedItems.map((item) => ({iid: item.iid})),
-      };
+      let body;
+      if (importKind === 'issues') {
+        body = {
+          remote: importRemote,
+          update: importIncludeImported,
+          items: selectedItems.map((item) => ({project: item.projectId, iid: item.iid})),
+        };
+      } else if (importKind === 'epics') {
+        body = {
+          remote: importRemote,
+          update: importIncludeImported,
+          withChildren: false,
+          items: selectedItems.map((item) => ({iid: item.iid})),
+        };
+      } else if (importKind === 'projects') {
+        body = {
+          remote: importRemote,
+          update: importIncludeImported,
+          items: selectedItems.map((item) => ({path: item.pathWithNamespace || item.path})),
+        };
+      } else if (importKind === 'milestones') {
+        body = {
+          remote: importRemote,
+          update: importIncludeImported,
+          items: selectedItems.map((item) => ({iid: String(item.iid)})),
+        };
+      } else {
+        throw new Error(`unsupported import kind ${importKind}`);
+      }
       const response = await apiFetch(`/api/v1/import/${importKind}`, {
         method: 'POST',
         headers: {
@@ -1227,7 +1450,7 @@
         setTimeout(() => pollOperation(id), 700);
       } else if (activeOperation.status === 'completed') {
         await loadGraph();
-        if (currentView === 'milestones') await loadMilestones();
+        if (currentView === 'milestones' || currentView === 'board') await loadMilestones();
       }
     } catch (error) {
       panelError = error.message;
@@ -1344,6 +1567,7 @@
   <div class="toolbar">
     <div class="view-tabs">
       <button class:active={currentView === 'portfolio'} onclick={() => switchView('portfolio')}>Portfolio</button>
+      <button class:active={currentView === 'board'} onclick={() => switchView('board')}>Board</button>
       <button class:active={currentView === 'issues'} onclick={() => switchView('issues')}>Issues</button>
       <button class:active={currentView === 'epics'} onclick={() => switchView('epics')}>Epics</button>
       <button class:active={currentView === 'projects'} onclick={() => switchView('projects')}>Projects</button>
@@ -1355,6 +1579,8 @@
         bind:value={query}
         placeholder={currentView === 'milestones'
           ? 'Filter milestones by title, state or date…'
+          : currentView === 'board'
+            ? 'Filter board cards by title, project, epic, label or assignee…'
           : currentView === 'projects'
             ? 'Search projects by name, ID, GitLab path, owner or default label…'
             : currentView === 'issues'
@@ -1389,6 +1615,92 @@
           <MiniMap />
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
         </SvelteFlow>
+      </section>
+    {:else if currentView === 'board'}
+      {@const selectedBoard = boardSelectedMilestone()}
+      {@const boardSummary = boardProgress()}
+      {@const columns = boardColumns()}
+      <section class="board-view">
+        <div class="board-shell">
+          {#if !selectedBoard}
+            <div class="board-empty">
+              <h2>Portfolio Board</h2>
+              <p>No milestone available. Create or import a milestone first.</p>
+              <button type="button" class="primary-action" onclick={() => showMilestoneForm()}>+ Create milestone</button>
+            </div>
+          {:else}
+            <div class="board-toolbar">
+              <FacetCombobox
+                label="Milestone"
+                placeholder="Select milestone"
+                options={boardMilestoneOptions()}
+                value={boardMilestone}
+                onchange={(value) => (boardMilestone = value)}
+              />
+              <div class="board-progress-summary">
+                <div><b>{boardSummary.total}</b><span>issues</span></div>
+                <div><b>{boardSummary.percent}%</b><span>terminal</span></div>
+              </div>
+              <button type="button" class="secondary-action" onclick={() => loadBoardStatuses(true)}>↻ Statuses</button>
+              <button type="button" class="primary-action" onclick={() => showCreate('issue', {milestone: boardMilestone})}>+ Issue</button>
+            </div>
+
+            {#if boardStatusError}
+              <div class="board-status-warning">{boardStatusError} <span>Fallback/local statuses are still available.</span></div>
+            {/if}
+            <div class="board-progress"><i style:width={`${boardSummary.percent}%`}></i></div>
+
+            <div class="board-columns">
+              {#each columns as column (column.name)}
+                <section
+                  class="board-column"
+                  class:drag-over={boardDragOverStatus === column.name}
+                  ondragover={(event) => { event.preventDefault(); boardDragOverStatus = column.name; }}
+                  ondragleave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) boardDragOverStatus = ''; }}
+                  ondrop={(event) => dropBoardIssue(event, column.name)}
+                >
+                  <header>
+                    <span><b>{column.name}</b>{#if column.category}<small>{column.category}</small>{/if}</span>
+                    <em>{column.items.length}</em>
+                  </header>
+                  <div class="board-drop-zone">
+                    {#each column.items as issue (issue.id)}
+                      <article
+                        class="board-card"
+                        class:closed={issue.state?.toLowerCase() === 'closed'}
+                        class:dragging={boardDraggingIssue === issue.id}
+                        draggable="true"
+                        tabindex="0"
+                        ondragstart={(event) => startBoardDrag(event, issue)}
+                        ondragend={finishBoardDrag}
+                        onclick={() => openBoardIssue(issue)}
+                        onkeydown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            openBoardIssue(issue);
+                          }
+                        }}
+                      >
+                        <div class="board-card-title"><b>{issue.title}</b><small>{issue.id}</small></div>
+                        <div class="board-card-project">{projectName(issue.project) || issue.project || 'No project'}</div>
+                        {#if boardEpicName(issue.parent)}<div class="board-card-epic">◈ {boardEpicName(issue.parent)}</div>{/if}
+                        {#if issue.labels?.length}
+                          <div class="board-card-labels">
+                            {#each issue.labels.slice(0, 2) as label}<span>{label}</span>{/each}
+                            {#if issue.labels.length > 2}<em>+{issue.labels.length - 2}</em>{/if}
+                          </div>
+                        {/if}
+                        {#if issue.assignees?.length}<div class="board-card-assignees">{issue.assignees.join(', ')}</div>{/if}
+                      </article>
+                    {:else}
+                      <div class="board-column-empty">No issues</div>
+                    {/each}
+                  </div>
+                </section>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </section>
     {:else if currentView === 'issues' || currentView === 'epics'}
       {@const visibleItems = visibleTableItems()}
@@ -1916,8 +2228,19 @@
           <div class="kind-tabs">
             <button class:active={importKind === 'issues'} onclick={() => changeImportKind('issues')}>Issues</button>
             <button class:active={importKind === 'epics'} onclick={() => changeImportKind('epics')}>Epics</button>
+            <button class:active={importKind === 'projects'} onclick={() => changeImportKind('projects')}>Projects</button>
+            <button class:active={importKind === 'milestones'} onclick={() => changeImportKind('milestones')}>Milestones</button>
           </div>
-          <label>Filter<input bind:value={importSearch} placeholder="title, project, IID…"></label>
+          <div class="import-kind-hint">
+            {importKind === 'projects'
+              ? 'Projects create or refresh local project mappings from GitLab group projects.'
+              : importKind === 'milestones'
+                ? 'Milestones import group milestones and immediately establish their sync baseline.'
+                : importKind === 'issues'
+                  ? 'Issues require a mapped local project before they can be imported.'
+                  : 'Epics are imported from the configured GitLab group.'}
+          </div>
+          <label>Filter<input bind:value={importSearch} placeholder="title, path, project, IID…"></label>
           <label class="import-refresh-toggle">
             <input
               type="checkbox"
@@ -1951,11 +2274,15 @@
                 onchange={() => toggleImportItem(item)}
               >
               <span class="import-row-main">
-                <b>{item.title}</b>
+                <b>{item.title || item.name || item.pathWithNamespace || item.path}</b>
                 <small>
                   {importKind === 'issues'
                     ? [item.projectName || item.projectPath || 'Unmapped project', `#${item.iid}`, item.state].filter(Boolean).join(' · ')
-                    : [`&${item.iid}`, item.state].filter(Boolean).join(' · ')}
+                    : importKind === 'epics'
+                      ? [`&${item.iid}`, item.state].filter(Boolean).join(' · ')
+                      : importKind === 'projects'
+                        ? [item.pathWithNamespace || item.path, item.localId ? `local: ${item.localId}` : ''].filter(Boolean).join(' · ')
+                        : [`%${item.iid}`, item.state, item.dueDate ? `due ${item.dueDate}` : '', item.localId ? `local: ${item.localId}` : ''].filter(Boolean).join(' · ')}
                 </small>
               </span>
               {#if item.imported}<span class="import-badge">{importIncludeImported ? 'refresh' : 'imported'}</span>{/if}

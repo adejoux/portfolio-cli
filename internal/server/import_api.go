@@ -25,6 +25,16 @@ func parseLimit(r *http.Request, fallback, max int) int {
 	return limit
 }
 
+func projectPathWithinGroup(projectPath, groupPath string) bool {
+	projectPath = strings.Trim(strings.TrimSpace(projectPath), "/")
+	groupPath = strings.Trim(strings.TrimSpace(groupPath), "/")
+	if projectPath == "" || groupPath == "" {
+		return false
+	}
+	return strings.EqualFold(projectPath, groupPath) ||
+		strings.HasPrefix(strings.ToLower(projectPath), strings.ToLower(groupPath)+"/")
+}
+
 func (s *Server) handleRemoteIssues(w http.ResponseWriter, r *http.Request) {
 	remoteName, err := s.requestedRemote(r.PathValue("remote"))
 	if err != nil {
@@ -128,6 +138,106 @@ func (s *Server) handleRemoteEpics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, RemoteListResponse[RemoteEpicDTO]{
+		Items: items, HasNextPage: page.HasNextPage, EndCursor: page.EndCursor,
+	})
+}
+
+func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request) {
+	remoteName, err := s.requestedRemote(r.PathValue("remote"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	remoteCfg := s.cfg.Remotes[remoteName]
+	if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("remote %q has no group_path", remoteName))
+		return
+	}
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		writeProblem(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	page, err := client.ListGroupProjectsPage(
+		r.Context(),
+		remoteCfg.GroupPath,
+		parseLimit(r, 50, 100),
+		strings.TrimSpace(r.URL.Query().Get("after")),
+	)
+	if err != nil {
+		writeProblem(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	snapshot := s.readModel.Snapshot()
+	items := make([]RemoteProjectDTO, 0, len(page.Items))
+	for _, remote := range page.Items {
+		dto := RemoteProjectDTO{
+			ID: remote.ID, Name: remote.Name, Path: remote.Path,
+			PathWithNamespace: remote.PathWithNamespace,
+			Description:       remote.Description, WebURL: remote.WebURL,
+		}
+		for _, local := range snapshot.Projects {
+			if strings.EqualFold(strings.TrimSpace(local.GitLab.Path), strings.TrimSpace(remote.PathWithNamespace)) &&
+				(strings.TrimSpace(local.GitLab.Remote) == "" || local.GitLab.Remote == remoteName) {
+				dto.Imported = true
+				dto.LocalID = local.ID
+				break
+			}
+		}
+		items = append(items, dto)
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, RemoteListResponse[RemoteProjectDTO]{
+		Items: items, HasNextPage: page.HasNextPage, EndCursor: page.EndCursor,
+	})
+}
+
+func (s *Server) handleRemoteMilestones(w http.ResponseWriter, r *http.Request) {
+	remoteName, err := s.requestedRemote(r.PathValue("remote"))
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	remoteCfg := s.cfg.Remotes[remoteName]
+	if strings.TrimSpace(remoteCfg.GroupPath) == "" {
+		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("remote %q has no group_path", remoteName))
+		return
+	}
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		writeProblem(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	page, err := client.ListGroupMilestonesPage(
+		r.Context(),
+		remoteCfg.GroupPath,
+		parseLimit(r, 50, 100),
+		strings.TrimSpace(r.URL.Query().Get("after")),
+	)
+	if err != nil {
+		writeProblem(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	snapshot := s.readModel.Snapshot()
+	items := make([]RemoteMilestoneDTO, 0, len(page.Items))
+	for _, remote := range page.Items {
+		dto := RemoteMilestoneDTO{
+			ID: remote.ID, IID: remote.IID, Title: remote.Title,
+			Description: remote.Description, State: remote.State,
+			StartDate: remote.StartDate, DueDate: remote.DueDate, WebURL: remote.WebURL,
+		}
+		for _, local := range snapshot.Milestones {
+			if ref, ok := local.Remotes[remoteName]; ok &&
+				(ref.ID == strconv.Itoa(remote.ID) || ref.IID == strconv.Itoa(remote.IID)) {
+				dto.Imported = true
+				dto.LocalID = local.ID
+				break
+			}
+		}
+		items = append(items, dto)
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, RemoteListResponse[RemoteMilestoneDTO]{
 		Items: items, HasNextPage: page.HasNextPage, EndCursor: page.EndCursor,
 	})
 }
@@ -304,6 +414,240 @@ func (s *Server) runImportEpics(operationID string, acceptedRevision uint64, rem
 	}
 
 	s.finishImportOperation(operationID, remoteName, "epics", result)
+}
+
+func (s *Server) handleImportProjects(w http.ResponseWriter, r *http.Request) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+	var input ImportProjectsRequest
+	if err := decodeJSONBody(r, &input); err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(input.Items) == 0 {
+		writeProblem(w, http.StatusBadRequest, "items must contain at least one project")
+		return
+	}
+	for _, item := range input.Items {
+		if strings.TrimSpace(item.Path) == "" {
+			writeProblem(w, http.StatusBadRequest, "each project import requires path")
+			return
+		}
+	}
+	remoteName, err := s.requestedRemote(input.Remote)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(s.cfg.Remotes[remoteName].GroupPath) == "" {
+		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("remote %q has no group_path", remoteName))
+		return
+	}
+	snapshot := s.readModel.Snapshot()
+	op := s.operations.create("import.projects", len(input.Items), map[string]any{
+		"remote": remoteName, "revision": snapshot.Revision,
+	})
+	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
+	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
+	go s.runImportProjects(op.ID, snapshot.Revision, remoteName, input)
+}
+
+func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, remoteName string, input ImportProjectsRequest) {
+	s.operations.start(operationID, "Preparing project import")
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	if !s.ensureOperationRevision(operationID, acceptedRevision) {
+		return
+	}
+	remoteCfg := s.cfg.Remotes[remoteName]
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		s.operations.fail(operationID, err)
+		return
+	}
+	importer := portfolioimport.NewProjectGitLab(s.projects)
+	update := false
+	if input.Update != nil {
+		update = *input.Update
+	}
+
+	result := ImportBatchResult{}
+	for idx, ref := range input.Items {
+		remote, err := client.GetProject(context.Background(), strings.TrimSpace(ref.Path))
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{Reference: ref.Path, Error: err.Error()})
+			s.operations.progress(operationID, idx+1, "Failed project "+ref.Path)
+			continue
+		}
+		if !projectPathWithinGroup(remote.PathWithNamespace, remoteCfg.GroupPath) {
+			err := fmt.Errorf("GitLab project %q is outside configured group %q", remote.PathWithNamespace, remoteCfg.GroupPath)
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{Reference: ref.Path, Error: err.Error()})
+			s.operations.progress(operationID, idx+1, "Rejected project "+ref.Path)
+			continue
+		}
+		local, created, err := importer.ImportRemote(remoteName, remote, update)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{Reference: ref.Path, Error: err.Error()})
+			s.operations.progress(operationID, idx+1, "Failed project "+ref.Path)
+			continue
+		}
+		action := portfolioimport.ActionUpdate
+		if created {
+			action = portfolioimport.ActionCreate
+		} else if !update {
+			action = portfolioimport.ActionSkip
+		}
+		switch action {
+		case portfolioimport.ActionCreate:
+			result.Imported++
+		case portfolioimport.ActionUpdate:
+			result.Updated++
+		case portfolioimport.ActionSkip:
+			result.Skipped++
+		}
+		result.Items = append(result.Items, ImportResultDTO{
+			Kind: domain.Kind("project"), Action: string(action),
+			RemoteID: strconv.Itoa(remote.ID), LocalID: local.ID,
+			Title: local.Name, Path: local.Path,
+		})
+		s.operations.progress(operationID, idx+1, fmt.Sprintf("%s project %s", action, remote.PathWithNamespace))
+	}
+	s.finishImportOperation(operationID, remoteName, "projects", result)
+}
+
+func (s *Server) handleImportMilestones(w http.ResponseWriter, r *http.Request) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+	var input ImportMilestonesRequest
+	if err := decodeJSONBody(r, &input); err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(input.Items) == 0 {
+		writeProblem(w, http.StatusBadRequest, "items must contain at least one milestone")
+		return
+	}
+	for _, item := range input.Items {
+		if strings.TrimSpace(item.IID) == "" {
+			writeProblem(w, http.StatusBadRequest, "each milestone import requires iid")
+			return
+		}
+	}
+	remoteName, err := s.requestedRemote(input.Remote)
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(s.cfg.Remotes[remoteName].GroupPath) == "" {
+		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("remote %q has no group_path", remoteName))
+		return
+	}
+	snapshot := s.readModel.Snapshot()
+	op := s.operations.create("import.milestones", len(input.Items), map[string]any{
+		"remote": remoteName, "revision": snapshot.Revision,
+	})
+	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
+	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
+	go s.runImportMilestones(op.ID, snapshot.Revision, remoteName, input)
+}
+
+func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64, remoteName string, input ImportMilestonesRequest) {
+	s.operations.start(operationID, "Preparing milestone import")
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	if !s.ensureOperationRevision(operationID, acceptedRevision) {
+		return
+	}
+	remoteCfg := s.cfg.Remotes[remoteName]
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		s.operations.fail(operationID, err)
+		return
+	}
+	remoteMilestones, err := client.ListGroupMilestones(context.Background(), remoteCfg.GroupPath)
+	if err != nil {
+		s.operations.fail(operationID, err)
+		return
+	}
+	byIID := make(map[string]gitlabremote.Milestone, len(remoteMilestones))
+	for _, remote := range remoteMilestones {
+		byIID[strconv.Itoa(remote.IID)] = remote
+	}
+	importer := portfolioimport.NewMilestoneGitLab(client, s.milestones)
+	update := false
+	if input.Update != nil {
+		update = *input.Update
+	}
+
+	localMilestones, err := s.milestones.List()
+	if err != nil {
+		s.operations.fail(operationID, err)
+		return
+	}
+	importedByIID := map[string]bool{}
+	for _, local := range localMilestones {
+		if mapping, linked := local.Remotes[remoteName]; linked {
+			if strings.TrimSpace(mapping.IID) != "" {
+				importedByIID[strings.TrimSpace(mapping.IID)] = true
+			}
+		}
+	}
+
+	result := ImportBatchResult{}
+	for idx, ref := range input.Items {
+		iid := strings.TrimSpace(ref.IID)
+		remote, ok := byIID[iid]
+		if !ok {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{Reference: "%" + iid, Error: "GitLab milestone not found"})
+			s.operations.progress(operationID, idx+1, "Failed milestone %"+iid)
+			continue
+		}
+
+		if importedByIID[iid] && !update {
+			result.Skipped++
+			s.operations.progress(operationID, idx+1, "Skipped milestone %"+iid)
+			continue
+		}
+
+		local, created, err := importer.ImportRemote(remoteName, remote, update, false)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{Reference: "%" + iid, Error: err.Error()})
+			s.operations.progress(operationID, idx+1, "Failed milestone %"+iid)
+			continue
+		}
+		if err := s.syncStore.RecordImportedMilestone(remoteName, local, remote); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportErrorDTO{Reference: "%" + iid, Error: "record sync baseline: " + err.Error()})
+			s.operations.progress(operationID, idx+1, "Imported milestone but baseline failed %"+iid)
+			continue
+		}
+		action := portfolioimport.ActionUpdate
+		if created {
+			action = portfolioimport.ActionCreate
+		}
+		if action == portfolioimport.ActionCreate {
+			result.Imported++
+		} else {
+			result.Updated++
+		}
+		importedByIID[iid] = true
+		result.Items = append(result.Items, ImportResultDTO{
+			Kind: domain.KindMilestone, Action: string(action),
+			RemoteID: strconv.Itoa(remote.ID), LocalID: local.ID,
+			Title: local.Title, Path: local.Path,
+		})
+		s.operations.progress(operationID, idx+1, fmt.Sprintf("%s milestone %%%s", action, iid))
+	}
+	s.finishImportOperation(operationID, remoteName, "milestones", result)
 }
 
 func appendImportResults(batch *ImportBatchResult, results []portfolioimport.Result) {

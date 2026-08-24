@@ -94,8 +94,17 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/remotes/{remote}/issues": map[string]any{
 				"get": map[string]any{"summary": "Browse recent GitLab group issues"},
 			},
+			"/api/v1/remotes/{remote}/statuses": map[string]any{
+				"get": map[string]any{"summary": "List allowed work-item statuses for a GitLab remote"},
+			},
 			"/api/v1/remotes/{remote}/epics": map[string]any{
 				"get": map[string]any{"summary": "Browse recent GitLab epics"},
+			},
+			"/api/v1/remotes/{remote}/projects": map[string]any{
+				"get": map[string]any{"summary": "Browse GitLab projects below the configured group"},
+			},
+			"/api/v1/remotes/{remote}/milestones": map[string]any{
+				"get": map[string]any{"summary": "Browse GitLab group milestones"},
 			},
 			"/api/v1/import/issues": map[string]any{
 				"post": map[string]any{
@@ -106,6 +115,18 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/import/epics": map[string]any{
 				"post": map[string]any{
 					"summary":   "Start a GitLab epic import",
+					"responses": map[string]any{"202": map[string]any{"description": "Operation queued"}},
+				},
+			},
+			"/api/v1/import/projects": map[string]any{
+				"post": map[string]any{
+					"summary":   "Start a GitLab project import",
+					"responses": map[string]any{"202": map[string]any{"description": "Operation queued"}},
+				},
+			},
+			"/api/v1/import/milestones": map[string]any{
+				"post": map[string]any{
+					"summary":   "Start a GitLab milestone import",
 					"responses": map[string]any{"202": map[string]any{"description": "Operation queued"}},
 				},
 			},

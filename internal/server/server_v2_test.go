@@ -164,8 +164,13 @@ func TestOpenAPIDocumentsV2Endpoints(t *testing.T) {
 		"/api/v1/sync/plan",
 		"/api/v1/sync/apply",
 		"/api/v1/import/issues",
+		"/api/v1/import/projects",
+		"/api/v1/import/milestones",
 		"/api/v1/projects/{id}",
 		"/api/v1/milestones/{id}",
+		"/api/v1/remotes/{remote}/projects",
+		"/api/v1/remotes/{remote}/milestones",
+		"/api/v1/remotes/{remote}/statuses",
 		"/api/v1/operations/{id}",
 	} {
 		if !strings.Contains(body, path) {
