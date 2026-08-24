@@ -1,0 +1,151 @@
+package server
+
+import (
+	"time"
+
+	"github.com/example/portfolio-cli/internal/domain"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+)
+
+type CreateWorkItemRequest struct {
+	Title       string   `json:"title"`
+	Project     string   `json:"project,omitempty"`
+	Parent      string   `json:"parent,omitempty"`
+	Milestone   string   `json:"milestone,omitempty"`
+	Template    string   `json:"template,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	Assignees   []string `json:"assignees,omitempty"`
+	DependsOn   []string `json:"dependsOn,omitempty"`
+}
+
+type PatchWorkItemRequest struct {
+	Title       *string   `json:"title,omitempty"`
+	Project     *string   `json:"project,omitempty"`
+	Parent      *string   `json:"parent,omitempty"`
+	Milestone   *string   `json:"milestone,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	State       *string   `json:"state,omitempty"`
+	Status      *string   `json:"status,omitempty"`
+	Labels      *[]string `json:"labels,omitempty"`
+	Assignees   *[]string `json:"assignees,omitempty"`
+	DependsOn   *[]string `json:"dependsOn,omitempty"`
+}
+
+type CreateProjectRequest struct {
+	ID            string   `json:"id,omitempty"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitempty"`
+	Remote        string   `json:"remote,omitempty"`
+	GitLabPath    string   `json:"gitlabPath,omitempty"`
+	IssueTemplate string   `json:"issueTemplate,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	Owners        []string `json:"owners,omitempty"`
+	Assignees     []string `json:"assignees,omitempty"`
+}
+
+type PatchProjectRequest struct {
+	Name          *string   `json:"name,omitempty"`
+	Description   *string   `json:"description,omitempty"`
+	Remote        *string   `json:"remote,omitempty"`
+	GitLabPath    *string   `json:"gitlabPath,omitempty"`
+	IssueTemplate *string   `json:"issueTemplate,omitempty"`
+	Labels        *[]string `json:"labels,omitempty"`
+	Owners        *[]string `json:"owners,omitempty"`
+	Assignees     *[]string `json:"assignees,omitempty"`
+}
+
+type SyncPlanRequest struct {
+	Remote  string `json:"remote,omitempty"`
+	Offline bool   `json:"offline,omitempty"`
+}
+
+type SyncPlanResponse struct {
+	Revision   uint64                 `json:"revision"`
+	Remote     string                 `json:"remote"`
+	Plan       portfoliosync.Plan     `json:"plan"`
+	Milestones []portfoliosync.Change `json:"milestones"`
+}
+
+type SyncApplyRequest struct {
+	Remote            string                                  `json:"remote,omitempty"`
+	ConflictPolicy    portfoliosync.ConflictPolicy            `json:"conflictPolicy,omitempty"`
+	ConflictOverrides map[string]portfoliosync.ConflictPolicy `json:"conflictOverrides,omitempty"`
+	ItemIDs           []string                                `json:"itemIds,omitempty"`
+}
+
+type ImportIssueRef struct {
+	Project string `json:"project"`
+	IID     string `json:"iid"`
+}
+
+type ImportIssuesRequest struct {
+	Remote string           `json:"remote,omitempty"`
+	Update *bool            `json:"update,omitempty"`
+	Items  []ImportIssueRef `json:"items"`
+}
+
+type ImportEpicRef struct {
+	IID string `json:"iid"`
+}
+
+type ImportEpicsRequest struct {
+	Remote       string          `json:"remote,omitempty"`
+	Update       *bool           `json:"update,omitempty"`
+	WithChildren bool            `json:"withChildren,omitempty"`
+	Items        []ImportEpicRef `json:"items"`
+}
+
+type ImportBatchResult struct {
+	Imported int               `json:"imported"`
+	Updated  int               `json:"updated"`
+	Skipped  int               `json:"skipped"`
+	Failed   int               `json:"failed"`
+	Items    []ImportResultDTO `json:"items,omitempty"`
+	Errors   []ImportErrorDTO  `json:"errors,omitempty"`
+}
+
+type ImportResultDTO struct {
+	Kind     domain.Kind `json:"kind"`
+	Action   string      `json:"action"`
+	RemoteID string      `json:"remoteId,omitempty"`
+	LocalID  string      `json:"localId,omitempty"`
+	Title    string      `json:"title"`
+	Path     string      `json:"path,omitempty"`
+}
+
+type ImportErrorDTO struct {
+	Reference string `json:"reference"`
+	Error     string `json:"error"`
+}
+
+type RemoteIssueDTO struct {
+	ID          string    `json:"id"`
+	IID         string    `json:"iid"`
+	Title       string    `json:"title"`
+	State       string    `json:"state"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ProjectPath string    `json:"projectPath"`
+	ProjectName string    `json:"projectName,omitempty"`
+	ProjectID   string    `json:"projectId,omitempty"`
+	Mapped      bool      `json:"mapped"`
+	Imported    bool      `json:"imported"`
+	LocalID     string    `json:"localId,omitempty"`
+}
+
+type RemoteEpicDTO struct {
+	ID        string    `json:"id"`
+	IID       string    `json:"iid"`
+	Title     string    `json:"title"`
+	State     string    `json:"state"`
+	CreatedAt time.Time `json:"createdAt"`
+	Imported  bool      `json:"imported"`
+	LocalID   string    `json:"localId,omitempty"`
+}
+
+type RemoteListResponse[T any] struct {
+	Items       []T    `json:"items"`
+	HasNextPage bool   `json:"hasNextPage"`
+	EndCursor   string `json:"endCursor,omitempty"`
+}

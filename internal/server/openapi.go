@@ -1,0 +1,99 @@
+package server
+
+import "net/http"
+
+func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	doc := map[string]any{
+		"openapi": "3.1.0",
+		"info": map[string]any{
+			"title":   "Portfolio Server API",
+			"version": "0.2.0",
+		},
+		"servers": []map[string]any{{"url": "/"}},
+		"components": map[string]any{
+			"securitySchemes": map[string]any{
+				"bearerAuth": map[string]any{
+					"type": "http", "scheme": "bearer",
+				},
+			},
+		},
+		"paths": map[string]any{
+			"/api/v1/health": map[string]any{
+				"get": map[string]any{"summary": "Server health"},
+			},
+			"/api/v1/portfolio": map[string]any{
+				"get": map[string]any{"summary": "Full local portfolio projection"},
+			},
+			"/api/v1/graph": map[string]any{
+				"get": map[string]any{"summary": "Graph projection for Svelte Flow"},
+			},
+			"/api/v1/issues": map[string]any{
+				"get":  map[string]any{"summary": "List local issues"},
+				"post": map[string]any{"summary": "Create a local issue"},
+			},
+			"/api/v1/issues/{id}": map[string]any{
+				"get":   map[string]any{"summary": "Get one local issue"},
+				"patch": map[string]any{"summary": "Update one local issue"},
+			},
+			"/api/v1/epics": map[string]any{
+				"get":  map[string]any{"summary": "List local epics"},
+				"post": map[string]any{"summary": "Create a local epic"},
+			},
+			"/api/v1/epics/{id}": map[string]any{
+				"get":   map[string]any{"summary": "Get one local epic"},
+				"patch": map[string]any{"summary": "Update one local epic"},
+			},
+			"/api/v1/projects": map[string]any{
+				"get":  map[string]any{"summary": "List local projects"},
+				"post": map[string]any{"summary": "Create a local project"},
+			},
+			"/api/v1/projects/{id}": map[string]any{
+				"get":   map[string]any{"summary": "Get one local project"},
+				"patch": map[string]any{"summary": "Update one local project"},
+			},
+			"/api/v1/search": map[string]any{
+				"get": map[string]any{"summary": "Search the local FTS index"},
+			},
+			"/api/v1/events": map[string]any{
+				"get": map[string]any{"summary": "Server-Sent Events stream"},
+			},
+			"/api/v1/sync/plan": map[string]any{
+				"post": map[string]any{"summary": "Build a three-way GitLab sync plan"},
+			},
+			"/api/v1/sync/apply": map[string]any{
+				"post": map[string]any{
+					"summary":   "Start an asynchronous GitLab sync apply",
+					"responses": map[string]any{"202": map[string]any{"description": "Operation queued"}},
+				},
+			},
+			"/api/v1/operations": map[string]any{
+				"get": map[string]any{"summary": "List recent asynchronous operations"},
+			},
+			"/api/v1/operations/{id}": map[string]any{
+				"get": map[string]any{"summary": "Read asynchronous operation status"},
+			},
+			"/api/v1/remotes/{remote}/issues": map[string]any{
+				"get": map[string]any{"summary": "Browse recent GitLab group issues"},
+			},
+			"/api/v1/remotes/{remote}/epics": map[string]any{
+				"get": map[string]any{"summary": "Browse recent GitLab epics"},
+			},
+			"/api/v1/import/issues": map[string]any{
+				"post": map[string]any{
+					"summary":   "Start a multi-issue GitLab import",
+					"responses": map[string]any{"202": map[string]any{"description": "Operation queued"}},
+				},
+			},
+			"/api/v1/import/epics": map[string]any{
+				"post": map[string]any{
+					"summary":   "Start a GitLab epic import",
+					"responses": map[string]any{"202": map[string]any{"description": "Operation queued"}},
+				},
+			},
+		},
+	}
+	if s.token != "" {
+		doc["security"] = []map[string]any{{"bearerAuth": []string{}}}
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
