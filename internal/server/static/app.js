@@ -30,14 +30,21 @@
     status: '',
     state: '',
     milestone: '',
-    label: '',
+    labels: [],
     assignee: '',
     sort: 'updatedAt',
     direction: 'desc',
   };
+  let tableComboboxOpen = '';
+  let tableComboboxSearch = { project: '', milestone: '', labels: '', assignee: '' };
+  let tableComboboxActive = { project: 0, milestone: 0, labels: 0, assignee: 0 };
   let selected = null;
   let detailRevision = 0;
   let remoteOptions = [];
+  let syncPlanState = null;
+  let syncOverrides = {};
+  let syncExpanded = {};
+  let syncApplyError = '';
   let importState = {
     kind: 'issues',
     remote: '',
@@ -977,9 +984,258 @@
     return ({create:'+',update:'↑',pull:'↓',conflict:'!',blocked:'×',close:'−',noop:'='})[action] || '·';
   }
 
+  function syncAllChanges(plan = syncPlanState) {
+    if (!plan) return [];
+    return [...(plan.milestones || []), ...(plan.plan?.changes || [])]
+      .filter(change => change.action !== 'noop');
+  }
+
+  function syncConflicts(plan = syncPlanState) {
+    return syncAllChanges(plan).filter(change => change.action === 'conflict');
+  }
+
+  function unresolvedSyncConflicts(plan = syncPlanState) {
+    return syncConflicts(plan).filter(change => !syncOverrides[change.id]);
+  }
+
+  function syncFieldLabel(field='') {
+    return ({
+      title:'Title',
+      description:'Description',
+      state:'State',
+      status:'Status',
+      parent:'Parent',
+      milestone:'Milestone',
+      labels:'Labels',
+      assignees:'Assignees',
+      start_date:'Start date',
+      due_date:'Due date',
+      'sync baseline':'Sync baseline',
+    })[field] || field.replaceAll('_',' ').replace(/\b\w/g, c => c.toUpperCase());
+  }
+
+  function syncDiffValue(field, value) {
+    const text = String(value ?? '');
+    if (!text.trim()) return '<span class="sync-empty-value">∅</span>';
+    if (field === 'description') {
+      return `<div class="sync-diff-markdown markdown-body">${renderMarkdown(text)}</div>`;
+    }
+    if (field === 'labels' || field === 'assignees') {
+      const values = text.split(',').map(v => v.trim()).filter(Boolean);
+      if (values.length) {
+        return `<div class="sync-value-chips">${values.map(v => `<span>${escapeHtml(v)}</span>`).join('')}</div>`;
+      }
+    }
+    return `<div class="sync-value-text">${escapeHtml(text)}</div>`;
+  }
+
+  function syncStateDiffs(change) {
+    if (change.diffs?.length) return change.diffs;
+    // A missing baseline can be a conflict even when all managed fields happen
+    // to be identical. Keep that conflict visible and resolvable.
+    return (change.fields || []).map(field => ({
+      field,
+      local: field === 'sync baseline' ? 'Local state has no accepted baseline' : '',
+      remote: field === 'sync baseline' ? 'GitLab state has no accepted baseline' : '',
+    }));
+  }
+
+  function renderSyncConflict(change) {
+    const decision = syncOverrides[change.id] || '';
+    const expanded = syncExpanded[change.id] !== false;
+    const diffs = syncStateDiffs(change);
+    const rows = diffs.map(diff => `
+      <div class="sync-diff-field">
+        <div class="sync-diff-field-name">${escapeHtml(syncFieldLabel(diff.field))}</div>
+        <div class="sync-diff-grid">
+          <div class="sync-diff-side local">
+            <span class="sync-diff-side-label">LOCAL</span>
+            ${syncDiffValue(diff.field, diff.local)}
+          </div>
+          <div class="sync-diff-side remote">
+            <span class="sync-diff-side-label">GITLAB</span>
+            ${syncDiffValue(diff.field, diff.remote)}
+          </div>
+        </div>
+      </div>`).join('');
+
+    return `
+      <section class="sync-conflict-card ${decision ? 'resolved '+decision : 'unresolved'}" data-conflict="${escapeAttr(change.id)}">
+        <button type="button" class="sync-conflict-head" data-sync-toggle="${escapeAttr(change.id)}">
+          <span class="sync-symbol">!</span>
+          <span class="sync-conflict-title">
+            <b>${escapeHtml(change.title)}</b>
+            <small>${escapeHtml(change.kind)} · ${escapeHtml(change.id)} · ${(change.diffs || []).length || (change.fields || []).length} field(s)</small>
+          </span>
+          <span class="sync-resolution-badge ${escapeAttr(decision || 'unresolved')}">
+            ${decision === 'local' ? 'Keep local' : decision === 'remote' ? 'Take GitLab' : 'Decision required'}
+          </span>
+          <span class="sync-expand">${expanded ? '⌃' : '⌄'}</span>
+        </button>
+        <div class="sync-conflict-body" ${expanded ? '' : 'hidden'}>
+          <div class="sync-resolution-actions">
+            <button type="button" class="sync-resolution local ${decision==='local'?'selected':''}" data-sync-resolve="${escapeAttr(change.id)}" data-resolution="local">
+              <span>←</span>
+              <b>Keep local</b>
+              <small>Push local Markdown to GitLab</small>
+            </button>
+            <button type="button" class="sync-resolution remote ${decision==='remote'?'selected':''}" data-sync-resolve="${escapeAttr(change.id)}" data-resolution="remote">
+              <span>→</span>
+              <b>Take GitLab</b>
+              <small>Replace local Markdown with GitLab</small>
+            </button>
+          </div>
+          <div class="sync-diff-list">${rows}</div>
+        </div>
+      </section>`;
+  }
+
+  function renderRegularSyncChange(change) {
+    const diffs = change.diffs || [];
+    const details = diffs.length ? `
+      <details class="sync-nonconflict-details">
+        <summary>View ${diffs.length} field difference${diffs.length === 1 ? '' : 's'}</summary>
+        <div class="sync-diff-list">
+          ${diffs.map(diff => `
+            <div class="sync-diff-field">
+              <div class="sync-diff-field-name">${escapeHtml(syncFieldLabel(diff.field))}</div>
+              <div class="sync-diff-grid">
+                <div class="sync-diff-side local"><span class="sync-diff-side-label">LOCAL</span>${syncDiffValue(diff.field, diff.local)}</div>
+                <div class="sync-diff-side remote"><span class="sync-diff-side-label">GITLAB</span>${syncDiffValue(diff.field, diff.remote)}</div>
+              </div>
+            </div>`).join('')}
+        </div>
+      </details>` : '';
+
+    return `
+      <div class="sync-change ${escapeAttr(change.action)}">
+        <span class="sync-symbol">${escapeHtml(actionSymbol(change.action))}</span>
+        <div class="sync-change-main">
+          <b>${escapeHtml(change.title)}</b>
+          <small>${escapeHtml(change.kind)} · ${escapeHtml(change.action)}${change.fields?.length ? ' · '+escapeHtml(change.fields.join(', ')) : ''}</small>
+          ${change.blockedReason ? `<div class="sync-blocked-reason">${escapeHtml(change.blockedReason)}</div>` : ''}
+          ${details}
+        </div>
+      </div>`;
+  }
+
+  function wireSyncPlanActions() {
+    detail.querySelectorAll('[data-sync-toggle]').forEach(button => {
+      button.onclick = () => {
+        const id = button.dataset.syncToggle;
+        syncExpanded[id] = syncExpanded[id] === false;
+        renderSyncPlan();
+      };
+    });
+
+    detail.querySelectorAll('[data-sync-resolve]').forEach(button => {
+      button.onclick = () => {
+        const id = button.dataset.syncResolve;
+        syncOverrides[id] = button.dataset.resolution;
+        syncApplyError = '';
+        renderSyncPlan();
+      };
+    });
+
+    const localAll = detail.querySelector('#sync-all-local');
+    if (localAll) localAll.onclick = () => {
+      for (const change of syncConflicts()) syncOverrides[change.id] = 'local';
+      syncApplyError = '';
+      renderSyncPlan();
+    };
+
+    const remoteAll = detail.querySelector('#sync-all-remote');
+    if (remoteAll) remoteAll.onclick = () => {
+      for (const change of syncConflicts()) syncOverrides[change.id] = 'remote';
+      syncApplyError = '';
+      renderSyncPlan();
+    };
+
+    const clear = detail.querySelector('#sync-clear-resolutions');
+    if (clear) clear.onclick = () => {
+      syncOverrides = {};
+      syncApplyError = '';
+      renderSyncPlan();
+    };
+
+    const recalc = detail.querySelector('#sync-recalculate');
+    if (recalc) recalc.onclick = () => showSyncPlan();
+
+    const apply = detail.querySelector('#apply-sync');
+    if (apply) apply.onclick = () => applySync();
+  }
+
+  function renderSyncPlan() {
+    const plan = syncPlanState;
+    if (!plan) return;
+
+    const changes = syncAllChanges(plan);
+    const conflicts = syncConflicts(plan);
+    const unresolved = unresolvedSyncConflicts(plan);
+    const regular = changes.filter(change => change.action !== 'conflict');
+    const resolved = conflicts.length - unresolved.length;
+
+    const conflictSection = conflicts.length ? `
+      <div class="sync-conflict-toolbar">
+        <div>
+          <b>${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'}</b>
+          <small>${resolved} resolved · ${unresolved.length} remaining</small>
+        </div>
+        <div class="sync-bulk-actions">
+          <button type="button" id="sync-all-local">Keep all local</button>
+          <button type="button" id="sync-all-remote">Take all GitLab</button>
+          <button type="button" id="sync-clear-resolutions"${resolved ? '' : ' disabled'}>Clear</button>
+        </div>
+      </div>
+      <div class="sync-conflicts">${conflicts.map(renderSyncConflict).join('')}</div>` : '';
+
+    const regularSection = regular.length ? `
+      <div class="sync-section-title">Other changes <span>${regular.length}</span></div>
+      <div class="sync-list">${regular.map(renderRegularSyncChange).join('')}</div>` : '';
+
+    const applyDisabled = unresolved.length > 0;
+    const applyLabel = unresolved.length
+      ? `Resolve ${unresolved.length} conflict${unresolved.length === 1 ? '' : 's'} to apply`
+      : `Apply ${changes.length} change${changes.length === 1 ? '' : 's'}`;
+
+    detail.innerHTML = `
+      <span class="kind">sync</span>
+      <h2>GitLab reconciliation</h2>
+      <div class="sync-plan-meta">
+        <span>${escapeHtml(plan.remote || 'GitLab')}</span>
+        <span>revision ${plan.revision}</span>
+        <button type="button" id="sync-recalculate">Recalculate</button>
+      </div>
+      <div class="sync-summary-grid">
+        <div><b>${changes.length}</b><span>changes</span></div>
+        <div class="${conflicts.length ? 'attention' : ''}"><b>${conflicts.length}</b><span>conflicts</span></div>
+        <div class="${unresolved.length ? 'attention' : 'ok'}"><b>${unresolved.length}</b><span>unresolved</span></div>
+      </div>
+      ${conflictSection}
+      ${regularSection}
+      ${!changes.length ? '<div class="description empty">Local Markdown and GitLab are already synchronized.</div>' : ''}
+      ${syncApplyError ? `<div class="sync-apply-error">${escapeHtml(syncApplyError)}</div>` : ''}
+      ${changes.length ? `
+        <div class="sync-apply-bar">
+          <div>
+            ${unresolved.length
+              ? `<b>Decisions required</b><small>Every conflict must be resolved before apply.</small>`
+              : `<b>Ready to synchronize</b><small>${resolved ? `${resolved} conflict decision${resolved===1?'':'s'} will be applied.` : 'No conflicts require a decision.'}</small>`}
+          </div>
+          <button type="button" class="primary-action" id="apply-sync"${applyDisabled ? ' disabled' : ''}>${escapeHtml(applyLabel)}</button>
+        </div>` : ''}
+    `;
+
+    wireSyncPlanActions();
+  }
+
   async function showSyncPlan() {
     drawer.classList.add('open');
-    detail.innerHTML='<span class="kind">sync</span><h2>GitLab sync plan</h2><div class="description loading">Calculating three-way diff…</div>';
+    syncPlanState = null;
+    syncOverrides = {};
+    syncExpanded = {};
+    syncApplyError = '';
+    detail.innerHTML='<span class="kind">sync</span><h2>GitLab reconciliation</h2><div class="description loading">Calculating three-way diff…</div>';
     try {
       const response = await apiFetch('/api/v1/sync/plan', {
         method: 'POST',
@@ -987,39 +1243,62 @@
         body: '{}',
       });
       if (!response.ok) throw new Error(`sync plan HTTP ${response.status}: ${await response.text()}`);
-      const plan = await response.json();
-      const changes = [...(plan.milestones || []), ...(plan.plan?.changes || [])]
-        .filter(change => change.action !== 'noop');
-      const rows = changes.length ? changes.map(change => `
-        <div class="sync-change ${escapeAttr(change.action)}">
-          <span class="sync-symbol">${escapeHtml(actionSymbol(change.action))}</span>
-          <div><b>${escapeHtml(change.title)}</b><small>${escapeHtml(change.kind)} · ${escapeHtml(change.action)}${change.fields?.length ? ' · '+escapeHtml(change.fields.join(', ')) : ''}</small></div>
-        </div>`).join('') : '<div class="description empty">No changes.</div>';
-      detail.innerHTML=`<span class="kind">sync</span><h2>GitLab sync plan</h2>
-        <div class="sync-summary">${changes.length} change(s) · revision ${plan.revision}</div>
-        <div class="sync-list">${rows}</div>
-        ${changes.length ? '<button class="remote" id="apply-sync">Apply plan</button>' : ''}`;
-      const apply=document.querySelector('#apply-sync');
-      if(apply) apply.onclick=()=>applySync(plan.revision);
+      syncPlanState = await response.json();
+      for (const conflict of syncConflicts(syncPlanState)) {
+        syncExpanded[conflict.id] = true;
+      }
+      renderSyncPlan();
     } catch(error) {
-      detail.innerHTML=`<span class="kind">sync</span><h2>GitLab sync plan</h2><div class="description error">${escapeHtml(error.message)}</div>`;
+      detail.innerHTML=`<span class="kind">sync</span><h2>GitLab reconciliation</h2><div class="description error">${escapeHtml(error.message)}</div>`;
     }
   }
 
-  async function applySync(revision) {
-    const button=document.querySelector('#apply-sync');
-    if(button){button.disabled=true;button.textContent='Starting…';}
+  function syncApplyPayload() {
+    if (!syncPlanState) return null;
+    return {
+      remote: syncPlanState.remote,
+      conflictPolicy: 'fail',
+      conflictOverrides: {...syncOverrides},
+    };
+  }
+
+  async function applySync() {
+    if (!syncPlanState) return;
+    const unresolved = unresolvedSyncConflicts();
+    if (unresolved.length) {
+      syncApplyError = `${unresolved.length} conflict(s) still require a decision.`;
+      renderSyncPlan();
+      return;
+    }
+
+    const button = detail.querySelector('#apply-sync');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Starting…';
+    }
+    syncApplyError = '';
+
     try {
-      const response=await apiFetch('/api/v1/sync/apply',{
+      const response = await apiFetch('/api/v1/sync/apply', {
         method:'POST',
-        headers:{'Content-Type':'application/json','If-Match':`"${revision}"`},
-        body:JSON.stringify({conflictPolicy:'fail'})
+        headers:{
+          'Content-Type':'application/json',
+          'If-Match':`"${syncPlanState.revision}"`,
+        },
+        body:JSON.stringify(syncApplyPayload()),
       });
-      if(!response.ok) throw new Error(`sync apply HTTP ${response.status}: ${await response.text()}`);
-      const op=await response.json();
+      if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          throw new Error(`Portfolio changed since this plan was calculated (current revision ${problem.currentRevision ?? '?'}). Recalculate before applying.`);
+        }
+        throw new Error(problem.detail || `sync apply HTTP ${response.status}`);
+      }
+      const op = await response.json();
       await showOperation(op.id);
     } catch(error) {
-      detail.innerHTML+=`<div class="description error">${escapeHtml(error.message)}</div>`;
+      syncApplyError = error.message;
+      renderSyncPlan();
     }
   }
 
@@ -1128,55 +1407,363 @@
       .sort((a,b) => a.localeCompare(b, undefined, {sensitivity:'base'}));
   }
 
+  function projectDTO(projectID) {
+    return (portfolioData.projects || []).find(project => project.id === projectID) || null;
+  }
+
   function projectName(projectID) {
-    return (portfolioData.projects || []).find(project => project.id === projectID)?.name || projectID || '';
+    return projectDTO(projectID)?.name || projectID || '';
+  }
+
+  function milestoneDTO(ref) {
+    if (!ref) return null;
+    const normalized = String(ref).trim().toLowerCase();
+    return (portfolioData.milestones || []).find(milestone =>
+      [milestone.id, milestone.slug, milestone.title]
+        .filter(Boolean)
+        .some(candidate => String(candidate).trim().toLowerCase() === normalized)
+    ) || null;
   }
 
   function milestoneName(ref) {
     if (!ref) return '';
-    const normalized = String(ref).trim().toLowerCase();
-    const found = (portfolioData.milestones || []).find(milestone =>
-      [milestone.id, milestone.slug, milestone.title]
-        .filter(Boolean)
-        .some(candidate => String(candidate).trim().toLowerCase() === normalized)
-    );
-    return found?.title || ref;
+    return milestoneDTO(ref)?.title || ref;
   }
 
-  function tableFilterOptions(items) {
-    return {
-      projects: (portfolioData.projects || []).slice().sort((a,b)=>a.name.localeCompare(b.name)),
-      statuses: uniqueValues(items, item => item.status),
-      states: uniqueValues(items, item => item.state),
-      milestones: uniqueValues(items, item => item.milestone),
-      labels: uniqueValues(items, item => item.labels || []),
-      assignees: uniqueValues(items, item => item.assignees || []),
-    };
+  function milestoneKey(ref) {
+    if (!String(ref || '').trim()) return '__none__';
+    return milestoneDTO(ref)?.id || String(ref).trim();
   }
 
-  function matchesTableFilters(item) {
+  function matchesSearch(item) {
     const q = search.value.trim().toLowerCase();
-    if (q) {
-      const haystack = [
-        item.title,
-        item.project,
-        projectName(item.project),
-        item.status,
-        item.state,
-        item.milestone,
-        milestoneName(item.milestone),
-        ...(item.labels || []),
-        ...(item.assignees || []),
-      ].filter(Boolean).join(' ').toLowerCase();
-      if (!haystack.includes(q)) return false;
+    if (!q) return true;
+    return [
+      item.title,
+      item.project,
+      projectName(item.project),
+      item.status,
+      item.state,
+      item.milestone,
+      milestoneName(item.milestone),
+      ...(item.labels || []),
+      ...(item.assignees || []),
+    ].filter(Boolean).join(' ').toLowerCase().includes(q);
+  }
+
+  function facetMatches(item, facet, value) {
+    if (value === '__none__') {
+      if (facet === 'milestone') return !String(item.milestone || '').trim();
+      if (facet === 'assignee') return !(item.assignees || []).length;
     }
-    if (tableFilters.project && item.project !== tableFilters.project) return false;
-    if (tableFilters.status && item.status !== tableFilters.status) return false;
-    if (tableFilters.state && item.state !== tableFilters.state) return false;
-    if (tableFilters.milestone && item.milestone !== tableFilters.milestone) return false;
-    if (tableFilters.label && !(item.labels || []).includes(tableFilters.label)) return false;
-    if (tableFilters.assignee && !(item.assignees || []).includes(tableFilters.assignee)) return false;
+    switch (facet) {
+      case 'project': return item.project === value;
+      case 'status': return item.status === value;
+      case 'state': return item.state === value;
+      case 'milestone': return milestoneKey(item.milestone) === value;
+      case 'assignee': return (item.assignees || []).includes(value);
+      case 'labels': return (item.labels || []).includes(value);
+      default: return true;
+    }
+  }
+
+  function matchesTableFilters(item, excludeFacet='') {
+    if (!matchesSearch(item)) return false;
+    if (currentView === 'issues') {
+      if (excludeFacet !== 'project' && tableFilters.project && !facetMatches(item, 'project', tableFilters.project)) return false;
+      if (excludeFacet !== 'status' && tableFilters.status && !facetMatches(item, 'status', tableFilters.status)) return false;
+    }
+    if (excludeFacet !== 'state' && tableFilters.state && !facetMatches(item, 'state', tableFilters.state)) return false;
+    if (excludeFacet !== 'milestone' && tableFilters.milestone && !facetMatches(item, 'milestone', tableFilters.milestone)) return false;
+    if (excludeFacet !== 'assignee' && tableFilters.assignee && !facetMatches(item, 'assignee', tableFilters.assignee)) return false;
+    if (excludeFacet !== 'labels' && tableFilters.labels.length) {
+      const labels = item.labels || [];
+      if (!tableFilters.labels.every(label => labels.includes(label))) return false;
+    }
     return true;
+  }
+
+  function facetLabel(facet, value) {
+    if (value === '__none__') return facet === 'milestone' ? 'No milestone' : 'Unassigned';
+    switch (facet) {
+      case 'project': return projectName(value);
+      case 'milestone': return milestoneName(value);
+      default: return value;
+    }
+  }
+
+  function facetMeta(facet, value) {
+    if (value === '__none__') return '';
+    if (facet === 'project') {
+      const project = projectDTO(value);
+      return project?.gitlabPath || value;
+    }
+    if (facet === 'milestone') {
+      const milestone = milestoneDTO(value);
+      if (!milestone) return '';
+      return [
+        milestone.dueDate ? `Due ${milestone.dueDate}` : '',
+        milestone.state || '',
+      ].filter(Boolean).join(' · ');
+    }
+    return '';
+  }
+
+  function facetIsSelected(facet, value) {
+    if (facet === 'labels') return tableFilters.labels.includes(value);
+    return tableFilters[facet] === value;
+  }
+
+  function facetCandidates(facet) {
+    let base = tableItems().filter(item => matchesTableFilters(item, facet));
+
+    // Label counts represent the result of ADDING the candidate to the current
+    // AND-selection, so keep already-selected labels in the counting base.
+    if (facet === 'labels' && tableFilters.labels.length) {
+      base = base.filter(item => tableFilters.labels.every(label => (item.labels || []).includes(label)));
+    }
+
+    const counts = new Map();
+    const add = value => {
+      value = String(value || '').trim();
+      if (!value) return;
+      counts.set(value, (counts.get(value) || 0) + 1);
+    };
+
+    for (const item of base) {
+      switch (facet) {
+        case 'project':
+          add(item.project);
+          break;
+        case 'milestone':
+          add(milestoneKey(item.milestone));
+          break;
+        case 'assignee':
+          if ((item.assignees || []).length) {
+            for (const assignee of new Set(item.assignees || [])) add(assignee);
+          } else {
+            add('__none__');
+          }
+          break;
+        case 'labels':
+          for (const label of new Set(item.labels || [])) add(label);
+          break;
+      }
+    }
+
+    // Preserve a selected value even when another facet temporarily drives its
+    // count to zero, so it can always be cleared from the combobox.
+    if (facet === 'labels') {
+      for (const label of tableFilters.labels) {
+        if (!counts.has(label)) counts.set(label, 0);
+      }
+    } else if (tableFilters[facet] && !counts.has(tableFilters[facet])) {
+      counts.set(tableFilters[facet], 0);
+    }
+
+    const q = String(tableComboboxSearch[facet] || '').trim().toLowerCase();
+    return [...counts.entries()]
+      .map(([value,count]) => ({
+        value,
+        label: facetLabel(facet, value),
+        meta: facetMeta(facet, value),
+        count,
+        selected: facetIsSelected(facet, value),
+      }))
+      .filter(candidate => {
+        if (!q) return true;
+        return [candidate.label, candidate.meta, candidate.value]
+          .filter(Boolean).join(' ').toLowerCase().includes(q);
+      })
+      .sort((a,b) => {
+        if (a.selected !== b.selected) return a.selected ? -1 : 1;
+        if (a.count !== b.count) return b.count - a.count;
+        return a.label.localeCompare(b.label, undefined, {sensitivity:'base'});
+      });
+  }
+
+  function facetOptionsHTML(facet) {
+    const all = facetCandidates(facet);
+    const visible = all.slice(0, 20);
+    const active = Math.max(0, Math.min(tableComboboxActive[facet] || 0, Math.max(visible.length - 1, 0)));
+    tableComboboxActive[facet] = active;
+
+    const options = visible.length ? visible.map((candidate,index) => `
+      <button
+        type="button"
+        class="facet-option ${candidate.selected?'selected':''} ${index===active?'active':''}"
+        role="option"
+        aria-selected="${candidate.selected?'true':'false'}"
+        data-facet-option="${escapeAttr(facet)}"
+        data-facet-value="${escapeAttr(candidate.value)}"
+      >
+        <span class="facet-option-check">${candidate.selected?'✓':''}</span>
+        <span class="facet-option-main">
+          <b>${escapeHtml(candidate.label)}</b>
+          ${candidate.meta?`<small>${escapeHtml(candidate.meta)}</small>`:''}
+        </span>
+        <span class="facet-count">${candidate.count}</span>
+      </button>`).join('')
+      : `<div class="facet-empty">No matching values</div>`;
+
+    const footer = all.length > 20
+      ? `<div class="facet-footer">20 of ${all.length} results · continue typing to narrow</div>`
+      : `<div class="facet-footer">${all.length} result${all.length===1?'':'s'}</div>`;
+
+    return options + footer;
+  }
+
+  function singleFacetCombobox(facet, label, placeholder) {
+    const selectedValue = tableFilters[facet];
+    const selectedLabel = selectedValue ? facetLabel(facet, selectedValue) : '';
+    const open = tableComboboxOpen === facet;
+    return `
+      <div class="facet-field">
+        <span class="facet-label">${escapeHtml(label)}</span>
+        <div class="facet-combobox ${open?'open':''}" data-facet="${escapeAttr(facet)}">
+          <button type="button" class="facet-trigger ${selectedValue?'has-value':''}" data-facet-open="${escapeAttr(facet)}" aria-expanded="${open?'true':'false'}">
+            <span>${selectedValue?escapeHtml(selectedLabel):escapeHtml(placeholder)}</span>
+            ${selectedValue
+              ? `<i data-facet-clear="${escapeAttr(facet)}" title="Clear">×</i>`
+              : '<i class="facet-chevron">⌄</i>'}
+          </button>
+          <div class="facet-popover" ${open?'':'hidden'}>
+            <div class="facet-search-wrap">
+              <span>⌕</span>
+              <input data-facet-search="${escapeAttr(facet)}" value="${escapeAttr(tableComboboxSearch[facet] || '')}" placeholder="Search ${escapeAttr(label.toLowerCase())}…" autocomplete="off">
+            </div>
+            <div class="facet-options" role="listbox">${facetOptionsHTML(facet)}</div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function labelsFacetCombobox() {
+    const facet = 'labels';
+    const open = tableComboboxOpen === facet;
+    const chips = tableFilters.labels.map(label => `
+      <button type="button" class="facet-chip" data-label-remove="${escapeAttr(label)}">
+        ${escapeHtml(label)} <span>×</span>
+      </button>`).join('');
+
+    return `
+      <div class="facet-field facet-field-labels">
+        <span class="facet-label">Labels <small>all selected</small></span>
+        <div class="facet-combobox multi ${open?'open':''}" data-facet="labels">
+          <div class="facet-multi-control" data-facet-open="labels">
+            <div class="facet-chips">${chips}</div>
+            <input
+              data-facet-search="labels"
+              value="${escapeAttr(tableComboboxSearch.labels || '')}"
+              placeholder="${tableFilters.labels.length?'Add label…':'Search labels…'}"
+              autocomplete="off"
+            >
+          </div>
+          <div class="facet-popover" ${open?'':'hidden'}>
+            <div class="facet-options" role="listbox">${facetOptionsHTML('labels')}</div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function smallFacetSelect(facet, label, values) {
+    const base = tableItems().filter(item => matchesTableFilters(item, facet));
+    const options = values.map(value => ({
+      value,
+      count: base.filter(item => facetMatches(item, facet, value)).length,
+    })).filter(option => option.count > 0 || tableFilters[facet] === option.value);
+
+    return `<label class="compact-filter">${escapeHtml(label)}
+      <select data-table-filter="${escapeAttr(facet)}">
+        <option value="">All</option>
+        ${options.map(option => `<option value="${escapeAttr(option.value)}"${option.value===tableFilters[facet]?' selected':''}>${escapeHtml(option.value)} · ${option.count}</option>`).join('')}
+      </select>
+    </label>`;
+  }
+
+  function wireFacetOptionButtons(container) {
+    if (!container) return;
+    container.querySelectorAll('[data-facet-option]').forEach(option => {
+      option.onclick = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        applyFacetSelection(option.dataset.facetOption, option.dataset.facetValue);
+      };
+    });
+  }
+
+  function refreshFacetDropdown(facet) {
+    const container = workItemsShell.querySelector(`.facet-combobox[data-facet="${CSS.escape(facet)}"]`);
+    if (!container) return;
+    const options = container.querySelector('.facet-options');
+    if (options) options.innerHTML = facetOptionsHTML(facet);
+    wireFacetOptionButtons(container);
+  }
+
+  function closeFacetCombobox() {
+    if (!tableComboboxOpen) return;
+    tableComboboxOpen = '';
+    workItemsShell.querySelectorAll('.facet-combobox.open').forEach(combo => combo.classList.remove('open'));
+    workItemsShell.querySelectorAll('.facet-popover').forEach(popover => popover.hidden = true);
+  }
+
+  function openFacetCombobox(facet) {
+    tableComboboxOpen = facet;
+    tableComboboxActive[facet] = 0;
+    workItemsShell.querySelectorAll('.facet-combobox').forEach(combo => {
+      const open = combo.dataset.facet === facet;
+      combo.classList.toggle('open', open);
+      const popover = combo.querySelector('.facet-popover');
+      if (popover) popover.hidden = !open;
+    });
+    refreshFacetDropdown(facet);
+    const input = workItemsShell.querySelector(`[data-facet-search="${CSS.escape(facet)}"]`);
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  function applyFacetSelection(facet, value) {
+    if (facet === 'labels') {
+      tableFilters.labels = tableFilters.labels.includes(value)
+        ? tableFilters.labels.filter(label => label !== value)
+        : [...tableFilters.labels, value];
+      tableComboboxSearch.labels = '';
+      tableComboboxActive.labels = 0;
+      tableComboboxOpen = 'labels';
+    } else {
+      tableFilters[facet] = value;
+      tableComboboxOpen = '';
+      tableComboboxSearch[facet] = '';
+    }
+    renderWorkItemsTable();
+    if (facet === 'labels') {
+      setTimeout(() => openFacetCombobox('labels'), 0);
+    }
+  }
+
+  function handleFacetKeydown(event, facet) {
+    const candidates = facetCandidates(facet).slice(0,20);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeFacetCombobox();
+      return;
+    }
+    if (!candidates.length) return;
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      tableComboboxActive[facet] = (tableComboboxActive[facet] + delta + candidates.length) % candidates.length;
+      refreshFacetDropdown(facet);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const candidate = candidates[tableComboboxActive[facet] || 0];
+      if (candidate) applyFacetSelection(facet, candidate.value);
+    }
   }
 
   function sortTableItems(items) {
@@ -1201,42 +1788,42 @@
     });
   }
 
-  function filterSelect(id, label, values, selectedValue, formatter=(value)=>value) {
-    const options = [`<option value="">All</option>`]
-      .concat(values.map(value => {
-        const actual = typeof value === 'object' ? value.id : value;
-        const text = typeof value === 'object' ? `${value.name} (${value.id})` : formatter(value);
-        return `<option value="${escapeAttr(actual)}"${actual===selectedValue?' selected':''}>${escapeHtml(text)}</option>`;
-      }))
-      .join('');
-    return `<label>${escapeHtml(label)}<select data-table-filter="${id}">${options}</select></label>`;
-  }
-
   function sortIndicator(key) {
     if (tableFilters.sort !== key) return '';
     return tableFilters.direction === 'asc' ? ' ↑' : ' ↓';
   }
 
+  function activeTableFilterCount() {
+    return [
+      currentView === 'issues' ? tableFilters.project : '',
+      currentView === 'issues' ? tableFilters.status : '',
+      tableFilters.state,
+      tableFilters.milestone,
+      tableFilters.assignee,
+      ...tableFilters.labels,
+    ].filter(Boolean).length;
+  }
+
   function renderWorkItemsTable() {
     const kind = currentView === 'issues' ? 'issue' : 'epic';
     const items = tableItems();
-    const options = tableFilterOptions(items);
-    const visible = sortTableItems(items.filter(matchesTableFilters));
-    const activeFilters = Object.entries(tableFilters)
-      .filter(([key,value]) => !['sort','direction'].includes(key) && value)
-      .length;
+    const visible = sortTableItems(items.filter(item => matchesTableFilters(item)));
+    const activeFilters = activeTableFilterCount();
+
+    const statuses = uniqueValues(items, item => item.status);
+    const states = uniqueValues(items, item => item.state);
 
     const filters = [
       currentView === 'issues'
-        ? filterSelect('project', 'Project', options.projects, tableFilters.project)
+        ? singleFacetCombobox('project', 'Project', 'All projects')
         : '',
       currentView === 'issues'
-        ? filterSelect('status', 'Status', options.statuses, tableFilters.status)
+        ? smallFacetSelect('status', 'Status', statuses)
         : '',
-      filterSelect('state', 'State', options.states, tableFilters.state),
-      filterSelect('milestone', 'Milestone', options.milestones, tableFilters.milestone, milestoneName),
-      filterSelect('label', 'Label', options.labels, tableFilters.label),
-      filterSelect('assignee', 'Assignee', options.assignees, tableFilters.assignee),
+      smallFacetSelect('state', 'State', states),
+      singleFacetCombobox('milestone', 'Milestone', 'All milestones'),
+      labelsFacetCombobox(),
+      singleFacetCombobox('assignee', 'Assignee', 'All assignees'),
     ].filter(Boolean).join('');
 
     const rows = visible.length ? visible.map(item => {
@@ -1291,9 +1878,68 @@
       };
     });
 
+    workItemsShell.querySelectorAll('[data-facet-open]').forEach(trigger => {
+      trigger.onclick = event => {
+        const facet = trigger.dataset.facetOpen;
+        if (event.target.closest('[data-facet-clear]') || event.target.closest('[data-label-remove]')) return;
+        // The multi-label search input opens on focus. Do not immediately
+        // toggle it closed again when that click bubbles through the control.
+        if (event.target.closest('[data-facet-search]')) {
+          if (tableComboboxOpen !== facet) openFacetCombobox(facet);
+          return;
+        }
+        if (tableComboboxOpen === facet) closeFacetCombobox();
+        else openFacetCombobox(facet);
+      };
+    });
+
+    workItemsShell.querySelectorAll('[data-facet-search]').forEach(input => {
+      input.onfocus = () => {
+        const facet = input.dataset.facetSearch;
+        if (tableComboboxOpen !== facet) openFacetCombobox(facet);
+      };
+      input.oninput = () => {
+        const facet = input.dataset.facetSearch;
+        tableComboboxSearch[facet] = input.value;
+        tableComboboxActive[facet] = 0;
+        refreshFacetDropdown(facet);
+      };
+      input.onkeydown = event => handleFacetKeydown(event, input.dataset.facetSearch);
+    });
+
+    workItemsShell.querySelectorAll('.facet-combobox').forEach(wireFacetOptionButtons);
+
+    workItemsShell.querySelectorAll('[data-facet-clear]').forEach(clear => {
+      clear.onclick = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const facet = clear.dataset.facetClear;
+        tableFilters[facet] = '';
+        tableComboboxSearch[facet] = '';
+        tableComboboxOpen = '';
+        renderWorkItemsTable();
+      };
+    });
+
+    workItemsShell.querySelectorAll('[data-label-remove]').forEach(remove => {
+      remove.onclick = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        tableFilters.labels = tableFilters.labels.filter(label => label !== remove.dataset.labelRemove);
+        renderWorkItemsTable();
+      };
+    });
+
     const clear = workItemsShell.querySelector('#clear-table-filters');
     if (clear) clear.onclick = () => {
-      for (const key of ['project','status','state','milestone','label','assignee']) tableFilters[key] = '';
+      tableFilters.project = '';
+      tableFilters.status = '';
+      tableFilters.state = '';
+      tableFilters.milestone = '';
+      tableFilters.assignee = '';
+      tableFilters.labels = [];
+      tableComboboxOpen = '';
+      tableComboboxSearch = { project: '', milestone: '', labels: '', assignee: '' };
       renderWorkItemsTable();
     };
 
@@ -1329,6 +1975,14 @@
         }
       };
     });
+
+    if (tableComboboxOpen) {
+      const input = workItemsShell.querySelector(`[data-facet-search="${CSS.escape(tableComboboxOpen)}"]`);
+      if (input) setTimeout(() => {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }, 0);
+    }
   }
 
   async function loadMilestones() {
@@ -1451,6 +2105,11 @@
   }
 
   search.addEventListener('input',renderCurrentView);
+  document.addEventListener('click', event => {
+    if (currentView !== 'issues' && currentView !== 'epics') return;
+    if (event.target.closest('.facet-combobox')) return;
+    closeFacetCombobox();
+  });
   document.querySelector('#close').onclick=()=>{selected=null;showDetail(null);renderCurrentView()};
   document.querySelector('#fit').onclick=fit;
   document.querySelector('#create-item').onclick=()=>showCreateItem(currentView==='epics'?'epic':'issue');

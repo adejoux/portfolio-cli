@@ -2118,3 +2118,102 @@ support, `If-Match` concurrency and GitLab links.
 
 `+ Create` is contextual: it opens an Epic form while the Epics view is active,
 otherwise it defaults to Issue creation.
+
+
+### Searchable faceted filters for large portfolios
+
+The Issues/Epics views no longer use native dropdowns for high-cardinality
+fields.
+
+```text
+Project     searchable single-select combobox
+Milestone   searchable single-select combobox
+Labels      searchable multi-select combobox
+Assignee    searchable single-select combobox
+Status      compact select (low cardinality)
+State       compact select (low cardinality)
+```
+
+Each combobox:
+
+```text
+- searches locally with no extra HTTP request
+- renders at most 20 matches at once
+- supports Arrow Up / Arrow Down / Enter / Escape
+- shows the number of work items matching each candidate
+- keeps the selected value visible even when its current facet count is zero
+```
+
+Project results include the GitLab project path. Milestone results include due
+date and state when available. `No milestone` and `Unassigned` are first-class
+facet values when they exist in the current portfolio.
+
+Facet counts are dynamic: each candidate is counted after applying the global
+text search and every other active filter. The implementation aggregates each
+facet in one pass over the current work-item set instead of scanning the full
+portfolio once per candidate, which keeps the UI usable with hundreds or
+thousands of projects/labels.
+
+Labels are multi-select and use **AND semantics**. For example:
+
+```text
+Labels = backend + oauth
+```
+
+means that a work item must contain both labels. The number shown beside a
+candidate label represents the result count that would remain after adding that
+label to the current selection.
+
+Milestone references are canonicalized to the local milestone ID before
+faceting, so work items that reference the same milestone by ID, slug, or title
+do not appear as duplicate filter values.
+
+
+### Interactive sync conflict reconciliation
+
+The web sync drawer now exposes the three-way reconciliation result instead of
+showing conflicts as an opaque list.
+
+For every `conflict` returned by `/api/v1/sync/plan`, the UI displays the
+managed fields side by side:
+
+```text
+                         LOCAL                    GITLAB
+Title                    OAuth v2                 OAuth callback
+Labels                   auth, backend            auth, security
+Description              rendered Markdown       rendered Markdown
+```
+
+Each conflict must be resolved explicitly with one of:
+
+```text
+Keep local   -> conflictOverrides[id] = "local"
+Take GitLab  -> conflictOverrides[id] = "remote"
+```
+
+The apply request remains conservative:
+
+```json
+{
+  "remote": "gitlab-main",
+  "conflictPolicy": "fail",
+  "conflictOverrides": {
+    "iss_foo": "local",
+    "epc_bar": "remote",
+    "mil_release": "local"
+  }
+}
+```
+
+`Apply` is disabled while at least one conflict is unresolved. Bulk actions
+(`Keep all local`, `Take all GitLab`, `Clear`) are provided for large plans.
+
+The drawer also shows non-conflicting updates/pulls/creates/blocked changes and
+allows expanding their field diffs for inspection. Missing-baseline conflicts
+remain explicitly resolvable even when the current managed fields happen to be
+identical.
+
+Conflict choices are plan-scoped. `Recalculate` fetches a fresh plan and clears
+all previous decisions. `If-Match` still protects apply from editor changes
+that occur after the plan was calculated; a stale plan returns HTTP 409 and the
+UI asks the user to recalculate.

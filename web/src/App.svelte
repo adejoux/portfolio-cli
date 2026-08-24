@@ -8,6 +8,7 @@
   } from '@xyflow/svelte';
   import '@xyflow/svelte/dist/style.css';
   import { renderMarkdown } from './markdown.js';
+  import FacetCombobox from './FacetCombobox.svelte';
 
   let nodes = $state.raw([]);
   let edges = $state.raw([]);
@@ -20,7 +21,7 @@
     status: '',
     state: '',
     milestone: '',
-    label: '',
+    labels: [],
     assignee: '',
     sort: 'updatedAt',
     direction: 'desc',
@@ -46,6 +47,8 @@
   let importError = $state('');
   let panel = $state('node');
   let syncPlan = $state(null);
+  let syncOverrides = $state({});
+  let syncExpanded = $state({});
   let operations = $state.raw([]);
   let activeOperation = $state(null);
   let panelError = $state('');
@@ -159,19 +162,32 @@
       : (portfolioData.epics ?? []);
   }
 
+  function projectDTO(projectID) {
+    return (portfolioData.projects ?? []).find((project) => project.id === projectID) ?? null;
+  }
+
   function projectName(projectID) {
-    return (portfolioData.projects ?? []).find((project) => project.id === projectID)?.name || projectID || '';
+    return projectDTO(projectID)?.name || projectID || '';
+  }
+
+  function milestoneDTO(ref) {
+    if (!ref) return null;
+    const normalized = String(ref).trim().toLowerCase();
+    return (portfolioData.milestones ?? []).find((candidate) =>
+      [candidate.id, candidate.slug, candidate.title]
+        .filter(Boolean)
+        .some((value) => String(value).trim().toLowerCase() === normalized)
+    ) ?? null;
   }
 
   function milestoneName(ref) {
     if (!ref) return '';
-    const normalized = String(ref).trim().toLowerCase();
-    const milestone = (portfolioData.milestones ?? []).find((candidate) =>
-      [candidate.id, candidate.slug, candidate.title]
-        .filter(Boolean)
-        .some((value) => String(value).trim().toLowerCase() === normalized)
-    );
-    return milestone?.title || ref;
+    return milestoneDTO(ref)?.title || ref;
+  }
+
+  function milestoneKey(ref) {
+    if (!String(ref || '').trim()) return '__none__';
+    return milestoneDTO(ref)?.id || String(ref).trim();
   }
 
   function uniqueTableValues(items, getter) {
@@ -186,44 +202,147 @@
     return [...values].sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}));
   }
 
-  function tableFilterOptions() {
-    const items = tableItems();
-    return {
-      projects: (portfolioData.projects ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)),
-      statuses: uniqueTableValues(items, (item) => item.status),
-      states: uniqueTableValues(items, (item) => item.state),
-      milestones: uniqueTableValues(items, (item) => item.milestone),
-      labels: uniqueTableValues(items, (item) => item.labels ?? []),
-      assignees: uniqueTableValues(items, (item) => item.assignees ?? []),
-    };
+  function matchesSearch(item) {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return true;
+    return [
+      item.title,
+      item.project,
+      projectName(item.project),
+      item.status,
+      item.state,
+      item.milestone,
+      milestoneName(item.milestone),
+      ...(item.labels ?? []),
+      ...(item.assignees ?? []),
+    ].filter(Boolean).join(' ').toLowerCase().includes(needle);
   }
 
-  function matchesTableFilters(item) {
-    const q = query.trim().toLowerCase();
-    if (q) {
-      const haystack = [
-        item.title,
-        item.project,
-        projectName(item.project),
-        item.status,
-        item.state,
-        item.milestone,
-        milestoneName(item.milestone),
-        ...(item.labels ?? []),
-        ...(item.assignees ?? []),
-      ].filter(Boolean).join(' ').toLowerCase();
-      if (!haystack.includes(q)) return false;
+  function facetMatches(item, facet, value) {
+    if (value === '__none__') {
+      if (facet === 'milestone') return !String(item.milestone || '').trim();
+      if (facet === 'assignee') return !(item.assignees ?? []).length;
     }
+    switch (facet) {
+      case 'project': return item.project === value;
+      case 'status': return item.status === value;
+      case 'state': return item.state === value;
+      case 'milestone': return milestoneKey(item.milestone) === value;
+      case 'assignee': return (item.assignees ?? []).includes(value);
+      case 'labels': return (item.labels ?? []).includes(value);
+      default: return true;
+    }
+  }
+
+  function matchesTableFilters(item, excludeFacet = '') {
+    if (!matchesSearch(item)) return false;
 
     if (currentView === 'issues') {
-      if (tableFilters.project && item.project !== tableFilters.project) return false;
-      if (tableFilters.status && item.status !== tableFilters.status) return false;
+      if (excludeFacet !== 'project' && tableFilters.project && !facetMatches(item, 'project', tableFilters.project)) return false;
+      if (excludeFacet !== 'status' && tableFilters.status && !facetMatches(item, 'status', tableFilters.status)) return false;
     }
-    if (tableFilters.state && item.state !== tableFilters.state) return false;
-    if (tableFilters.milestone && item.milestone !== tableFilters.milestone) return false;
-    if (tableFilters.label && !(item.labels ?? []).includes(tableFilters.label)) return false;
-    if (tableFilters.assignee && !(item.assignees ?? []).includes(tableFilters.assignee)) return false;
+    if (excludeFacet !== 'state' && tableFilters.state && !facetMatches(item, 'state', tableFilters.state)) return false;
+    if (excludeFacet !== 'milestone' && tableFilters.milestone && !facetMatches(item, 'milestone', tableFilters.milestone)) return false;
+    if (excludeFacet !== 'assignee' && tableFilters.assignee && !facetMatches(item, 'assignee', tableFilters.assignee)) return false;
+    if (excludeFacet !== 'labels' && tableFilters.labels.length) {
+      const labels = item.labels ?? [];
+      if (!tableFilters.labels.every((label) => labels.includes(label))) return false;
+    }
     return true;
+  }
+
+  function facetLabel(facet, value) {
+    if (value === '__none__') return facet === 'milestone' ? 'No milestone' : 'Unassigned';
+    if (facet === 'project') return projectName(value);
+    if (facet === 'milestone') return milestoneName(value);
+    return value;
+  }
+
+  function facetMeta(facet, value) {
+    if (value === '__none__') return '';
+    if (facet === 'project') {
+      const project = projectDTO(value);
+      return project?.gitlabPath || value;
+    }
+    if (facet === 'milestone') {
+      const milestone = milestoneDTO(value);
+      if (!milestone) return '';
+      return [
+        milestone.dueDate ? `Due ${milestone.dueDate}` : '',
+        milestone.state || '',
+      ].filter(Boolean).join(' · ');
+    }
+    return '';
+  }
+
+  function facetOptions(facet) {
+    let base = tableItems().filter((item) => matchesTableFilters(item, facet));
+
+    // Label counts model the result of ADDING another label to the existing
+    // AND-selection, instead of ignoring selected labels while counting.
+    if (facet === 'labels' && tableFilters.labels.length) {
+      base = base.filter((item) =>
+        tableFilters.labels.every((label) => (item.labels ?? []).includes(label))
+      );
+    }
+
+    const counts = new Map();
+    const add = (rawValue) => {
+      const value = String(rawValue || '').trim();
+      if (!value) return;
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    };
+
+    for (const item of base) {
+      if (facet === 'project') {
+        add(item.project);
+      } else if (facet === 'milestone') {
+        add(milestoneKey(item.milestone));
+      } else if (facet === 'assignee') {
+        if ((item.assignees ?? []).length) {
+          for (const assignee of new Set(item.assignees ?? [])) add(assignee);
+        } else {
+          add('__none__');
+        }
+      } else if (facet === 'labels') {
+        for (const label of new Set(item.labels ?? [])) add(label);
+      }
+    }
+
+    if (facet === 'labels') {
+      for (const selected of tableFilters.labels) {
+        if (!counts.has(selected)) counts.set(selected, 0);
+      }
+    } else if (tableFilters[facet] && !counts.has(tableFilters[facet])) {
+      counts.set(tableFilters[facet], 0);
+    }
+
+    return [...counts.entries()]
+      .map(([value, count]) => ({
+        value,
+        label: facetLabel(facet, value),
+        meta: facetMeta(facet, value),
+        count,
+        selected: facet === 'labels'
+          ? tableFilters.labels.includes(value)
+          : tableFilters[facet] === value,
+      }))
+      .sort((a, b) => {
+        if (a.selected !== b.selected) return a.selected ? -1 : 1;
+        if (a.count !== b.count) return b.count - a.count;
+        return a.label.localeCompare(b.label, undefined, {sensitivity: 'base'});
+      });
+  }
+
+  function smallFacetOptions(facet) {
+    const base = tableItems().filter((item) => matchesTableFilters(item, facet));
+    const values = uniqueTableValues(tableItems(), (item) => item[facet]);
+    return values
+      .map((value) => ({
+        value,
+        count: base.filter((item) => facetMatches(item, facet, value)).length,
+      }))
+      .filter((option) => option.count > 0 || tableFilters[facet] === option.value);
   }
 
   function tableSortValue(item, key) {
@@ -240,7 +359,7 @@
   function visibleTableItems() {
     const direction = tableFilters.direction === 'asc' ? 1 : -1;
     return tableItems()
-      .filter(matchesTableFilters)
+      .filter((item) => matchesTableFilters(item))
       .slice()
       .sort((a, b) => {
         const av = String(tableSortValue(a, tableFilters.sort)).toLowerCase();
@@ -252,11 +371,14 @@
   }
 
   function activeTableFilterCount() {
-    return ['project', 'status', 'state', 'milestone', 'label', 'assignee']
-      .filter((key) => {
-        if (currentView === 'epics' && (key === 'project' || key === 'status')) return false;
-        return !!tableFilters[key];
-      }).length;
+    return [
+      currentView === 'issues' ? tableFilters.project : '',
+      currentView === 'issues' ? tableFilters.status : '',
+      tableFilters.state,
+      tableFilters.milestone,
+      tableFilters.assignee,
+      ...tableFilters.labels,
+    ].filter(Boolean).length;
   }
 
   function clearTableFilters() {
@@ -264,7 +386,7 @@
     tableFilters.status = '';
     tableFilters.state = '';
     tableFilters.milestone = '';
-    tableFilters.label = '';
+    tableFilters.labels = [];
     tableFilters.assignee = '';
   }
 
@@ -690,10 +812,76 @@
     return ({ create: '+', update: '↑', pull: '↓', conflict: '!', blocked: '×', close: '−', noop: '=' })[action] ?? '·';
   }
 
+  function syncAllChanges() {
+    if (!syncPlan) return [];
+    return [...(syncPlan.milestones ?? []), ...(syncPlan.plan?.changes ?? [])]
+      .filter((change) => change.action !== 'noop');
+  }
+
+  function syncConflicts() {
+    return syncAllChanges().filter((change) => change.action === 'conflict');
+  }
+
+  function unresolvedSyncConflicts() {
+    return syncConflicts().filter((change) => !syncOverrides[change.id]);
+  }
+
+  function syncFieldLabel(field = '') {
+    return ({
+      title: 'Title',
+      description: 'Description',
+      state: 'State',
+      status: 'Status',
+      parent: 'Parent',
+      milestone: 'Milestone',
+      labels: 'Labels',
+      assignees: 'Assignees',
+      start_date: 'Start date',
+      due_date: 'Due date',
+      'sync baseline': 'Sync baseline',
+    })[field] ?? field.replaceAll('_', ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+  }
+
+  function syncStateDiffs(change) {
+    if (change.diffs?.length) return change.diffs;
+    return (change.fields ?? []).map((field) => ({
+      field,
+      local: field === 'sync baseline' ? 'Local state has no accepted baseline' : '',
+      remote: field === 'sync baseline' ? 'GitLab state has no accepted baseline' : '',
+    }));
+  }
+
+  function syncCommaValues(value) {
+    return String(value ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+  }
+
+  function setSyncResolution(id, resolution) {
+    syncOverrides = {...syncOverrides, [id]: resolution};
+    panelError = '';
+  }
+
+  function resolveAllSyncConflicts(resolution) {
+    const next = {...syncOverrides};
+    for (const change of syncConflicts()) next[change.id] = resolution;
+    syncOverrides = next;
+    panelError = '';
+  }
+
+  function clearSyncResolutions() {
+    syncOverrides = {};
+    panelError = '';
+  }
+
+  function toggleSyncConflict(id) {
+    syncExpanded = {...syncExpanded, [id]: syncExpanded[id] === false};
+  }
+
   async function showSyncPlan() {
     panel = 'sync';
     selected = null;
     syncPlan = null;
+    syncOverrides = {};
+    syncExpanded = {};
     panelError = '';
     try {
       const response = await apiFetch('/api/v1/sync/plan', {
@@ -703,13 +891,31 @@
       });
       if (!response.ok) throw new Error(`sync plan HTTP ${response.status}: ${await response.text()}`);
       syncPlan = await response.json();
+      const expanded = {};
+      for (const change of syncConflicts()) expanded[change.id] = true;
+      syncExpanded = expanded;
     } catch (error) {
       panelError = error.message;
     }
   }
 
+  function syncApplyPayload() {
+    if (!syncPlan) return null;
+    return {
+      remote: syncPlan.remote,
+      conflictPolicy: 'fail',
+      conflictOverrides: {...syncOverrides},
+    };
+  }
+
   async function applySync() {
     if (!syncPlan) return;
+    const unresolved = unresolvedSyncConflicts();
+    if (unresolved.length) {
+      panelError = `${unresolved.length} conflict(s) still require a decision.`;
+      return;
+    }
+
     panelError = '';
     try {
       const response = await apiFetch('/api/v1/sync/apply', {
@@ -718,9 +924,15 @@
           'Content-Type': 'application/json',
           'If-Match': `"${syncPlan.revision}"`,
         },
-        body: JSON.stringify({ conflictPolicy: 'fail' }),
+        body: JSON.stringify(syncApplyPayload()),
       });
-      if (!response.ok) throw new Error(`sync apply HTTP ${response.status}: ${await response.text()}`);
+      if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          throw new Error(`Portfolio changed since this plan was calculated (current revision ${problem.currentRevision ?? '?'}). Recalculate before applying.`);
+        }
+        throw new Error(problem.detail || `sync apply HTTP ${response.status}`);
+      }
       activeOperation = await response.json();
       panel = 'operation';
       pollOperation(activeOperation.id);
@@ -916,8 +1128,13 @@
         </SvelteFlow>
       </section>
     {:else if currentView === 'issues' || currentView === 'epics'}
-      {@const filterOptions = tableFilterOptions()}
       {@const visibleItems = visibleTableItems()}
+      {@const projectOptions = currentView === 'issues' ? facetOptions('project') : []}
+      {@const milestoneOptions = facetOptions('milestone')}
+      {@const labelOptions = facetOptions('labels')}
+      {@const assigneeOptions = facetOptions('assignee')}
+      {@const statusOptions = currentView === 'issues' ? smallFacetOptions('status') : []}
+      {@const stateOptions = smallFacetOptions('state')}
       <section class="work-items-view">
         <div class="work-items-shell">
           <div class="work-items-header">
@@ -934,55 +1151,58 @@
 
           <div class="work-items-filters">
             {#if currentView === 'issues'}
-              <label>Project
-                <select bind:value={tableFilters.project}>
-                  <option value="">All</option>
-                  {#each filterOptions.projects as project}
-                    <option value={project.id}>{project.name} ({project.id})</option>
-                  {/each}
-                </select>
-              </label>
-              <label>Status
+              <FacetCombobox
+                label="Project"
+                placeholder="All projects"
+                options={projectOptions}
+                value={tableFilters.project}
+                onchange={(value) => (tableFilters.project = value)}
+              />
+
+              <label class="compact-filter">Status
                 <select bind:value={tableFilters.status}>
                   <option value="">All</option>
-                  {#each filterOptions.statuses as status}
-                    <option value={status}>{status}</option>
+                  {#each statusOptions as option}
+                    <option value={option.value}>{option.value} · {option.count}</option>
                   {/each}
                 </select>
               </label>
             {/if}
-            <label>State
+
+            <label class="compact-filter">State
               <select bind:value={tableFilters.state}>
                 <option value="">All</option>
-                {#each filterOptions.states as state}
-                  <option value={state}>{state}</option>
+                {#each stateOptions as option}
+                  <option value={option.value}>{option.value} · {option.count}</option>
                 {/each}
               </select>
             </label>
-            <label>Milestone
-              <select bind:value={tableFilters.milestone}>
-                <option value="">All</option>
-                {#each filterOptions.milestones as milestone}
-                  <option value={milestone}>{milestoneName(milestone)}</option>
-                {/each}
-              </select>
-            </label>
-            <label>Label
-              <select bind:value={tableFilters.label}>
-                <option value="">All</option>
-                {#each filterOptions.labels as label}
-                  <option value={label}>{label}</option>
-                {/each}
-              </select>
-            </label>
-            <label>Assignee
-              <select bind:value={tableFilters.assignee}>
-                <option value="">All</option>
-                {#each filterOptions.assignees as assignee}
-                  <option value={assignee}>{assignee}</option>
-                {/each}
-              </select>
-            </label>
+
+            <FacetCombobox
+              label="Milestone"
+              placeholder="All milestones"
+              options={milestoneOptions}
+              value={tableFilters.milestone}
+              onchange={(value) => (tableFilters.milestone = value)}
+            />
+
+            <FacetCombobox
+              label="Labels"
+              hint="all selected"
+              placeholder="All labels"
+              options={labelOptions}
+              values={tableFilters.labels}
+              multi={true}
+              onchange={(values) => (tableFilters.labels = values)}
+            />
+
+            <FacetCombobox
+              label="Assignee"
+              placeholder="All assignees"
+              options={assigneeOptions}
+              value={tableFilters.assignee}
+              onchange={(value) => (tableFilters.assignee = value)}
+            />
           </div>
 
           <div class="work-items-table-wrap">
@@ -1387,29 +1607,192 @@
 
       {:else if panel === 'sync'}
         <div class="kind">sync</div>
-        <h2>GitLab sync plan</h2>
+        <h2>GitLab reconciliation</h2>
+
         {#if panelError}
-          <div class="description error">{panelError}</div>
-        {:else if !syncPlan}
-          <div class="description loading">Calculating three-way diff…</div>
+          <div class="sync-apply-error">{panelError}</div>
+        {/if}
+
+        {#if !syncPlan}
+          {#if !panelError}<div class="description loading">Calculating three-way diff…</div>{/if}
         {:else}
-          {@const changes = [...(syncPlan.milestones ?? []), ...(syncPlan.plan?.changes ?? [])].filter((change) => change.action !== 'noop')}
-          <div class="sync-summary">{changes.length} change(s) · revision {syncPlan.revision}</div>
-          <div class="sync-list">
-            {#each changes as change}
-              <div class="sync-change {change.action}">
-                <span class="sync-symbol">{actionSymbol(change.action)}</span>
-                <div>
-                  <b>{change.title}</b>
-                  <small>{change.kind} · {change.action}{change.fields?.length ? ` · ${change.fields.join(', ')}` : ''}</small>
-                </div>
-              </div>
-            {/each}
+          {@const changes = syncAllChanges()}
+          {@const conflicts = syncConflicts()}
+          {@const unresolved = unresolvedSyncConflicts()}
+          {@const resolvedCount = conflicts.length - unresolved.length}
+          {@const regularChanges = changes.filter((change) => change.action !== 'conflict')}
+
+          <div class="sync-plan-meta">
+            <span>{syncPlan.remote || 'GitLab'}</span>
+            <span>revision {syncPlan.revision}</span>
+            <button type="button" onclick={showSyncPlan}>Recalculate</button>
           </div>
-          {#if changes.length}
-            <button class="remote" onclick={applySync}>Apply plan</button>
+
+          <div class="sync-summary-grid">
+            <div><b>{changes.length}</b><span>changes</span></div>
+            <div class:attention={conflicts.length > 0}><b>{conflicts.length}</b><span>conflicts</span></div>
+            <div class:attention={unresolved.length > 0} class:ok={unresolved.length === 0}>
+              <b>{unresolved.length}</b><span>unresolved</span>
+            </div>
+          </div>
+
+          {#if conflicts.length}
+            <div class="sync-conflict-toolbar">
+              <div>
+                <b>{conflicts.length} conflict{conflicts.length === 1 ? '' : 's'}</b>
+                <small>{resolvedCount} resolved · {unresolved.length} remaining</small>
+              </div>
+              <div class="sync-bulk-actions">
+                <button type="button" onclick={() => resolveAllSyncConflicts('local')}>Keep all local</button>
+                <button type="button" onclick={() => resolveAllSyncConflicts('remote')}>Take all GitLab</button>
+                <button type="button" onclick={clearSyncResolutions} disabled={!resolvedCount}>Clear</button>
+              </div>
+            </div>
+
+            <div class="sync-conflicts">
+              {#each conflicts as change (change.id)}
+                {@const decision = syncOverrides[change.id] || ''}
+                {@const expanded = syncExpanded[change.id] !== false}
+                <section class="sync-conflict-card" class:unresolved={!decision} class:resolved={!!decision} class:local={decision === 'local'} class:remote={decision === 'remote'}>
+                  <button type="button" class="sync-conflict-head" onclick={() => toggleSyncConflict(change.id)}>
+                    <span class="sync-symbol">!</span>
+                    <span class="sync-conflict-title">
+                      <b>{change.title}</b>
+                      <small>{change.kind} · {change.id} · {syncStateDiffs(change).length} field(s)</small>
+                    </span>
+                    <span class="sync-resolution-badge" class:unresolved={!decision} class:local={decision === 'local'} class:remote={decision === 'remote'}>
+                      {decision === 'local' ? 'Keep local' : decision === 'remote' ? 'Take GitLab' : 'Decision required'}
+                    </span>
+                    <span class="sync-expand">{expanded ? '⌃' : '⌄'}</span>
+                  </button>
+
+                  {#if expanded}
+                    <div class="sync-conflict-body">
+                      <div class="sync-resolution-actions">
+                        <button
+                          type="button"
+                          class="sync-resolution local"
+                          class:selected={decision === 'local'}
+                          onclick={() => setSyncResolution(change.id, 'local')}
+                        >
+                          <span>←</span>
+                          <b>Keep local</b>
+                          <small>Push local Markdown to GitLab</small>
+                        </button>
+                        <button
+                          type="button"
+                          class="sync-resolution remote"
+                          class:selected={decision === 'remote'}
+                          onclick={() => setSyncResolution(change.id, 'remote')}
+                        >
+                          <span>→</span>
+                          <b>Take GitLab</b>
+                          <small>Replace local Markdown with GitLab</small>
+                        </button>
+                      </div>
+
+                      <div class="sync-diff-list">
+                        {#each syncStateDiffs(change) as diff}
+                          <div class="sync-diff-field">
+                            <div class="sync-diff-field-name">{syncFieldLabel(diff.field)}</div>
+                            <div class="sync-diff-grid">
+                              <div class="sync-diff-side local">
+                                <span class="sync-diff-side-label">LOCAL</span>
+                                {#if !String(diff.local ?? '').trim()}
+                                  <span class="sync-empty-value">∅</span>
+                                {:else if diff.field === 'description'}
+                                  <div class="sync-diff-markdown markdown-body">{@html renderMarkdown(diff.local)}</div>
+                                {:else if diff.field === 'labels' || diff.field === 'assignees'}
+                                  <div class="sync-value-chips">
+                                    {#each syncCommaValues(diff.local) as value}<span>{value}</span>{/each}
+                                  </div>
+                                {:else}
+                                  <div class="sync-value-text">{diff.local}</div>
+                                {/if}
+                              </div>
+                              <div class="sync-diff-side remote">
+                                <span class="sync-diff-side-label">GITLAB</span>
+                                {#if !String(diff.remote ?? '').trim()}
+                                  <span class="sync-empty-value">∅</span>
+                                {:else if diff.field === 'description'}
+                                  <div class="sync-diff-markdown markdown-body">{@html renderMarkdown(diff.remote)}</div>
+                                {:else if diff.field === 'labels' || diff.field === 'assignees'}
+                                  <div class="sync-value-chips">
+                                    {#each syncCommaValues(diff.remote) as value}<span>{value}</span>{/each}
+                                  </div>
+                                {:else}
+                                  <div class="sync-value-text">{diff.remote}</div>
+                                {/if}
+                              </div>
+                            </div>
+                          </div>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
+                </section>
+              {/each}
+            </div>
+          {/if}
+
+          {#if regularChanges.length}
+            <div class="sync-section-title">Other changes <span>{regularChanges.length}</span></div>
+            <div class="sync-list">
+              {#each regularChanges as change (change.id)}
+                <div class="sync-change {change.action}">
+                  <span class="sync-symbol">{actionSymbol(change.action)}</span>
+                  <div class="sync-change-main">
+                    <b>{change.title}</b>
+                    <small>{change.kind} · {change.action}{change.fields?.length ? ` · ${change.fields.join(', ')}` : ''}</small>
+                    {#if change.blockedReason}<div class="sync-blocked-reason">{change.blockedReason}</div>{/if}
+
+                    {#if change.diffs?.length}
+                      <details class="sync-nonconflict-details">
+                        <summary>View {change.diffs.length} field difference{change.diffs.length === 1 ? '' : 's'}</summary>
+                        <div class="sync-diff-list">
+                          {#each change.diffs as diff}
+                            <div class="sync-diff-field">
+                              <div class="sync-diff-field-name">{syncFieldLabel(diff.field)}</div>
+                              <div class="sync-diff-grid">
+                                <div class="sync-diff-side local">
+                                  <span class="sync-diff-side-label">LOCAL</span>
+                                  <div class="sync-value-text">{diff.local || '∅'}</div>
+                                </div>
+                                <div class="sync-diff-side remote">
+                                  <span class="sync-diff-side-label">GITLAB</span>
+                                  <div class="sync-value-text">{diff.remote || '∅'}</div>
+                                </div>
+                              </div>
+                            </div>
+                          {/each}
+                        </div>
+                      </details>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          {#if !changes.length}
+            <div class="description empty">Local Markdown and GitLab are already synchronized.</div>
           {:else}
-            <div class="description empty">No changes.</div>
+            <div class="sync-apply-bar">
+              <div>
+                {#if unresolved.length}
+                  <b>Decisions required</b>
+                  <small>Every conflict must be resolved before apply.</small>
+                {:else}
+                  <b>Ready to synchronize</b>
+                  <small>{resolvedCount ? `${resolvedCount} conflict decision${resolvedCount === 1 ? '' : 's'} will be applied.` : 'No conflicts require a decision.'}</small>
+                {/if}
+              </div>
+              <button type="button" class="primary-action" onclick={applySync} disabled={unresolved.length > 0}>
+                {unresolved.length
+                  ? `Resolve ${unresolved.length} conflict${unresolved.length === 1 ? '' : 's'} to apply`
+                  : `Apply ${changes.length} change${changes.length === 1 ? '' : 's'}`}
+              </button>
+            </div>
           {/if}
         {/if}
 
