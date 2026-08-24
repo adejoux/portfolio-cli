@@ -1393,7 +1393,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 			if err != nil {
 				return workItemImportListMsg{
 					kind: kind, appendPage: appendPage,
-					err: fmt.Errorf("list recent group issues with GraphQL: %w", err),
+					err: fmt.Errorf("list recent group issues with REST: %w", err),
 				}
 			}
 			hasNextPage = page.HasNextPage
@@ -1404,8 +1404,9 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 					continue
 				}
 				project := index.ProjectByGitLabPath(remote.ProjectPath)
-				// Query.issues(groupFullPath:) returns issues from the group
-				// projects. Keep only projects represented by this portfolio.
+				// The group Issues REST endpoint returns references.full
+				// (group/project#IID). Keep only projects represented by this
+				// local portfolio because ImportIssue needs a local project ID.
 				if project == nil {
 					continue
 				}

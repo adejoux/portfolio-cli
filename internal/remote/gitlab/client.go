@@ -1238,56 +1238,127 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 		limit = 50
 	}
 
-	var data struct {
-		Issues struct {
-			Nodes []struct {
-				ID        string    `json:"id"`
-				IID       string    `json:"iid"`
-				Title     string    `json:"title"`
-				State     string    `json:"state"`
-				CreatedAt time.Time `json:"createdAt"`
-				Project   *struct {
-					FullPath string `json:"fullPath"`
-					Name     string `json:"name"`
-				} `json:"project"`
-			} `json:"nodes"`
-			PageInfo struct {
-				HasNextPage bool    `json:"hasNextPage"`
-				EndCursor   *string `json:"endCursor"`
-			} `json:"pageInfo"`
-		} `json:"issues"`
+	pageNumber := 1
+	if cursor := strings.TrimSpace(after); cursor != "" {
+		n, err := strconv.Atoi(cursor)
+		if err != nil || n < 1 {
+			return RecentIssuePage{}, fmt.Errorf("invalid group issue page cursor %q", after)
+		}
+		pageNumber = n
 	}
 
-	var afterValue any
-	if strings.TrimSpace(after) != "" {
-		afterValue = after
+	type restIssue struct {
+		ID         int64     `json:"id"`
+		IID        int       `json:"iid"`
+		Title      string    `json:"title"`
+		State      string    `json:"state"`
+		CreatedAt  time.Time `json:"created_at"`
+		WebURL     string    `json:"web_url"`
+		References struct {
+			Full string `json:"full"`
+		} `json:"references"`
 	}
-	vars := map[string]any{
-		"groupPath": groupPath,
-		"first":     limit,
-		"after":     afterValue,
-	}
-	if err := c.graphql(ctx, operationDocument(OpRecentGroupIssues), vars, &data); err != nil {
+
+	path := fmt.Sprintf(
+		"/api/v4/groups/%s/issues?order_by=created_at&sort=desc&per_page=%d&page=%d",
+		url.PathEscape(groupPath), limit, pageNumber,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
 		return RecentIssuePage{}, err
 	}
+	req.Header.Set("PRIVATE-TOKEN", c.token)
 
-	page := RecentIssuePage{HasNextPage: data.Issues.PageInfo.HasNextPage}
-	if data.Issues.PageInfo.EndCursor != nil {
-		page.EndCursor = *data.Issues.PageInfo.EndCursor
+	resp, err := c.do(req, nil, "rest")
+	if err != nil {
+		return RecentIssuePage{}, err
 	}
-	page.Items = make([]RecentIssueSummary, 0, len(data.Issues.Nodes))
-	for _, node := range data.Issues.Nodes {
-		item := RecentIssueSummary{
-			ID: node.ID, IID: node.IID, Title: node.Title,
-			State: node.State, CreatedAt: node.CreatedAt,
-		}
-		if node.Project != nil {
-			item.ProjectPath = node.Project.FullPath
-			item.ProjectName = node.Project.Name
-		}
-		page.Items = append(page.Items, item)
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return RecentIssuePage{}, err
 	}
-	return page, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return RecentIssuePage{}, fmt.Errorf("gitlab REST group issues: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var batch []restIssue
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		return RecentIssuePage{}, fmt.Errorf("decode GitLab group issues: %w", err)
+	}
+
+	result := RecentIssuePage{
+		Items: make([]RecentIssueSummary, 0, len(batch)),
+	}
+	nextPage := strings.TrimSpace(resp.Header.Get("X-Next-Page"))
+	if nextPage != "" {
+		result.HasNextPage = true
+		result.EndCursor = nextPage
+	} else if len(batch) == limit {
+		// Some reverse proxies strip GitLab's pagination headers. In that case
+		// allow one additional page probe instead of silently truncating the
+		// browser at exactly one full page.
+		result.HasNextPage = true
+		result.EndCursor = strconv.Itoa(pageNumber + 1)
+	}
+
+	for _, issue := range batch {
+		projectPath := projectPathFromIssueReference(issue.References.Full)
+		if projectPath == "" {
+			projectPath = projectPathFromIssueWebURL(c.baseURL, issue.WebURL)
+		}
+		projectName := projectPath
+		if slash := strings.LastIndex(projectName, "/"); slash >= 0 {
+			projectName = projectName[slash+1:]
+		}
+		result.Items = append(result.Items, RecentIssueSummary{
+			ID:          strconv.FormatInt(issue.ID, 10),
+			IID:         strconv.Itoa(issue.IID),
+			Title:       issue.Title,
+			State:       issue.State,
+			CreatedAt:   issue.CreatedAt,
+			ProjectPath: projectPath,
+			ProjectName: projectName,
+		})
+	}
+	return result, nil
+}
+
+func projectPathFromIssueReference(full string) string {
+	full = strings.TrimSpace(full)
+	if full == "" {
+		return ""
+	}
+	idx := strings.LastIndex(full, "#")
+	if idx <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(full[:idx])
+}
+
+func projectPathFromIssueWebURL(baseURL, webURL string) string {
+	webURL = strings.TrimSpace(webURL)
+	if webURL == "" {
+		return ""
+	}
+	u, err := url.Parse(webURL)
+	if err != nil {
+		return ""
+	}
+	path := strings.Trim(u.Path, "/")
+	if base, err := url.Parse(baseURL); err == nil {
+		basePath := strings.Trim(base.Path, "/")
+		if basePath != "" {
+			path = strings.TrimPrefix(path, basePath+"/")
+		}
+	}
+	for _, marker := range []string{"/-/issues/", "/issues/"} {
+		if idx := strings.LastIndex(path, marker); idx > 0 {
+			return strings.Trim(path[:idx], "/")
+		}
+	}
+	return ""
 }
 
 type RecentWorkItemPage struct {

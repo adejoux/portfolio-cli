@@ -1439,10 +1439,13 @@ That group Work Item connection is suitable for group-scoped work items such as
 epics, but it is not the same surface as GitLab's cross-project group issue
 list.
 
-Issues now use the dedicated GraphQL `issues(groupFullPath: ...)` connection,
-ordered by `CREATED_DESC` and cursor-paginated. Each result carries its
-`project.fullPath`, which is mapped back to the local Portfolio project before
-the row is shown. Epics continue to use `group.workItems(types: [EPIC])`.
+Issues now use GitLab's dedicated REST group issues endpoint
+`GET /api/v4/groups/:id/issues`, ordered by creation date and paginated with
+GitLab's `X-Next-Page` header. The project path is read from
+`references.full` (`group/subgroup/project#IID`) and mapped back to the local
+Portfolio project before the row is shown. This avoids relying on GraphQL
+`Query.issues(groupFullPath:)` or `Issue.project`, which are not present on all
+GitLab schemas. Epics continue to use `group.workItems(types: [EPIC])`.
 
 
 ### Clickable GitLab links in the TUI

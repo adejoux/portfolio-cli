@@ -2,31 +2,35 @@ package gitlab
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func TestRecentGroupIssuesPageUsesGroupFullPathAndCursor(t *testing.T) {
-	var variables map[string]any
+func TestRecentGroupIssuesPageUsesRESTGroupEndpoint(t *testing.T) {
+	var requestPath string
+	var token string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Query     string         `json:"query"`
-			Variables map[string]any `json:"variables"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatal(err)
-		}
-		variables = req.Variables
+		requestPath = r.URL.RequestURI()
+		token = r.Header.Get("PRIVATE-TOKEN")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"issues":{
-		  "nodes":[
-		    {"id":"gid://gitlab/Issue/42","iid":"42","title":"OAuth callback","state":"opened","createdAt":"2026-08-19T08:00:00Z",
-		     "project":{"fullPath":"group/backend/api","name":"API"}}
-		  ],
-		  "pageInfo":{"hasNextPage":true,"endCursor":"cursor-2"}
-		}}}`))
+		w.Header().Set("X-Next-Page", "3")
+		_, _ = w.Write([]byte(`[
+		  {
+		    "id": 10042,
+		    "iid": 42,
+		    "title": "OAuth callback",
+		    "state": "opened",
+		    "created_at": "2026-08-19T08:00:00Z",
+		    "web_url": "https://gitlab.example/group/backend/api/-/issues/42",
+		    "references": {
+		      "short": "#42",
+		      "relative": "backend/api#42",
+		      "full": "group/backend/api#42"
+		    }
+		  }
+		]`))
 	}))
 	defer server.Close()
 
@@ -34,17 +38,57 @@ func TestRecentGroupIssuesPageUsesGroupFullPathAndCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := client.RecentGroupIssuesPage(context.Background(), "group", 50, "cursor-1")
+	page, err := client.RecentGroupIssuesPage(context.Background(), "group/backend", 50, "2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if variables["groupPath"] != "group" || variables["after"] != "cursor-1" {
-		t.Fatalf("variables=%#v", variables)
+
+	if !strings.HasPrefix(requestPath, "/api/v4/groups/group%2Fbackend/issues?") &&
+		!strings.HasPrefix(requestPath, "/api/v4/groups/group/backend/issues?") {
+		t.Fatalf("unexpected request path %q", requestPath)
 	}
-	if len(page.Items) != 1 || page.Items[0].ProjectPath != "group/backend/api" {
-		t.Fatalf("unexpected page %#v", page)
+	for _, want := range []string{"order_by=created_at", "sort=desc", "per_page=50", "page=2"} {
+		if !strings.Contains(requestPath, want) {
+			t.Fatalf("request path %q missing %q", requestPath, want)
+		}
 	}
-	if !page.HasNextPage || page.EndCursor != "cursor-2" {
-		t.Fatalf("unexpected pagination %#v", page)
+	if token != "token" {
+		t.Fatalf("PRIVATE-TOKEN=%q", token)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("items=%#v", page.Items)
+	}
+	if got := page.Items[0].ProjectPath; got != "group/backend/api" {
+		t.Fatalf("project path=%q", got)
+	}
+	if got := page.Items[0].IID; got != "42" {
+		t.Fatalf("iid=%q", got)
+	}
+	if !page.HasNextPage || page.EndCursor != "3" {
+		t.Fatalf("pagination=%#v", page)
+	}
+}
+
+func TestProjectPathFromIssueReference(t *testing.T) {
+	tests := map[string]string{
+		"group/project#42":           "group/project",
+		"group/subgroup/project#123": "group/subgroup/project",
+		"":                           "",
+		"#42":                        "",
+	}
+	for input, want := range tests {
+		if got := projectPathFromIssueReference(input); got != want {
+			t.Fatalf("%q => %q want %q", input, got, want)
+		}
+	}
+}
+
+func TestProjectPathFromIssueWebURL(t *testing.T) {
+	got := projectPathFromIssueWebURL(
+		"https://gitlab.example.com",
+		"https://gitlab.example.com/group/subgroup/project/-/issues/42",
+	)
+	if got != "group/subgroup/project" {
+		t.Fatalf("path=%q", got)
 	}
 }
