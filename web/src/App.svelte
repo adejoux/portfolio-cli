@@ -15,6 +15,16 @@
   let portfolioData = $state.raw({ remote: '', projects: [], epics: [], issues: [], milestones: [], counts: {} });
   let milestones = $state.raw([]);
   let currentView = $state('portfolio');
+  let tableFilters = $state({
+    project: '',
+    status: '',
+    state: '',
+    milestone: '',
+    label: '',
+    assignee: '',
+    sort: 'updatedAt',
+    direction: 'desc',
+  });
   let selectedMilestone = $state(null);
   let selected = $state(null);
   let selectedLoading = $state(false);
@@ -141,6 +151,144 @@
     counts = portfolio.counts;
     rebuildFlow();
     status = 'connected';
+  }
+
+  function tableItems() {
+    return currentView === 'issues'
+      ? (portfolioData.issues ?? [])
+      : (portfolioData.epics ?? []);
+  }
+
+  function projectName(projectID) {
+    return (portfolioData.projects ?? []).find((project) => project.id === projectID)?.name || projectID || '';
+  }
+
+  function milestoneName(ref) {
+    if (!ref) return '';
+    const normalized = String(ref).trim().toLowerCase();
+    const milestone = (portfolioData.milestones ?? []).find((candidate) =>
+      [candidate.id, candidate.slug, candidate.title]
+        .filter(Boolean)
+        .some((value) => String(value).trim().toLowerCase() === normalized)
+    );
+    return milestone?.title || ref;
+  }
+
+  function uniqueTableValues(items, getter) {
+    const values = new Set();
+    for (const item of items) {
+      const raw = getter(item);
+      for (const value of Array.isArray(raw) ? raw : [raw]) {
+        const normalized = String(value || '').trim();
+        if (normalized) values.add(normalized);
+      }
+    }
+    return [...values].sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}));
+  }
+
+  function tableFilterOptions() {
+    const items = tableItems();
+    return {
+      projects: (portfolioData.projects ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)),
+      statuses: uniqueTableValues(items, (item) => item.status),
+      states: uniqueTableValues(items, (item) => item.state),
+      milestones: uniqueTableValues(items, (item) => item.milestone),
+      labels: uniqueTableValues(items, (item) => item.labels ?? []),
+      assignees: uniqueTableValues(items, (item) => item.assignees ?? []),
+    };
+  }
+
+  function matchesTableFilters(item) {
+    const q = query.trim().toLowerCase();
+    if (q) {
+      const haystack = [
+        item.title,
+        item.project,
+        projectName(item.project),
+        item.status,
+        item.state,
+        item.milestone,
+        milestoneName(item.milestone),
+        ...(item.labels ?? []),
+        ...(item.assignees ?? []),
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+
+    if (currentView === 'issues') {
+      if (tableFilters.project && item.project !== tableFilters.project) return false;
+      if (tableFilters.status && item.status !== tableFilters.status) return false;
+    }
+    if (tableFilters.state && item.state !== tableFilters.state) return false;
+    if (tableFilters.milestone && item.milestone !== tableFilters.milestone) return false;
+    if (tableFilters.label && !(item.labels ?? []).includes(tableFilters.label)) return false;
+    if (tableFilters.assignee && !(item.assignees ?? []).includes(tableFilters.assignee)) return false;
+    return true;
+  }
+
+  function tableSortValue(item, key) {
+    switch (key) {
+      case 'project': return projectName(item.project);
+      case 'milestone': return milestoneName(item.milestone);
+      case 'labels': return (item.labels ?? []).join(', ');
+      case 'assignees': return (item.assignees ?? []).join(', ');
+      case 'updatedAt': return item.updatedAt ?? '';
+      default: return item[key] ?? '';
+    }
+  }
+
+  function visibleTableItems() {
+    const direction = tableFilters.direction === 'asc' ? 1 : -1;
+    return tableItems()
+      .filter(matchesTableFilters)
+      .slice()
+      .sort((a, b) => {
+        const av = String(tableSortValue(a, tableFilters.sort)).toLowerCase();
+        const bv = String(tableSortValue(b, tableFilters.sort)).toLowerCase();
+        const compare = av.localeCompare(bv, undefined, {numeric: true, sensitivity: 'base'});
+        if (compare !== 0) return compare * direction;
+        return String(a.title || '').localeCompare(String(b.title || '')) * direction;
+      });
+  }
+
+  function activeTableFilterCount() {
+    return ['project', 'status', 'state', 'milestone', 'label', 'assignee']
+      .filter((key) => {
+        if (currentView === 'epics' && (key === 'project' || key === 'status')) return false;
+        return !!tableFilters[key];
+      }).length;
+  }
+
+  function clearTableFilters() {
+    tableFilters.project = '';
+    tableFilters.status = '';
+    tableFilters.state = '';
+    tableFilters.milestone = '';
+    tableFilters.label = '';
+    tableFilters.assignee = '';
+  }
+
+  function toggleTableSort(key) {
+    if (tableFilters.sort === key) {
+      tableFilters.direction = tableFilters.direction === 'asc' ? 'desc' : 'asc';
+    } else {
+      tableFilters.sort = key;
+      tableFilters.direction = key === 'updatedAt' ? 'desc' : 'asc';
+    }
+  }
+
+  function sortIndicator(key) {
+    if (tableFilters.sort !== key) return '';
+    return tableFilters.direction === 'asc' ? ' ↑' : ' ↓';
+  }
+
+  async function openTableItem(item) {
+    const node = graph.nodes.find((candidate) => candidate.id === item.id);
+    if (!node) {
+      panelError = `Graph node ${item.id} is not available`;
+      return;
+    }
+    await selectNode({node});
   }
 
   async function loadMilestones() {
@@ -724,6 +872,8 @@
   <div class="toolbar">
     <div class="view-tabs">
       <button class:active={currentView === 'portfolio'} onclick={() => switchView('portfolio')}>Portfolio</button>
+      <button class:active={currentView === 'issues'} onclick={() => switchView('issues')}>Issues</button>
+      <button class:active={currentView === 'epics'} onclick={() => switchView('epics')}>Epics</button>
       <button class:active={currentView === 'milestones'} onclick={() => switchView('milestones')}>Milestones</button>
     </div>
     <label class="search">
@@ -732,11 +882,15 @@
         bind:value={query}
         placeholder={currentView === 'milestones'
           ? 'Filter milestones by title, state or date…'
-          : 'Filter title, project, status or label…'}
+          : currentView === 'issues'
+            ? 'Search issues by title, project, label, assignee…'
+            : currentView === 'epics'
+              ? 'Search epics by title, milestone, label, assignee…'
+              : 'Filter title, project, status or label…'}
       />
       {#if query}<button onclick={() => (query = '')}>×</button>{/if}
     </label>
-    <button class="toolbar-action primary-toolbar" onclick={() => showCreate('issue')}>+ Create</button>
+    <button class="toolbar-action primary-toolbar" onclick={() => showCreate(currentView === 'epics' ? 'epic' : 'issue')}>+ Create</button>
     <button class="toolbar-action" onclick={showImport}>Import GitLab</button>
     <button class="toolbar-action" onclick={showSyncPlan}>Sync plan</button>
     <button class="toolbar-action" onclick={showOperations}>Operations</button>
@@ -760,6 +914,131 @@
           <MiniMap />
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
         </SvelteFlow>
+      </section>
+    {:else if currentView === 'issues' || currentView === 'epics'}
+      {@const filterOptions = tableFilterOptions()}
+      {@const visibleItems = visibleTableItems()}
+      <section class="work-items-view">
+        <div class="work-items-shell">
+          <div class="work-items-header">
+            <div>
+              <span class="kind">{currentView === 'issues' ? 'issue' : 'epic'} list</span>
+              <h2>{currentView === 'issues' ? 'Issues' : 'Epics'}</h2>
+              <p>
+                {visibleItems.length} of {tableItems().length} shown
+                {#if activeTableFilterCount()} · {activeTableFilterCount()} active filter{activeTableFilterCount() > 1 ? 's' : ''}{/if}
+              </p>
+            </div>
+            <button class="secondary-action" onclick={clearTableFilters} disabled={!activeTableFilterCount()}>Clear filters</button>
+          </div>
+
+          <div class="work-items-filters">
+            {#if currentView === 'issues'}
+              <label>Project
+                <select bind:value={tableFilters.project}>
+                  <option value="">All</option>
+                  {#each filterOptions.projects as project}
+                    <option value={project.id}>{project.name} ({project.id})</option>
+                  {/each}
+                </select>
+              </label>
+              <label>Status
+                <select bind:value={tableFilters.status}>
+                  <option value="">All</option>
+                  {#each filterOptions.statuses as status}
+                    <option value={status}>{status}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+            <label>State
+              <select bind:value={tableFilters.state}>
+                <option value="">All</option>
+                {#each filterOptions.states as state}
+                  <option value={state}>{state}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Milestone
+              <select bind:value={tableFilters.milestone}>
+                <option value="">All</option>
+                {#each filterOptions.milestones as milestone}
+                  <option value={milestone}>{milestoneName(milestone)}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Label
+              <select bind:value={tableFilters.label}>
+                <option value="">All</option>
+                {#each filterOptions.labels as label}
+                  <option value={label}>{label}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Assignee
+              <select bind:value={tableFilters.assignee}>
+                <option value="">All</option>
+                {#each filterOptions.assignees as assignee}
+                  <option value={assignee}>{assignee}</option>
+                {/each}
+              </select>
+            </label>
+          </div>
+
+          <div class="work-items-table-wrap">
+            <table class="work-items-table">
+              <thead>
+                <tr>
+                  <th onclick={() => toggleTableSort('title')}>Title{sortIndicator('title')}</th>
+                  {#if currentView === 'issues'}
+                    <th onclick={() => toggleTableSort('project')}>Project{sortIndicator('project')}</th>
+                    <th onclick={() => toggleTableSort('status')}>Status{sortIndicator('status')}</th>
+                  {/if}
+                  <th onclick={() => toggleTableSort('state')}>State{sortIndicator('state')}</th>
+                  <th onclick={() => toggleTableSort('milestone')}>Milestone{sortIndicator('milestone')}</th>
+                  <th onclick={() => toggleTableSort('labels')}>Labels{sortIndicator('labels')}</th>
+                  <th onclick={() => toggleTableSort('assignees')}>Assignees{sortIndicator('assignees')}</th>
+                  <th onclick={() => toggleTableSort('updatedAt')}>Updated{sortIndicator('updatedAt')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each visibleItems as item (item.id)}
+                  <tr
+                    tabindex="0"
+                    onclick={() => openTableItem(item)}
+                    onkeydown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        openTableItem(item);
+                      }
+                    }}
+                  >
+                    <td class="wi-title-cell">
+                      <span class="wi-kind">{currentView === 'issues' ? '●' : '◈'}</span>
+                      <div><b>{item.title}</b><small>{item.id}</small></div>
+                    </td>
+                    {#if currentView === 'issues'}
+                      <td>{projectName(item.project) || '—'}</td>
+                      <td><span class="wi-status">{item.status || '—'}</span></td>
+                    {/if}
+                    <td><span class="wi-state {item.state?.toLowerCase() ?? ''}">{item.state || '—'}</span></td>
+                    <td>{milestoneName(item.milestone) || '—'}</td>
+                    <td>
+                      <div class="wi-labels">
+                        {#each (item.labels ?? []).slice(0, 3) as label}<span>{label}</span>{/each}
+                        {#if (item.labels ?? []).length > 3}<em>+{item.labels.length - 3}</em>{/if}
+                      </div>
+                    </td>
+                    <td title={(item.assignees ?? []).join(', ')}>{(item.assignees ?? []).join(', ') || '—'}</td>
+                    <td>{item.updatedAt?.slice(0, 10) || '—'}</td>
+                  </tr>
+                {:else}
+                  <tr><td class="work-items-empty" colspan={currentView === 'issues' ? 8 : 6}>No {currentView} match the current filters.</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     {:else}
       <section class="milestones-view">

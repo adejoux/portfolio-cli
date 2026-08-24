@@ -14,13 +14,27 @@
   const milestonesView = document.querySelector('#milestones-view');
   const milestoneGrid = document.querySelector('#milestone-grid');
   const viewPortfolio = document.querySelector('#view-portfolio');
+  const viewIssues = document.querySelector('#view-issues');
+  const viewEpics = document.querySelector('#view-epics');
   const viewMilestones = document.querySelector('#view-milestones');
+  const workItemsView = document.querySelector('#work-items-view');
+  const workItemsShell = document.querySelector('#work-items-shell');
   const fitButton = document.querySelector('#fit');
 
   let graph = { revision: 0, nodes: [], edges: [] };
   let portfolioData = { remote:'', projects:[], epics:[], issues:[], milestones:[], counts:{} };
   let milestones = [];
   let currentView = 'portfolio';
+  let tableFilters = {
+    project: '',
+    status: '',
+    state: '',
+    milestone: '',
+    label: '',
+    assignee: '',
+    sort: 'updatedAt',
+    direction: 'desc',
+  };
   let selected = null;
   let detailRevision = 0;
   let remoteOptions = [];
@@ -725,10 +739,7 @@
         detailRevision = responseRevision(response) || graph.revision;
         await load();
         currentView = 'portfolio';
-        canvas.hidden = false;
-        milestonesView.hidden = true;
-        viewPortfolio.classList.add('active');
-        viewMilestones.classList.remove('active');
+        setViewVisibility('portfolio');
         const node = graph.nodes.find(candidate => candidate.id === created.id) || created;
         selected = {...node, ...created, projectName: node.projectName || created.project};
         showDetail(selected);
@@ -1055,32 +1066,269 @@
   function renderCurrentView() {
     if (currentView === 'milestones') {
       renderMilestones();
+    } else if (currentView === 'issues' || currentView === 'epics') {
+      renderWorkItemsTable();
     } else {
       render();
     }
   }
 
-  async function switchView(view) {
-    currentView = view;
+  function setViewVisibility(view) {
+    const portfolioMode = view === 'portfolio';
+    const workItemsMode = view === 'issues' || view === 'epics';
     const milestoneMode = view === 'milestones';
-    canvas.hidden = milestoneMode;
+
+    canvas.hidden = !portfolioMode;
+    workItemsView.hidden = !workItemsMode;
     milestonesView.hidden = !milestoneMode;
-    viewPortfolio.classList.toggle('active', !milestoneMode);
+
+    viewPortfolio.classList.toggle('active', portfolioMode);
+    viewIssues.classList.toggle('active', view === 'issues');
+    viewEpics.classList.toggle('active', view === 'epics');
     viewMilestones.classList.toggle('active', milestoneMode);
-    fitButton.hidden = milestoneMode;
+
+    fitButton.hidden = !portfolioMode;
     search.placeholder = milestoneMode
       ? 'Filter milestones by title, state or date…'
-      : 'Filter title, project, status or label…';
+      : workItemsMode
+        ? (view === 'issues'
+            ? 'Search issues by title, project, label, assignee…'
+            : 'Search epics by title, milestone, label, assignee…')
+        : 'Filter title, project, status or label…';
+  }
+
+  async function switchView(view) {
+    currentView = view;
+    setViewVisibility(view);
 
     selected = null;
     showDetail(null);
 
-    if (milestoneMode) {
+    if (view === 'milestones') {
       await loadMilestones();
+    } else if (view === 'issues' || view === 'epics') {
+      renderWorkItemsTable();
     } else {
       render();
       setTimeout(fit, 20);
     }
+  }
+
+  function tableItems() {
+    return currentView === 'issues'
+      ? (portfolioData.issues || [])
+      : (portfolioData.epics || []);
+  }
+
+  function uniqueValues(items, getter) {
+    return [...new Set(items.flatMap(item => {
+      const value = getter(item);
+      return Array.isArray(value) ? value : [value];
+    }).map(value => String(value || '').trim()).filter(Boolean))]
+      .sort((a,b) => a.localeCompare(b, undefined, {sensitivity:'base'}));
+  }
+
+  function projectName(projectID) {
+    return (portfolioData.projects || []).find(project => project.id === projectID)?.name || projectID || '';
+  }
+
+  function milestoneName(ref) {
+    if (!ref) return '';
+    const normalized = String(ref).trim().toLowerCase();
+    const found = (portfolioData.milestones || []).find(milestone =>
+      [milestone.id, milestone.slug, milestone.title]
+        .filter(Boolean)
+        .some(candidate => String(candidate).trim().toLowerCase() === normalized)
+    );
+    return found?.title || ref;
+  }
+
+  function tableFilterOptions(items) {
+    return {
+      projects: (portfolioData.projects || []).slice().sort((a,b)=>a.name.localeCompare(b.name)),
+      statuses: uniqueValues(items, item => item.status),
+      states: uniqueValues(items, item => item.state),
+      milestones: uniqueValues(items, item => item.milestone),
+      labels: uniqueValues(items, item => item.labels || []),
+      assignees: uniqueValues(items, item => item.assignees || []),
+    };
+  }
+
+  function matchesTableFilters(item) {
+    const q = search.value.trim().toLowerCase();
+    if (q) {
+      const haystack = [
+        item.title,
+        item.project,
+        projectName(item.project),
+        item.status,
+        item.state,
+        item.milestone,
+        milestoneName(item.milestone),
+        ...(item.labels || []),
+        ...(item.assignees || []),
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    if (tableFilters.project && item.project !== tableFilters.project) return false;
+    if (tableFilters.status && item.status !== tableFilters.status) return false;
+    if (tableFilters.state && item.state !== tableFilters.state) return false;
+    if (tableFilters.milestone && item.milestone !== tableFilters.milestone) return false;
+    if (tableFilters.label && !(item.labels || []).includes(tableFilters.label)) return false;
+    if (tableFilters.assignee && !(item.assignees || []).includes(tableFilters.assignee)) return false;
+    return true;
+  }
+
+  function sortTableItems(items) {
+    const key = tableFilters.sort;
+    const direction = tableFilters.direction === 'asc' ? 1 : -1;
+    const value = item => {
+      switch (key) {
+        case 'project': return projectName(item.project);
+        case 'milestone': return milestoneName(item.milestone);
+        case 'labels': return (item.labels || []).join(', ');
+        case 'assignees': return (item.assignees || []).join(', ');
+        case 'updatedAt': return item.updatedAt || '';
+        default: return item[key] || '';
+      }
+    };
+    return items.slice().sort((a,b) => {
+      const av = String(value(a)).toLowerCase();
+      const bv = String(value(b)).toLowerCase();
+      const cmp = av.localeCompare(bv, undefined, {numeric:true, sensitivity:'base'});
+      if (cmp !== 0) return cmp * direction;
+      return String(a.title || '').localeCompare(String(b.title || '')) * direction;
+    });
+  }
+
+  function filterSelect(id, label, values, selectedValue, formatter=(value)=>value) {
+    const options = [`<option value="">All</option>`]
+      .concat(values.map(value => {
+        const actual = typeof value === 'object' ? value.id : value;
+        const text = typeof value === 'object' ? `${value.name} (${value.id})` : formatter(value);
+        return `<option value="${escapeAttr(actual)}"${actual===selectedValue?' selected':''}>${escapeHtml(text)}</option>`;
+      }))
+      .join('');
+    return `<label>${escapeHtml(label)}<select data-table-filter="${id}">${options}</select></label>`;
+  }
+
+  function sortIndicator(key) {
+    if (tableFilters.sort !== key) return '';
+    return tableFilters.direction === 'asc' ? ' ↑' : ' ↓';
+  }
+
+  function renderWorkItemsTable() {
+    const kind = currentView === 'issues' ? 'issue' : 'epic';
+    const items = tableItems();
+    const options = tableFilterOptions(items);
+    const visible = sortTableItems(items.filter(matchesTableFilters));
+    const activeFilters = Object.entries(tableFilters)
+      .filter(([key,value]) => !['sort','direction'].includes(key) && value)
+      .length;
+
+    const filters = [
+      currentView === 'issues'
+        ? filterSelect('project', 'Project', options.projects, tableFilters.project)
+        : '',
+      currentView === 'issues'
+        ? filterSelect('status', 'Status', options.statuses, tableFilters.status)
+        : '',
+      filterSelect('state', 'State', options.states, tableFilters.state),
+      filterSelect('milestone', 'Milestone', options.milestones, tableFilters.milestone, milestoneName),
+      filterSelect('label', 'Label', options.labels, tableFilters.label),
+      filterSelect('assignee', 'Assignee', options.assignees, tableFilters.assignee),
+    ].filter(Boolean).join('');
+
+    const rows = visible.length ? visible.map(item => {
+      const labels = (item.labels || []).slice(0,3).map(label => `<span>${escapeHtml(label)}</span>`).join('');
+      const moreLabels = (item.labels || []).length > 3 ? `<em>+${item.labels.length-3}</em>` : '';
+      const assignees = (item.assignees || []).join(', ') || '—';
+      return `<tr data-work-item="${escapeAttr(item.id)}" tabindex="0">
+        <td class="wi-title-cell">
+          <span class="wi-kind">${kind==='epic'?'◈':'●'}</span>
+          <div><b>${escapeHtml(item.title)}</b><small>${escapeHtml(item.id)}</small></div>
+        </td>
+        ${currentView==='issues'?`<td>${escapeHtml(projectName(item.project) || '—')}</td>`:''}
+        ${currentView==='issues'?`<td><span class="wi-status">${escapeHtml(item.status || '—')}</span></td>`:''}
+        <td><span class="wi-state ${escapeAttr((item.state||'').toLowerCase())}">${escapeHtml(item.state || '—')}</span></td>
+        <td>${escapeHtml(milestoneName(item.milestone) || '—')}</td>
+        <td><div class="wi-labels">${labels}${moreLabels}</div></td>
+        <td title="${escapeAttr(assignees)}">${escapeHtml(assignees)}</td>
+        <td>${item.updatedAt ? escapeHtml(item.updatedAt.slice(0,10)) : '—'}</td>
+      </tr>`;
+    }).join('') : `<tr><td colspan="${currentView==='issues'?8:6}" class="work-items-empty">No ${escapeHtml(currentView)} match the current filters.</td></tr>`;
+
+    workItemsShell.innerHTML = `
+      <div class="work-items-header">
+        <div>
+          <span class="kind">${escapeHtml(kind)} list</span>
+          <h2>${currentView === 'issues' ? 'Issues' : 'Epics'}</h2>
+          <p>${visible.length} of ${items.length} shown${activeFilters ? ` · ${activeFilters} active filter${activeFilters>1?'s':''}` : ''}</p>
+        </div>
+        <button class="secondary-action" id="clear-table-filters"${activeFilters?'':' disabled'}>Clear filters</button>
+      </div>
+      <div class="work-items-filters">${filters}</div>
+      <div class="work-items-table-wrap">
+        <table class="work-items-table">
+          <thead><tr>
+            <th data-sort="title">Title${sortIndicator('title')}</th>
+            ${currentView==='issues'?`<th data-sort="project">Project${sortIndicator('project')}</th>`:''}
+            ${currentView==='issues'?`<th data-sort="status">Status${sortIndicator('status')}</th>`:''}
+            <th data-sort="state">State${sortIndicator('state')}</th>
+            <th data-sort="milestone">Milestone${sortIndicator('milestone')}</th>
+            <th data-sort="labels">Labels${sortIndicator('labels')}</th>
+            <th data-sort="assignees">Assignees${sortIndicator('assignees')}</th>
+            <th data-sort="updatedAt">Updated${sortIndicator('updatedAt')}</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+
+    workItemsShell.querySelectorAll('[data-table-filter]').forEach(select => {
+      select.onchange = () => {
+        tableFilters[select.dataset.tableFilter] = select.value;
+        renderWorkItemsTable();
+      };
+    });
+
+    const clear = workItemsShell.querySelector('#clear-table-filters');
+    if (clear) clear.onclick = () => {
+      for (const key of ['project','status','state','milestone','label','assignee']) tableFilters[key] = '';
+      renderWorkItemsTable();
+    };
+
+    workItemsShell.querySelectorAll('th[data-sort]').forEach(header => {
+      header.onclick = () => {
+        const key = header.dataset.sort;
+        if (tableFilters.sort === key) {
+          tableFilters.direction = tableFilters.direction === 'asc' ? 'desc' : 'asc';
+        } else {
+          tableFilters.sort = key;
+          tableFilters.direction = key === 'updatedAt' ? 'desc' : 'asc';
+        }
+        renderWorkItemsTable();
+      };
+    });
+
+    workItemsShell.querySelectorAll('[data-work-item]').forEach(row => {
+      const open = async () => {
+        const item = items.find(candidate => candidate.id === row.dataset.workItem);
+        if (!item) return;
+        const node = graph.nodes.find(candidate => candidate.id === item.id) || {
+          ...item,
+          projectName: projectName(item.project),
+        };
+        selected = node;
+        await loadDetail(node);
+      };
+      row.onclick = open;
+      row.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open();
+        }
+      };
+    });
   }
 
   async function loadMilestones() {
@@ -1199,15 +1447,17 @@
     portfolioData=p;
     revision.textContent=`revision ${graph.revision}`;
     counts.innerHTML=`<span><b>${p.counts.epics}</b> epics</span><span><b>${p.counts.issues}</b> issues</span><span><b>${p.counts.milestones}</b> milestones</span><span><b>${p.counts.projects}</b> projects</span>`;
-    render();setConnection('connected');
+    renderCurrentView();setConnection('connected');
   }
 
   search.addEventListener('input',renderCurrentView);
   document.querySelector('#close').onclick=()=>{selected=null;showDetail(null);renderCurrentView()};
   document.querySelector('#fit').onclick=fit;
-  document.querySelector('#create-item').onclick=()=>showCreateItem('issue');
+  document.querySelector('#create-item').onclick=()=>showCreateItem(currentView==='epics'?'epic':'issue');
   document.querySelector('#import-gitlab').onclick=showImportGitLab;
   viewPortfolio.onclick=()=>switchView('portfolio').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
+  viewIssues.onclick=()=>switchView('issues').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
+  viewEpics.onclick=()=>switchView('epics').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   viewMilestones.onclick=()=>switchView('milestones').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   document.querySelector('#sync-plan').onclick=showSyncPlan;
   document.querySelector('#operations').onclick=showOperations;

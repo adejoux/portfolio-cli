@@ -2066,3 +2066,55 @@ GET /api/v1/remotes
 returns safe remote metadata (`name`, `type`, `url`, `groupPath`, `active`) for
 the web picker. It deliberately does not expose token environment names or
 credentials.
+
+
+### Issues and Epics operational views
+
+The web navigation now exposes:
+
+```text
+Portfolio | Issues | Epics | Milestones
+```
+
+`Portfolio` remains the hierarchy/dependency graph. `Issues` and `Epics` are
+operational table views backed by the already-loaded `/api/v1/portfolio`
+projection, so switching between them does not add another server round trip.
+
+The Issues table includes:
+
+```text
+Title
+Project
+Status
+State
+Milestone
+Labels
+Assignees
+Updated
+```
+
+The Epics table includes the same operational fields except project/status,
+which are issue-specific in the local model.
+
+Filters are cumulative:
+
+```text
+project        (issues)
+status         (issues)
+state
+milestone
+label
+assignee
+free-text search
+```
+
+Every visible column can be sorted by clicking its header. Clicking the active
+sort column toggles ascending/descending order. `Updated` defaults to descending
+when selected.
+
+Rows are keyboard-focusable and open the same authoritative detail drawer used
+by the graph. The drawer therefore preserves full Markdown rendering, edit
+support, `If-Match` concurrency and GitLab links.
+
+`+ Create` is contextual: it opens an Epic form while the Epics view is active,
+otherwise it defaults to Issue creation.

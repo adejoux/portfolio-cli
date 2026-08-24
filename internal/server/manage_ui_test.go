@@ -48,6 +48,9 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 	for _, expected := range []string{
 		`id="create-item"`,
 		`id="import-gitlab"`,
+		`id="view-issues"`,
+		`id="view-epics"`,
+		`id="work-items-view"`,
 		`Sync plan`,
 		`Milestones`,
 	} {
