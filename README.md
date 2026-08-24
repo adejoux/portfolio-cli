@@ -2643,3 +2643,37 @@ Collection tracking is established when a project or milestone is imported
 with this version. Existing objects imported by older versions can be seeded by
 opening the GitLab import browser, enabling `Refresh imported`, and refreshing
 the relevant projects/milestones once.
+
+### CLI and TUI collection refresh
+
+Tracked collection discovery is shared by the server, CLI and TUI.
+
+Refresh one project and its GitLab issues:
+
+```bash
+portfolio project refresh platform-api
+portfolio project refresh platform-api --dry-run
+portfolio project refresh platform-api --conflict=remote
+```
+
+Refresh one global milestone and the issues currently attached to it in GitLab:
+
+```bash
+portfolio milestone refresh 2026-q3
+portfolio milestone refresh 2026-q3 --dry-run
+```
+
+The targeted refresh also works for projects/milestones imported before tracked
+collections existed. In that case Portfolio derives an initial baseline from
+already-linked local issues, discovers remote-only members, imports them through
+the normal GitLab issue importer, reconciles all current collection members,
+and records the collection baseline only after synchronization succeeds.
+
+`portfolio sync plan` now includes tracked collection membership changes, and a
+normal `portfolio sync apply` imports newly discovered collection members before
+running the work-item applier. `sync apply --id ...` remains item-scoped and does
+not implicitly import unrelated collection members.
+
+In the TUI, select the top-level **Project** or **Milestone** row and press `u`
+to refresh its issues. The Sync view also includes collection membership changes;
+`S` applies those together with the normal work-item/milestone synchronization.

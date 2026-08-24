@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -50,7 +51,7 @@ func newRoot() *cobra.Command {
 }
 func newProjectCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "project", Short: "Manage portfolio projects"}
-	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectRenameCmd(), newProjectDeleteCmd())
+	cmd.AddCommand(newProjectCreateCmd(), newProjectListCmd(), newProjectShowCmd(), newProjectEditCmd(), newProjectRenameCmd(), newProjectDeleteCmd(), newProjectRefreshCmd())
 	return cmd
 }
 
@@ -1064,6 +1065,173 @@ func newValidateCmd() *cobra.Command {
 		return nil
 	}}
 }
+
+func newProjectRefreshCmd() *cobra.Command {
+	return newCollectionRefreshCmd(portfoliosync.CollectionProject)
+}
+func newMilestoneRefreshCmd() *cobra.Command {
+	return newCollectionRefreshCmd(portfoliosync.CollectionMilestone)
+}
+
+func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
+	var remoteName string
+	var dryRun, includeClosed, debugGraphQL bool
+	var conflictPolicy string
+	label := string(kind)
+	cmd := &cobra.Command{
+		Use: "refresh <id|name>", Short: "Refresh GitLab issues linked to this " + label, Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if debugGraphQL {
+				gitlabremote.SetDefaultDebug(true, cmd.ErrOrStderr())
+				defer gitlabremote.SetDefaultDebug(false, nil)
+			}
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			itemsRepo := markdown.New(cfg)
+			projectRepo := markdown.NewProjectRepository(cfg)
+			milestoneRepo := markdown.NewMilestoneRepository(cfg)
+			localID, requestedRemote := "", strings.TrimSpace(remoteName)
+			switch kind {
+			case portfoliosync.CollectionProject:
+				project, err := projectRepo.Find(args[0])
+				if err != nil {
+					return err
+				}
+				localID = project.ID
+				if requestedRemote == "" {
+					requestedRemote = strings.TrimSpace(project.GitLab.Remote)
+				}
+			case portfoliosync.CollectionMilestone:
+				milestone, err := milestoneRepo.Find(args[0])
+				if err != nil {
+					return err
+				}
+				localID = milestone.ID
+				if requestedRemote == "" && len(milestone.Remotes) == 1 {
+					for name := range milestone.Remotes {
+						requestedRemote = name
+					}
+				}
+			default:
+				return fmt.Errorf("unsupported collection kind %q", kind)
+			}
+			selectedRemote, err := selectRemote(cfg, requestedRemote)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(cfg.Remotes[selectedRemote].GroupPath) == "" {
+				return fmt.Errorf("remote %q has no group_path configured", selectedRemote)
+			}
+			epics, err := itemsRepo.List(domain.KindEpic)
+			if err != nil {
+				return err
+			}
+			issues, err := itemsRepo.List(domain.KindIssue)
+			if err != nil {
+				return err
+			}
+			items := append(epics, issues...)
+			projects, err := projectRepo.List()
+			if err != nil {
+				return err
+			}
+			milestones, err := milestoneRepo.List()
+			if err != nil {
+				return err
+			}
+			store := portfoliosync.NewStore(cfg.Storage.Root)
+			var includeClosedOverride *bool
+			if cmd.Flags().Changed("include-closed") {
+				value := includeClosed
+				includeClosedOverride = &value
+			}
+			plan, err := portfoliosync.RemoteCollectionPlanFor(cmd.Context(), cfg, selectedRemote, kind, localID, items, projects, milestones, store, includeClosedOverride)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "REFRESH PLAN for %s %s on %s\n", label, localID, selectedRemote)
+			printCollectionChanges(cmd, plan.Changes)
+			if dryRun {
+				return nil
+			}
+			policy := portfoliosync.ConflictPolicy(strings.ToLower(strings.TrimSpace(conflictPolicy)))
+			switch policy {
+			case portfoliosync.ConflictFail, portfoliosync.ConflictLocal, portfoliosync.ConflictRemote:
+			default:
+				return fmt.Errorf("invalid --conflict value %q: expected fail, local, or remote", conflictPolicy)
+			}
+			collectionResult, err := portfolioimport.ApplyCollectionImports(cmd.Context(), cfg, selectedRemote, itemsRepo, projectRepo, milestoneRepo, plan, nil)
+			if err != nil {
+				return err
+			}
+			epics, err = itemsRepo.List(domain.KindEpic)
+			if err != nil {
+				return err
+			}
+			issues, err = itemsRepo.List(domain.KindIssue)
+			if err != nil {
+				return err
+			}
+			items = append(epics, issues...)
+			selectedIDs := map[string]bool{}
+			for _, id := range collectionResult.LocalIDs {
+				if id != "" {
+					selectedIDs[id] = true
+				}
+			}
+			if current, ok := plan.Current[portfoliosync.CollectionKey(kind, localID)]; ok {
+				for _, member := range current.Members {
+					if member.LocalID != "" {
+						selectedIDs[member.LocalID] = true
+					}
+				}
+			}
+			ids := make([]string, 0, len(selectedIDs))
+			for id := range selectedIDs {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			result := portfoliosync.ApplyResult{}
+			if len(ids) > 0 {
+				result, err = portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(cmd.Context(), selectedRemote, items, portfoliosync.ApplyOptions{ConflictPolicy: policy, ItemIDs: ids, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
+				if err != nil {
+					return err
+				}
+			}
+			result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
+			if err := store.RecordCollectionBaselines(selectedRemote, plan.Current); err != nil {
+				return fmt.Errorf("record collection baseline: %w", err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Refreshed %s %s\nImported members: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nMissing remote members: %d\n", label, localID, result.ImportedMembers, result.Updated, result.Pulled, result.Closed, result.MissingRemoteMembers)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&remoteName, "remote", "", "configured GitLab remote")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview collection membership changes without writing files")
+	cmd.Flags().BoolVar(&includeClosed, "include-closed", false, "include newly discovered closed issues in the tracked collection")
+	cmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy for existing issues: fail, local, or remote")
+	cmd.Flags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL requests and responses")
+	return cmd
+}
+
+func printCollectionChanges(cmd *cobra.Command, changes []portfoliosync.CollectionChange) {
+	if len(changes) == 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), "No collection membership changes")
+		return
+	}
+	for _, change := range changes {
+		symbol := "~"
+		if change.Action == portfoliosync.CollectionImport {
+			symbol = "+"
+		} else if change.Action == portfoliosync.CollectionMissingRemote {
+			symbol = "-"
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%s %-17s %-9s %s#%s %s\n", symbol, change.Action, change.CollectionKind, change.Member.ProjectPath, change.Member.IID, change.Member.Title)
+	}
+}
+
 func newSyncCmd() *cobra.Command {
 	var remote string
 	var debugGraphQL bool
@@ -1106,11 +1274,22 @@ func newSyncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			projects, err := markdown.NewProjectRepository(cfg).List()
+			if err != nil {
+				return err
+			}
 			var milestoneChanges []portfoliosync.Change
 			if offlinePlan {
 				milestoneChanges = portfoliosync.PlanMilestones(remoteName, milestones, snapshot)
 			} else {
 				milestoneChanges, err = portfoliosync.RemoteMilestonePlan(cmd.Context(), cfg, remoteName, milestones, store, debugGraphQL, cmd.ErrOrStderr())
+				if err != nil {
+					return err
+				}
+			}
+			var collectionPlan portfoliosync.CollectionPlan
+			if !offlinePlan {
+				collectionPlan, err = portfoliosync.RemoteCollectionPlan(cmd.Context(), cfg, remoteName, items, projects, milestones, store)
 				if err != nil {
 					return err
 				}
@@ -1131,6 +1310,10 @@ func newSyncCmd() *cobra.Command {
 				}
 				symbol := map[portfoliosync.Action]string{portfoliosync.ActionCreate: "+", portfoliosync.ActionUpdate: "~", portfoliosync.ActionPull: "<", portfoliosync.ActionConflict: "!", portfoliosync.ActionClose: "-"}[change.Action]
 				fmt.Printf("%s %-6s %-9s %s\n", symbol, change.Action, change.Kind, change.Title)
+			}
+			if !offlinePlan && len(collectionPlan.Changes) > 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "Collection membership changes:")
+				printCollectionChanges(cmd, collectionPlan.Changes)
 			}
 			for _, change := range plan.Changes {
 				if change.Action == portfoliosync.ActionNoop {
@@ -1156,7 +1339,7 @@ func newSyncCmd() *cobra.Command {
 					break
 				}
 			}
-			if !plan.HasChanges() && !milestoneHasChanges {
+			if !plan.HasChanges() && !milestoneHasChanges && len(collectionPlan.Changes) == 0 {
 				fmt.Println("No changes")
 			}
 			return nil
@@ -1194,12 +1377,44 @@ func newSyncCmd() *cobra.Command {
 				return fmt.Errorf("--force cannot be combined with --conflict=%s; use --conflict=local instead", policy)
 			}
 			projectRepo := markdown.NewProjectRepository(cfg)
-			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, portfoliosync.NewStore(cfg.Storage.Root))
+			milestoneRepo := markdown.NewMilestoneRepository(cfg)
+			store := portfoliosync.NewStore(cfg.Storage.Root)
+			var collectionPlan portfoliosync.CollectionPlan
+			var collectionResult portfolioimport.CollectionApplyResult
+			if len(applyIDs) == 0 {
+				projects, err := projectRepo.List()
+				if err != nil {
+					return err
+				}
+				milestones, err := milestoneRepo.List()
+				if err != nil {
+					return err
+				}
+				collectionPlan, err = portfoliosync.RemoteCollectionPlan(cmd.Context(), cfg, remoteName, items, projects, milestones, store)
+				if err != nil {
+					return fmt.Errorf("collection plan: %w", err)
+				}
+				collectionResult, err = portfolioimport.ApplyCollectionImports(cmd.Context(), cfg, remoteName, repo, projectRepo, milestoneRepo, collectionPlan, nil)
+				if err != nil {
+					return err
+				}
+				items, err = allItems(svc)
+				if err != nil {
+					return err
+				}
+			}
+			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, store)
 			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\nBlocked: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped, result.Blocked)
+			if len(applyIDs) == 0 {
+				result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
+				if err := store.RecordCollectionBaselines(remoteName, collectionPlan.Current); err != nil {
+					return fmt.Errorf("record collection baselines: %w", err)
+				}
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\nBlocked: %d\nImported members: %d\nMissing remote members: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped, result.Blocked, result.ImportedMembers, result.MissingRemoteMembers)
 			return nil
 		},
 	}
@@ -1442,7 +1657,7 @@ remotes:
 
 func newMilestoneCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "milestone", Short: "Manage global portfolio milestones"}
-	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd())
+	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd(), newMilestoneRefreshCmd())
 	return cmd
 }
 

@@ -1,6 +1,10 @@
 package cli
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/spf13/cobra"
+)
 
 func TestImportCommandHierarchy(t *testing.T) {
 	cmd := newImportCmd()
@@ -28,6 +32,24 @@ func TestMilestoneManagementNoLongerContainsImport(t *testing.T) {
 	for _, child := range cmd.Commands() {
 		if child.Name() == "import" {
 			t.Fatal("milestone import must live under `portfolio import milestone`")
+		}
+	}
+}
+
+func TestProjectAndMilestoneManagementContainRefresh(t *testing.T) {
+	for name, cmd := range map[string]*cobra.Command{
+		"project":   newProjectCmd(),
+		"milestone": newMilestoneCmd(),
+	} {
+		found := false
+		for _, child := range cmd.Commands() {
+			if child.Name() == "refresh" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s refresh subcommand", name)
 		}
 	}
 }

@@ -87,8 +87,9 @@ type Model struct {
 	searching bool
 	query     string
 
-	syncChanges []portfoliosync.Change
-	resolutions map[string]portfoliosync.ConflictPolicy
+	syncChanges       []portfoliosync.Change
+	collectionChanges []portfoliosync.CollectionChange
+	resolutions       map[string]portfoliosync.ConflictPolicy
 
 	theme            Theme
 	styles           Styles
@@ -121,28 +122,31 @@ type Model struct {
 }
 
 type row struct {
-	ID          string
-	Kind        domain.Kind
-	Title       string
-	Depth       int
-	Expandable  bool
-	Expanded    bool
-	Path        string
-	Description string
-	State       string
-	Status      string
-	Project     string
-	Parent      string
-	Milestone   string
-	Labels      []string
-	RemoteRef   string
-	RemoteURL   string
-	Action      portfoliosync.Action
-	Fields      []string
-	Diffs       []portfoliosync.FieldDiff
-	Local       *portfoliosync.ItemState
-	RemoteState *portfoliosync.ItemState
-	Synthetic   bool
+	ID               string
+	Kind             domain.Kind
+	Title            string
+	Depth            int
+	Expandable       bool
+	Expanded         bool
+	Path             string
+	Description      string
+	State            string
+	Status           string
+	Project          string
+	Parent           string
+	Milestone        string
+	Labels           []string
+	RemoteRef        string
+	RemoteURL        string
+	Action           portfoliosync.Action
+	Fields           []string
+	Diffs            []portfoliosync.FieldDiff
+	Local            *portfoliosync.ItemState
+	RemoteState      *portfoliosync.ItemState
+	Synthetic        bool
+	CollectionAction portfoliosync.CollectionAction
+	CollectionKind   portfoliosync.CollectionKind
+	CollectionID     string
 }
 
 type milestoneImportModel struct {
@@ -257,14 +261,22 @@ type loadedMsg struct {
 }
 
 type syncPlanMsg struct {
-	changes []portfoliosync.Change
-	err     error
+	changes     []portfoliosync.Change
+	collections []portfoliosync.CollectionChange
+	err         error
 }
 
 type syncApplyMsg struct {
 	result     portfoliosync.ApplyResult
 	selectedID string
 	err        error
+}
+
+type collectionRefreshedMsg struct {
+	kind   portfoliosync.CollectionKind
+	id     string
+	result portfoliosync.ApplyResult
+	err    error
 }
 
 type editorFinishedMsg struct{ err error }
@@ -403,12 +415,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.syncChanges = msg.changes
+		m.collectionChanges = msg.collections
 		m.switchPage(PageSync)
 		m.cursor = 0
-		m.status = fmt.Sprintf("Sync plan: %d changes", countNonNoop(msg.changes))
+		m.status = fmt.Sprintf("Sync plan: %d changes", countNonNoop(msg.changes)+len(msg.collections))
 		m.err = nil
 		m.rebuildRows()
 		return m, nil
+	case collectionRefreshedMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err
+			m.logError("collection refresh failed", msg.err)
+			m.status = "Collection refresh failed"
+			return m, nil
+		}
+		m.err = nil
+		m.status = fmt.Sprintf("Refreshed %s %s: %d imported, %d updated, %d pulled, %d missing remote", msg.kind, msg.id, msg.result.ImportedMembers, msg.result.Updated, msg.result.Pulled, msg.result.MissingRemoteMembers)
+		return m, tea.Batch(m.loadCmd(), m.syncPlanCmd())
 	case syncApplyMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -421,7 +445,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Applied %s: %d created, %d updated, %d pulled, %d closed, %d blocked", msg.selectedID, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked)
 			delete(m.resolutions, msg.selectedID)
 		} else {
-			m.status = fmt.Sprintf("Sync applied: %d created, %d updated, %d pulled, %d closed, %d blocked", msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked)
+			m.status = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
 			m.resolutions = map[string]portfoliosync.ConflictPolicy{}
 		}
 		m.err = nil
@@ -865,6 +889,35 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "R", "shift+r":
 		m.status = "Reloading local files"
 		return m, m.loadCmd()
+	case "u":
+		if m.page == PageProjects || m.page == PageMilestones {
+			if m.remote == "" {
+				m.err = fmt.Errorf("no remote configured")
+				m.status = "Cannot refresh collection"
+				return m, nil
+			}
+			r, ok := m.selected()
+			if !ok {
+				m.status = "Select a project or milestone first"
+				return m, nil
+			}
+			kind := portfoliosync.CollectionProject
+			if m.page == PageProjects {
+				if string(r.Kind) != "project" {
+					m.status = "Select the project row, not one of its issues"
+					return m, nil
+				}
+			} else {
+				kind = portfoliosync.CollectionMilestone
+				if r.Kind != domain.KindMilestone {
+					m.status = "Select the milestone row, not one of its issues"
+					return m, nil
+				}
+			}
+			m.busy = true
+			m.status = fmt.Sprintf("Refreshing %s %s from GitLab…", kind, r.ID)
+			return m, m.collectionRefreshCmd(kind, r.ID)
+		}
 	case "/":
 		m.searching = true
 		m.query = ""
@@ -892,6 +945,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			r, ok := m.selected()
 			if !ok {
 				m.status = "Select a sync item first"
+				return m, nil
+			}
+			if r.CollectionAction != "" {
+				m.status = "Collection membership changes are applied together with S, or refresh the project/milestone with u"
 				return m, nil
 			}
 			if r.Action == portfoliosync.ActionConflict && m.resolutions[r.ID] == "" {
@@ -2363,6 +2420,8 @@ func (m Model) renderFooter(width int) string {
 		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
+	} else if m.page == PageProjects || m.page == PageMilestones {
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else {
 		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
@@ -2568,7 +2627,7 @@ func (m Model) projectRows() []row {
 }
 
 func (m Model) syncRows() []row {
-	if len(m.syncChanges) == 0 {
+	if len(m.syncChanges) == 0 && len(m.collectionChanges) == 0 {
 		return nil
 	}
 	changes := append([]portfoliosync.Change(nil), m.syncChanges...)
@@ -2589,6 +2648,13 @@ func (m Model) syncRows() []row {
 			r.Path, r.Description, r.State, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.RemoteRef, base.RemoteURL
 		}
 		out = append(out, r)
+	}
+	for _, c := range m.collectionChanges {
+		title := c.Member.Title
+		if strings.TrimSpace(c.CollectionTitle) != "" {
+			title = fmt.Sprintf("%s · %s", c.CollectionTitle, c.Member.Title)
+		}
+		out = append(out, row{ID: c.ID, Kind: domain.KindIssue, Title: title, Action: portfoliosync.ActionPull, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, RemoteRef: "#" + c.Member.IID, Description: c.Reason, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
 	}
 	return out
 }
@@ -2655,6 +2721,7 @@ func (m Model) loadCmd() tea.Cmd {
 func (m Model) syncPlanCmd() tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
+	projects := append([]*domain.Project{}, m.projects...)
 	milestones := append([]*domain.Milestone{}, m.milestones...)
 	debug := m.debug
 	debugOut := io.Discard
@@ -2671,14 +2738,21 @@ func (m Model) syncPlanCmd() tea.Cmd {
 		if err != nil {
 			return syncPlanMsg{err: err}
 		}
+		collectionPlan, err := portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
+		if err != nil {
+			return syncPlanMsg{err: err}
+		}
 		changes := append(mchanges, plan.Changes...)
-		return syncPlanMsg{changes: changes}
+		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes}
 	}
 }
 
 func (m Model) syncApplyCmd() tea.Cmd {
-	remote, applier := m.remote, m.applier
+	cfg, remote, store := m.cfg, m.remote, m.store
+	itemsRepo, projectRepo, milestoneRepo := m.itemsRepo, m.projectRepo, m.milestoneRepo
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
+	projects := append([]*domain.Project{}, m.projects...)
+	milestones := append([]*domain.Milestone{}, m.milestones...)
 	overrides := make(map[string]portfoliosync.ConflictPolicy, len(m.resolutions))
 	for id, p := range m.resolutions {
 		overrides[id] = p
@@ -2689,13 +2763,33 @@ func (m Model) syncApplyCmd() tea.Cmd {
 		debugOut = m.logger.Writer()
 	}
 	return func() tea.Msg {
-		result, err := applier.Apply(context.Background(), remote, items, portfoliosync.ApplyOptions{
-			ConflictPolicy:    portfoliosync.ConflictFail,
-			ConflictOverrides: overrides,
-			DebugGraphQL:      debug,
-			DebugOut:          debugOut,
-		})
-		return syncApplyMsg{result: result, err: err}
+		ctx := context.Background()
+		collectionPlan, err := portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
+		if err != nil {
+			return syncApplyMsg{err: fmt.Errorf("collection plan: %w", err)}
+		}
+		collectionResult, err := portfolioimport.ApplyCollectionImports(ctx, cfg, remote, itemsRepo, projectRepo, milestoneRepo, collectionPlan, nil)
+		if err != nil {
+			return syncApplyMsg{err: err}
+		}
+		epics, err := itemsRepo.List(domain.KindEpic)
+		if err != nil {
+			return syncApplyMsg{err: err}
+		}
+		issues, err := itemsRepo.List(domain.KindIssue)
+		if err != nil {
+			return syncApplyMsg{err: err}
+		}
+		items = append(epics, issues...)
+		result, err := portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(ctx, remote, items, portfoliosync.ApplyOptions{ConflictPolicy: portfoliosync.ConflictFail, ConflictOverrides: overrides, DebugGraphQL: debug, DebugOut: debugOut})
+		if err != nil {
+			return syncApplyMsg{result: result, err: err}
+		}
+		result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
+		if err := store.RecordCollectionBaselines(remote, collectionPlan.Current); err != nil {
+			return syncApplyMsg{result: result, err: fmt.Errorf("record collection baselines: %w", err)}
+		}
+		return syncApplyMsg{result: result}
 	}
 }
 
@@ -2720,6 +2814,69 @@ func (m Model) syncApplySelectedCmd(id string) tea.Cmd {
 			DebugOut:          debugOut,
 		})
 		return syncApplyMsg{result: result, selectedID: id, err: err}
+	}
+}
+
+func (m Model) collectionRefreshCmd(kind portfoliosync.CollectionKind, localID string) tea.Cmd {
+	cfg, remote, store := m.cfg, m.remote, m.store
+	itemsRepo, projectRepo, milestoneRepo := m.itemsRepo, m.projectRepo, m.milestoneRepo
+	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
+	projects := append([]*domain.Project{}, m.projects...)
+	milestones := append([]*domain.Milestone{}, m.milestones...)
+	debug := m.debug
+	debugOut := io.Discard
+	if m.logger != nil {
+		debugOut = m.logger.Writer()
+	}
+	return func() tea.Msg {
+		ctx := context.Background()
+		plan, err := portfoliosync.RemoteCollectionPlanFor(ctx, cfg, remote, kind, localID, items, projects, milestones, store, nil)
+		if err != nil {
+			return collectionRefreshedMsg{kind: kind, id: localID, err: err}
+		}
+		collectionResult, err := portfolioimport.ApplyCollectionImports(ctx, cfg, remote, itemsRepo, projectRepo, milestoneRepo, plan, nil)
+		if err != nil {
+			return collectionRefreshedMsg{kind: kind, id: localID, err: err}
+		}
+		epics, err := itemsRepo.List(domain.KindEpic)
+		if err != nil {
+			return collectionRefreshedMsg{kind: kind, id: localID, err: err}
+		}
+		issues, err := itemsRepo.List(domain.KindIssue)
+		if err != nil {
+			return collectionRefreshedMsg{kind: kind, id: localID, err: err}
+		}
+		items = append(epics, issues...)
+		selected := map[string]bool{}
+		for _, id := range collectionResult.LocalIDs {
+			if strings.TrimSpace(id) != "" {
+				selected[id] = true
+			}
+		}
+		if current, ok := plan.Current[portfoliosync.CollectionKey(kind, localID)]; ok {
+			for _, member := range current.Members {
+				if strings.TrimSpace(member.LocalID) != "" {
+					selected[member.LocalID] = true
+				}
+			}
+		}
+		ids := make([]string, 0, len(selected))
+		for id := range selected {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		result := portfoliosync.ApplyResult{}
+		if len(ids) > 0 {
+			result, err = portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(ctx, remote, items, portfoliosync.ApplyOptions{ConflictPolicy: portfoliosync.ConflictFail, ItemIDs: ids, DebugGraphQL: debug, DebugOut: debugOut})
+			if err != nil {
+				return collectionRefreshedMsg{kind: kind, id: localID, result: result, err: err}
+			}
+		}
+		result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
+		if err := store.RecordCollectionBaselines(remote, plan.Current); err != nil {
+			return collectionRefreshedMsg{kind: kind, id: localID, result: result, err: err}
+		}
+		return collectionRefreshedMsg{kind: kind, id: localID, result: result}
 	}
 }
 

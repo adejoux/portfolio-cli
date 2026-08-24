@@ -167,6 +167,90 @@ func MembersFromIssueSummaries(summaries []gitlabremote.RecentIssueSummary) []Co
 	return sortedCollectionMembers(members)
 }
 
+// LocalCollectionSnapshot builds an initial tracked collection baseline from
+// the issues that are already linked locally. It deliberately does not contact
+// GitLab, which lets a targeted refresh discover remote-only members without
+// mutating the sync store first.
+func LocalCollectionSnapshot(
+	remoteName string,
+	kind CollectionKind,
+	localID string,
+	items []*domain.WorkItem,
+	projects []*domain.Project,
+	milestones []*domain.Milestone,
+	includeClosed bool,
+) (CollectionSnapshot, error) {
+	projectByID := make(map[string]*domain.Project, len(projects))
+	for _, project := range projects {
+		if project != nil {
+			projectByID[project.ID] = project
+		}
+	}
+	milestoneByID := make(map[string]*domain.Milestone, len(milestones))
+	for _, milestone := range milestones {
+		if milestone != nil {
+			milestoneByID[milestone.ID] = milestone
+		}
+	}
+
+	tracked := CollectionSnapshot{Key: CollectionKey(kind, localID), Kind: kind, LocalID: strings.TrimSpace(localID), IncludeClosed: includeClosed}
+	switch kind {
+	case CollectionProject:
+		project := projectByID[localID]
+		if project == nil {
+			return CollectionSnapshot{}, fmt.Errorf("project %q not found", localID)
+		}
+		if strings.TrimSpace(project.GitLab.Path) == "" {
+			return CollectionSnapshot{}, fmt.Errorf("project %q has no GitLab path", localID)
+		}
+		if project.GitLab.Remote != "" && project.GitLab.Remote != remoteName {
+			return CollectionSnapshot{}, fmt.Errorf("project %q uses remote %q, not %q", localID, project.GitLab.Remote, remoteName)
+		}
+		tracked.Title = project.Name
+		tracked.RemotePath = project.GitLab.Path
+	case CollectionMilestone:
+		milestone := milestoneByID[localID]
+		if milestone == nil {
+			return CollectionSnapshot{}, fmt.Errorf("milestone %q not found", localID)
+		}
+		ref, linked := milestone.Remotes[remoteName]
+		if !linked || strings.TrimSpace(ref.ID) == "" {
+			return CollectionSnapshot{}, fmt.Errorf("milestone %q is not linked to remote %q", localID, remoteName)
+		}
+		tracked.Title = milestone.Title
+		tracked.RemoteID = ref.ID
+	default:
+		return CollectionSnapshot{}, fmt.Errorf("unsupported collection kind %q", kind)
+	}
+
+	for _, item := range items {
+		if item == nil || item.Kind != domain.KindIssue {
+			continue
+		}
+		ref, linked := item.Remotes[remoteName]
+		if !linked || strings.TrimSpace(ref.IID) == "" {
+			continue
+		}
+		project := projectByID[item.Project]
+		if project == nil || strings.TrimSpace(project.GitLab.Path) == "" {
+			continue
+		}
+		belongs := false
+		switch kind {
+		case CollectionProject:
+			belongs = item.Project == localID
+		case CollectionMilestone:
+			belongs = localReferencesMilestone(item, milestoneByID[localID])
+		}
+		if !belongs {
+			continue
+		}
+		tracked.Members = append(tracked.Members, CollectionMember{Kind: domain.KindIssue, RemoteID: strings.TrimSpace(ref.ID), IID: strings.TrimSpace(ref.IID), ProjectPath: strings.TrimSpace(project.GitLab.Path), LocalID: item.ID, Title: item.Title, State: strings.ToLower(strings.TrimSpace(item.State))})
+	}
+	tracked.Members = sortedCollectionMembers(tracked.Members)
+	return tracked, nil
+}
+
 func RemoteCollectionPlan(
 	ctx context.Context,
 	cfg config.Config,
@@ -180,7 +264,23 @@ func RemoteCollectionPlan(
 	if err != nil {
 		return CollectionPlan{}, err
 	}
-	if len(snapshot.Collections) == 0 {
+	return RemoteCollectionPlanWithCollections(ctx, cfg, remoteName, items, projects, milestones, snapshot.Collections)
+}
+
+// RemoteCollectionPlanWithCollections builds the remote collection plan from
+// an explicit set of tracked collection snapshots. It is used by targeted
+// refresh operations so a project or milestone can be previewed/refreshed even
+// before it has been persisted as a tracked collection baseline.
+func RemoteCollectionPlanWithCollections(
+	ctx context.Context,
+	cfg config.Config,
+	remoteName string,
+	items []*domain.WorkItem,
+	projects []*domain.Project,
+	milestones []*domain.Milestone,
+	collections map[string]CollectionSnapshot,
+) (CollectionPlan, error) {
+	if len(collections) == 0 {
 		return CollectionPlan{Current: map[string]CollectionSnapshot{}}, nil
 	}
 
@@ -227,15 +327,15 @@ func RemoteCollectionPlan(
 		localByMemberKey[key] = item
 	}
 
-	keys := make([]string, 0, len(snapshot.Collections))
-	for key := range snapshot.Collections {
+	keys := make([]string, 0, len(collections))
+	for key := range collections {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 
 	plan := CollectionPlan{Current: map[string]CollectionSnapshot{}}
 	for _, key := range keys {
-		tracked := snapshot.Collections[key]
+		tracked := collections[key]
 		var summaries []gitlabremote.RecentIssueSummary
 
 		switch tracked.Kind {
@@ -289,6 +389,11 @@ func RemoteCollectionPlan(
 
 		rawRemoteMembers := MembersFromIssueSummaries(summaries)
 		currentMembers := trackedCurrentMembers(rawRemoteMembers, baseline, tracked.IncludeClosed)
+		for idx := range currentMembers {
+			if local := localByMemberKey[CollectionMemberKey(currentMembers[idx])]; local != nil {
+				currentMembers[idx].LocalID = local.ID
+			}
+		}
 		current := tracked
 		current.Key = key
 		current.Members = sortedCollectionMembers(currentMembers)
@@ -395,4 +500,40 @@ func collectionMissingReason(kind CollectionKind) string {
 		return "issue was present in the project baseline but is no longer returned by GitLab; it may have been moved, deleted, or become inaccessible"
 	}
 	return "issue is no longer a member of this GitLab milestone; work-item sync will reconcile the milestone field when the issue still exists"
+}
+
+// RemoteCollectionPlanFor builds a plan for one project or milestone. If the
+// collection has not been tracked before, the initial baseline is derived from
+// the issues already linked locally so remote-only members are still detected.
+func RemoteCollectionPlanFor(
+	ctx context.Context,
+	cfg config.Config,
+	remoteName string,
+	kind CollectionKind,
+	localID string,
+	items []*domain.WorkItem,
+	projects []*domain.Project,
+	milestones []*domain.Milestone,
+	store *Store,
+	includeClosed *bool,
+) (CollectionPlan, error) {
+	key := CollectionKey(kind, localID)
+	snapshot, err := store.Load(remoteName)
+	if err != nil {
+		return CollectionPlan{}, err
+	}
+	tracked, ok := snapshot.Collections[key]
+	if !ok {
+		value := false
+		if includeClosed != nil {
+			value = *includeClosed
+		}
+		tracked, err = LocalCollectionSnapshot(remoteName, kind, localID, items, projects, milestones, value)
+		if err != nil {
+			return CollectionPlan{}, err
+		}
+	} else if includeClosed != nil {
+		tracked.IncludeClosed = *includeClosed
+	}
+	return RemoteCollectionPlanWithCollections(ctx, cfg, remoteName, items, projects, milestones, map[string]CollectionSnapshot{key: tracked})
 }
