@@ -5,8 +5,8 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/portfolio"
 	"github.com/example/portfolio-cli/internal/service"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
 func TestProjectGraphBuildsHierarchyAndGitLabURLs(t *testing.T) {
@@ -40,7 +40,7 @@ func TestProjectGraphBuildsHierarchyAndGitLabURLs(t *testing.T) {
 		Revision: 7, Remote: "gitlab-main",
 		Epics: []*domain.WorkItem{epic}, Issues: []*domain.WorkItem{issue},
 		Projects: []*domain.Project{project},
-		Index:    portfolio.NewPortfolioIndex(items, nil, []*domain.Project{project}, "gitlab-main"),
+		Index:    portfoliosync.NewPortfolioIndex(items, nil, []*domain.Project{project}, "gitlab-main"),
 	}
 
 	graph := projectGraph(cfg, snap)

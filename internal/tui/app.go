@@ -70,7 +70,7 @@ type Model struct {
 	issues         []*domain.WorkItem
 	projects       []*domain.Project
 	milestones     []*domain.Milestone
-	portfolioIndex *portfolio.PortfolioIndex
+	portfolioIndex *portfoliosync.PortfolioIndex
 
 	page         Page
 	rows         []row
@@ -356,7 +356,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		allItems := make([]*domain.WorkItem, 0, len(m.epics)+len(m.issues))
 		allItems = append(allItems, m.epics...)
 		allItems = append(allItems, m.issues...)
-		m.portfolioIndex = portfolio.NewPortfolioIndex(allItems, m.milestones, m.projects, m.remote)
+		m.portfolioIndex = portfoliosync.NewPortfolioIndex(allItems, m.milestones, m.projects, m.remote)
 		m.status = fmt.Sprintf("Loaded %d epics, %d issues, %d milestones", len(m.epics), len(m.issues), len(m.milestones))
 		m.err = nil
 		m.rebuildRows()

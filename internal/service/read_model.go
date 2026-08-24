@@ -10,8 +10,8 @@ import (
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/markdown"
-	"github.com/example/portfolio-cli/internal/portfolio"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
 // Snapshot is an immutable point-in-time view of the local Markdown portfolio.
@@ -24,7 +24,7 @@ type Snapshot struct {
 	Issues     []*domain.WorkItem
 	Projects   []*domain.Project
 	Milestones []*domain.Milestone
-	Index      *portfolio.PortfolioIndex
+	Index      *portfoliosync.PortfolioIndex
 }
 
 type ReadModel struct {
@@ -88,7 +88,7 @@ func (r *ReadModel) Load(ctx context.Context) (Snapshot, error) {
 		Issues:     issues,
 		Projects:   projects,
 		Milestones: milestones,
-		Index:      portfolio.NewPortfolioIndex(all, milestones, projects, r.remote),
+		Index:      portfoliosync.NewPortfolioIndex(all, milestones, projects, r.remote),
 	}
 
 	r.mu.Lock()

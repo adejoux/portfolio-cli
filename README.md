@@ -1579,9 +1579,10 @@ live-reload contract expected from a native filesystem watcher.
 
 ### Shared PortfolioIndex
 
-`PortfolioIndex` now lives in `internal/portfolio` instead of `internal/sync`.
-The sync package retains a compatibility alias, while TUI and server code use
-the neutral portfolio implementation directly.
+The server reuses the existing `internal/sync.PortfolioIndex` for the initial
+server implementation. This keeps reference resolution shared with the TUI and
+sync engine without introducing a package move while the server branch is being
+stabilized.
 
 ```text
 CLI ─┐
