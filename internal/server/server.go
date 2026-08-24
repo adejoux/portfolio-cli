@@ -1,0 +1,527 @@
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/domain"
+	portfoliosearch "github.com/example/portfolio-cli/internal/search"
+	"github.com/example/portfolio-cli/internal/service"
+)
+
+//go:embed static/*
+var embeddedStatic embed.FS
+
+type Options struct {
+	Listen       string
+	Remote       string
+	NoUI         bool
+	Open         bool
+	Debug        bool
+	TokenEnv     string
+	PollInterval time.Duration
+	Logger       *log.Logger
+}
+
+type Server struct {
+	cfg       config.Config
+	opts      Options
+	readModel *service.ReadModel
+	events    *eventBroker
+	token     string
+	handler   http.Handler
+}
+
+func New(cfg config.Config, opts Options) (*Server, error) {
+	if strings.TrimSpace(opts.Listen) == "" {
+		opts.Listen = "127.0.0.1:8080"
+	}
+	remote, err := resolveRemote(cfg, opts.Remote)
+	if err != nil {
+		return nil, err
+	}
+	opts.Remote = remote
+
+	token := ""
+	if strings.TrimSpace(opts.TokenEnv) != "" {
+		token = strings.TrimSpace(os.Getenv(opts.TokenEnv))
+		if token == "" {
+			return nil, fmt.Errorf("environment variable %s is empty", opts.TokenEnv)
+		}
+	}
+	if !isLoopbackListen(opts.Listen) && token == "" {
+		return nil, fmt.Errorf(
+			"refusing to listen on %q without authentication; use --token-env or bind to 127.0.0.1",
+			opts.Listen,
+		)
+	}
+	if opts.Logger == nil {
+		opts.Logger = log.New(os.Stderr, "portfolio-server ", log.LstdFlags)
+	}
+
+	s := &Server{
+		cfg:       cfg,
+		opts:      opts,
+		readModel: service.NewReadModel(cfg, remote),
+		events:    newEventBroker(),
+		token:     token,
+	}
+	s.handler = s.routes()
+	return s, nil
+}
+
+func (s *Server) Handler() http.Handler { return s.handler }
+
+func (s *Server) Run(ctx context.Context) error {
+	initial, err := s.readModel.Load(ctx)
+	if err != nil {
+		return err
+	}
+
+	httpServer := &http.Server{
+		Addr:              s.opts.Listen,
+		Handler:           s.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	listener, err := net.Listen("tcp", s.opts.Listen)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", s.opts.Listen, err)
+	}
+	defer listener.Close()
+
+	s.opts.Logger.Printf(
+		"listening on http://%s (revision=%d, epics=%d, issues=%d, projects=%d)",
+		listener.Addr().String(), initial.Revision, len(initial.Epics), len(initial.Issues), len(initial.Projects),
+	)
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	go watchPortfolio(
+		watchCtx, s.cfg, s.readModel, s.events, s.opts.PollInterval,
+		func(err error) { s.opts.Logger.Printf("reload error: %v", err) },
+	)
+
+	if s.opts.Open && !s.opts.NoUI {
+		go func() {
+			// Give the listener a brief head start before handing the URL to
+			// the desktop browser.
+			time.Sleep(100 * time.Millisecond)
+			if err := openBrowser("http://" + browserAddress(listener.Addr())); err != nil {
+				s.opts.Logger.Printf("open browser: %v", err)
+			}
+		}()
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		err := httpServer.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		errCh <- err
+	}()
+
+	select {
+	case <-ctx.Done():
+		cancelWatch()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+		return <-errCh
+	case err := <-errCh:
+		return err
+	}
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/portfolio", s.handlePortfolio)
+	mux.HandleFunc("GET /api/v1/graph", s.handleGraph)
+	mux.HandleFunc("GET /api/v1/projects", s.handleProjects)
+	mux.HandleFunc("GET /api/v1/projects/{id}", s.handleProject)
+	mux.HandleFunc("GET /api/v1/epics", s.handleEpics)
+	mux.HandleFunc("GET /api/v1/epics/{id}", s.handleEpic)
+	mux.HandleFunc("GET /api/v1/issues", s.handleIssues)
+	mux.HandleFunc("GET /api/v1/issues/{id}", s.handleIssue)
+	mux.HandleFunc("GET /api/v1/milestones", s.handleMilestones)
+	mux.HandleFunc("GET /api/v1/milestones/{id}", s.handleMilestone)
+	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
+	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
+
+	if !s.opts.NoUI {
+		staticFS, _ := fs.Sub(embeddedStatic, "static")
+		fileServer := http.FileServer(http.FS(staticFS))
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				http.NotFound(w, r)
+				return
+			}
+			path := strings.TrimPrefix(r.URL.Path, "/")
+			if path == "" {
+				path = "index.html"
+			}
+			if _, err := fs.Stat(staticFS, path); err != nil {
+				// SPA fallback.
+				r2 := r.Clone(r.Context())
+				u := *r.URL
+				u.Path = "/"
+				r2.URL = &u
+				fileServer.ServeHTTP(w, r2)
+				return
+			}
+			if ext := strings.ToLower(strings.TrimPrefix(filepathExt(path), ".")); ext != "" {
+				if contentType := mime.TypeByExtension("." + ext); contentType != "" {
+					w.Header().Set("Content-Type", contentType)
+				}
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	}
+
+	var handler http.Handler = mux
+	if s.token != "" {
+		handler = s.authMiddleware(handler)
+	}
+	if s.opts.Debug {
+		handler = s.debugMiddleware(handler)
+	}
+	return handler
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	snap := s.readModel.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok", "revision": snap.Revision, "loadedAt": snap.LoadedAt,
+	})
+}
+
+func (s *Server) handlePortfolio(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, projectPortfolio(s.cfg, s.readModel.Snapshot()))
+}
+
+func (s *Server) handleGraph(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, projectGraph(s.cfg, s.readModel.Snapshot()))
+}
+
+func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
+	snap := s.readModel.Snapshot()
+	out := make([]ProjectDTO, 0, len(snap.Projects))
+	for _, project := range snap.Projects {
+		out = append(out, projectDTO(s.cfg, snap.Remote, project))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap := s.readModel.Snapshot()
+	for _, project := range snap.Projects {
+		if project.ID == id {
+			writeJSON(w, http.StatusOK, projectDTO(s.cfg, snap.Remote, project))
+			return
+		}
+	}
+	writeProblem(w, http.StatusNotFound, "project not found")
+}
+
+func (s *Server) handleEpics(w http.ResponseWriter, _ *http.Request) {
+	s.handleWorkItemList(w, domain.KindEpic)
+}
+
+func (s *Server) handleIssues(w http.ResponseWriter, _ *http.Request) {
+	s.handleWorkItemList(w, domain.KindIssue)
+}
+
+func (s *Server) handleWorkItemList(w http.ResponseWriter, kind domain.Kind) {
+	snap := s.readModel.Snapshot()
+	items := snap.Epics
+	if kind == domain.KindIssue {
+		items = snap.Issues
+	}
+	out := make([]WorkItemDTO, 0, len(items))
+	for _, item := range items {
+		out = append(out, workItemDTO(s.cfg, snap, item))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleEpic(w http.ResponseWriter, r *http.Request) {
+	s.handleWorkItem(w, r, domain.KindEpic)
+}
+
+func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
+	s.handleWorkItem(w, r, domain.KindIssue)
+}
+
+func (s *Server) handleWorkItem(w http.ResponseWriter, r *http.Request, kind domain.Kind) {
+	ref := strings.TrimSpace(r.PathValue("id"))
+	snap := s.readModel.Snapshot()
+	if snap.Index == nil {
+		writeProblem(w, http.StatusNotFound, "work item not found")
+		return
+	}
+	item := snap.Index.Item(ref)
+	if item == nil || item.Kind != kind {
+		writeProblem(w, http.StatusNotFound, string(kind)+" not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, workItemDTO(s.cfg, snap, item))
+}
+
+func (s *Server) handleMilestones(w http.ResponseWriter, _ *http.Request) {
+	snap := s.readModel.Snapshot()
+	out := make([]MilestoneDTO, 0, len(snap.Milestones))
+	for _, milestone := range snap.Milestones {
+		out = append(out, milestoneDTO(s.cfg, snap.Remote, milestone))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleMilestone(w http.ResponseWriter, r *http.Request) {
+	ref := strings.TrimSpace(r.PathValue("id"))
+	snap := s.readModel.Snapshot()
+	if snap.Index != nil {
+		if milestone := snap.Index.Milestone(ref); milestone != nil {
+			writeJSON(w, http.StatusOK, milestoneDTO(s.cfg, snap.Remote, milestone))
+			return
+		}
+	}
+	writeProblem(w, http.StatusNotFound, "milestone not found")
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeJSON(w, http.StatusOK, []portfoliosearch.Result{})
+		return
+	}
+	filters := portfoliosearch.Filters{
+		State:   strings.TrimSpace(r.URL.Query().Get("state")),
+		Project: strings.TrimSpace(r.URL.Query().Get("project")),
+		Label:   strings.TrimSpace(r.URL.Query().Get("label")),
+	}
+	switch strings.TrimSpace(r.URL.Query().Get("kind")) {
+	case "issue":
+		filters.Kind = domain.KindIssue
+	case "epic":
+		filters.Kind = domain.KindEpic
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			filters.Limit = n
+		}
+	}
+	results, err := s.readModel.Search(r.Context(), query, filters)
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]SearchResultDTO, 0, len(results))
+	for _, result := range results {
+		out = append(out, SearchResultDTO{
+			ID: result.ID, Slug: result.Slug, Kind: result.Kind,
+			Title: result.Title, Project: result.Project, State: result.State,
+			Parent: result.Parent, Path: result.Path,
+			Description: result.Description, Rank: result.Rank,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeProblem(w, http.StatusInternalServerError, "streaming is not supported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	events, cancel := s.events.subscribe()
+	defer cancel()
+
+	snap := s.readModel.Snapshot()
+	initial := Event{
+		Type: "portfolio.ready", Revision: snap.Revision, Time: time.Now().UTC(),
+	}
+	if err := writeSSE(w, initial); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	keepAlive := time.NewTicker(20 * time.Second)
+	defer keepAlive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepAlive.C:
+			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			if err := writeSSE(w, event); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func writeSSE(w http.ResponseWriter, event Event) error {
+	raw, err := encodeSSEData(event)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "event: %s\n", event.Type); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+		return err
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeProblem(w http.ResponseWriter, status int, detail string) {
+	writeJSON(w, status, map[string]any{
+		"type":   "about:blank",
+		"title":  http.StatusText(status),
+		"status": status,
+		"detail": detail,
+	})
+}
+
+func resolveRemote(cfg config.Config, requested string) (string, error) {
+	requested = strings.TrimSpace(requested)
+	if requested != "" {
+		if _, ok := cfg.Remotes[requested]; !ok {
+			return "", fmt.Errorf("remote %q is not configured", requested)
+		}
+		return requested, nil
+	}
+	if len(cfg.Remotes) == 1 {
+		for name := range cfg.Remotes {
+			return name, nil
+		}
+	}
+	// A server can still expose a fully useful local portfolio when zero or
+	// multiple GitLab remotes exist; remote links are simply omitted.
+	return "", nil
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSpace(host)
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) ||
+			subtle.ConstantTimeCompare([]byte(strings.TrimSpace(strings.TrimPrefix(auth, prefix))), []byte(s.token)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="portfolio-server"`)
+			writeProblem(w, http.StatusUnauthorized, "missing or invalid bearer token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) debugMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		s.opts.Logger.Printf("%s %s %s", r.Method, safeRequestURL(r.URL), time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func safeRequestURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	copy := *u
+	copy.RawQuery = ""
+	return copy.String()
+}
+
+func browserAddress(addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func openBrowser(target string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", target)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	return cmd.Start()
+}
+
+func filepathExt(path string) string {
+	idx := strings.LastIndexByte(path, '.')
+	if idx < 0 {
+		return ""
+	}
+	return path[idx:]
+}

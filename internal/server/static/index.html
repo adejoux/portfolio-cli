@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#111318" />
+  <title>Portfolio</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand"><span class="logo">P</span><div><b>Portfolio</b><small id="revision">loading</small></div></div>
+      <div id="counts"></div>
+      <div id="connection"><i></i><span>loading</span></div>
+    </header>
+    <div class="toolbar">
+      <label>⌕ <input id="search" placeholder="Filter title, project, status or label…" /></label>
+      <button id="fit">Fit</button>
+      <small id="last-event"></small>
+    </div>
+    <main>
+      <section id="canvas"><svg id="graph"><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg></section>
+      <aside id="drawer"><button id="close">×</button><div id="detail"></div></aside>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

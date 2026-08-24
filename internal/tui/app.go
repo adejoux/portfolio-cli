@@ -70,7 +70,7 @@ type Model struct {
 	issues         []*domain.WorkItem
 	projects       []*domain.Project
 	milestones     []*domain.Milestone
-	portfolioIndex *portfoliosync.PortfolioIndex
+	portfolioIndex *portfolio.PortfolioIndex
 
 	page         Page
 	rows         []row
@@ -356,7 +356,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		allItems := make([]*domain.WorkItem, 0, len(m.epics)+len(m.issues))
 		allItems = append(allItems, m.epics...)
 		allItems = append(allItems, m.issues...)
-		m.portfolioIndex = portfoliosync.NewPortfolioIndex(allItems, m.milestones, m.projects, m.remote)
+		m.portfolioIndex = portfolio.NewPortfolioIndex(allItems, m.milestones, m.projects, m.remote)
 		m.status = fmt.Sprintf("Loaded %d epics, %d issues, %d milestones", len(m.epics), len(m.issues), len(m.milestones))
 		m.err = nil
 		m.rebuildRows()
@@ -1361,10 +1361,6 @@ func (m Model) renderWorkItemImport(width, height int) string {
 	lines = append(lines, "", m.styles.Muted.Render(pageState),
 		m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("Esc")+" cancel")
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
-}
-
-func (m Model) listRecentWorkItemsCmd(kind domain.Kind) tea.Cmd {
-	return m.listRecentWorkItemsPageCmd(kind, "", false)
 }
 
 func (m Model) listRecentWorkItemsCmd(kind domain.Kind) tea.Cmd {

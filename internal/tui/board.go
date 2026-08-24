@@ -181,7 +181,7 @@ func (m Model) boardSelectedRow() (row, bool) {
 	if item == nil {
 		return row{}, false
 	}
-	return workItemRow(item, 0, false, false, m.remote), true
+	return m.workItemRow(item, 0, false, false), true
 }
 
 func (m Model) moveBoardIssueStatusCmd() tea.Cmd {

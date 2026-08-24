@@ -1460,3 +1460,152 @@ Resolution order is:
 Project links use the same central URL builder and fall back to the active TUI
 remote when a project's `gitlab.remote` is empty. This fixes OSC 8 targets that
 previously contained only `group/subgroup/project` instead of a full URL.
+
+
+## Local web server
+
+`portfolio server` exposes the same Markdown portfolio used by the CLI and TUI
+through a local HTTP API and an embedded graph UI.
+
+```bash
+portfolio server
+portfolio server --open
+portfolio server --remote gitlab-main --listen 127.0.0.1:8080
+portfolio server --no-ui
+portfolio server --debug
+```
+
+The default listen address is `127.0.0.1:8080`. Binding to a non-loopback
+address is rejected unless a bearer token is configured:
+
+```bash
+export PORTFOLIO_SERVER_TOKEN='...'
+portfolio server \
+  --listen 0.0.0.0:8080 \
+  --token-env PORTFOLIO_SERVER_TOKEN
+```
+
+Static UI assets remain public, but every `/api/` request requires the bearer
+token. The embedded browser UI prompts once for that token, keeps it in
+`sessionStorage`, and uses authenticated `fetch` both for JSON calls and the
+SSE stream.
+
+### HTTP API
+
+The initial server is intentionally read-oriented. Markdown remains the source
+of truth and GitLab remains a remote rather than becoming a second application
+database.
+
+```text
+GET /api/v1/health
+GET /api/v1/portfolio
+
+GET /api/v1/projects
+GET /api/v1/projects/{id}
+
+GET /api/v1/epics
+GET /api/v1/epics/{id}
+
+GET /api/v1/issues
+GET /api/v1/issues/{id}
+
+GET /api/v1/milestones
+GET /api/v1/milestones/{id}
+
+GET /api/v1/graph
+
+GET /api/v1/search?q=oauth
+GET /api/v1/search?q=oauth&kind=issue&project=api&state=open&limit=20
+
+GET /api/v1/events
+```
+
+`/api/v1/graph` is a projection of the portfolio domain rather than the primary
+storage model:
+
+```json
+{
+  "revision": 12,
+  "nodes": [
+    {
+      "id": "epc_auth",
+      "kind": "epic",
+      "title": "Authentication",
+      "state": "open"
+    },
+    {
+      "id": "iss_oauth",
+      "kind": "issue",
+      "title": "OAuth callback",
+      "project": "api"
+    }
+  ],
+  "edges": [
+    {
+      "id": "hierarchy:epc_auth:iss_oauth",
+      "source": "epc_auth",
+      "target": "iss_oauth",
+      "kind": "hierarchy"
+    }
+  ]
+}
+```
+
+Hierarchy and `depends_on` relations are projected as graph edges. GitLab links
+are resolved from the configured remote and project path when a persisted
+absolute `webUrl` is not available.
+
+### Live reload and SSE
+
+The server watches the configured issues, epics, projects and milestones
+directories. A change reloads the Markdown repositories, rebuilds the shared
+`PortfolioIndex`, refreshes the SQLite FTS index, and emits:
+
+```text
+event: portfolio.changed
+data: {"type":"portfolio.changed","revision":13,...}
+```
+
+The browser listens on `/api/v1/events` and refetches the authoritative graph
+projection after a revision change. The watcher uses a short filesystem
+fingerprint poll by default, controlled with:
+
+```bash
+portfolio server --poll-interval 1s
+```
+
+This keeps the server dependency-free while preserving the same observable
+live-reload contract expected from a native filesystem watcher.
+
+### Shared PortfolioIndex
+
+`PortfolioIndex` now lives in `internal/portfolio` instead of `internal/sync`.
+The sync package retains a compatibility alias, while TUI and server code use
+the neutral portfolio implementation directly.
+
+```text
+CLI ─┐
+TUI ─┼── domain/services ── Markdown repositories
+Web ─┘          │
+                ├── PortfolioIndex
+                └── SQLite FTS
+```
+
+### Svelte Flow source
+
+The `web/` directory contains the Svelte 5 / Svelte Flow frontend source.
+It consumes `/api/v1/graph`, listens to `/api/v1/events`, filters nodes locally,
+shows a detail drawer and opens GitLab URLs returned by the server.
+
+```bash
+cd web
+npm install
+npm run build
+```
+
+The Vite build target is `internal/server/static`, which is embedded into the
+Go binary with `go:embed`.
+
+A dependency-free prebuilt fallback UI is committed under
+`internal/server/static` so `portfolio server` remains usable even when the
+frontend toolchain is not installed.

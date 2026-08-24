@@ -1,0 +1,87 @@
+package server
+
+import (
+	"testing"
+
+	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/portfolio"
+	"github.com/example/portfolio-cli/internal/service"
+)
+
+func TestProjectGraphBuildsHierarchyAndGitLabURLs(t *testing.T) {
+	cfg := config.Default()
+	cfg.Remotes = map[string]config.Remote{
+		"gitlab-main": {
+			URL:       "https://gitlab.example.com",
+			GroupPath: "platform",
+		},
+	}
+	project := &domain.Project{
+		ID: "api", Name: "API",
+		GitLab: domain.ProjectGitLab{Remote: "gitlab-main", Path: "platform/api"},
+	}
+	epic := &domain.WorkItem{
+		ID: "epc_auth", Slug: "auth", Kind: domain.KindEpic,
+		Title: "Authentication", State: "open",
+		Remotes: map[string]domain.RemoteRef{
+			"gitlab-main": {IID: "12", Reference: "&12"},
+		},
+	}
+	issue := &domain.WorkItem{
+		ID: "iss_oauth", Slug: "oauth", Kind: domain.KindIssue,
+		Title: "OAuth callback", State: "open", Project: "api", Parent: "epc_auth",
+		Remotes: map[string]domain.RemoteRef{
+			"gitlab-main": {IID: "42", Reference: "#42"},
+		},
+	}
+	items := []*domain.WorkItem{epic, issue}
+	snap := service.Snapshot{
+		Revision: 7, Remote: "gitlab-main",
+		Epics: []*domain.WorkItem{epic}, Issues: []*domain.WorkItem{issue},
+		Projects: []*domain.Project{project},
+		Index:    portfolio.NewPortfolioIndex(items, nil, []*domain.Project{project}, "gitlab-main"),
+	}
+
+	graph := projectGraph(cfg, snap)
+	if len(graph.Nodes) != 2 {
+		t.Fatalf("nodes=%d", len(graph.Nodes))
+	}
+	if len(graph.Edges) != 1 {
+		t.Fatalf("edges=%#v", graph.Edges)
+	}
+	if graph.Edges[0].Source != epic.ID || graph.Edges[0].Target != issue.ID {
+		t.Fatalf("unexpected hierarchy edge %#v", graph.Edges[0])
+	}
+
+	var issueNode GraphNode
+	for _, node := range graph.Nodes {
+		if node.ID == issue.ID {
+			issueNode = node
+		}
+	}
+	if issueNode.URL != "https://gitlab.example.com/platform/api/-/issues/42" {
+		t.Fatalf("issue url=%q", issueNode.URL)
+	}
+}
+
+func TestAbsoluteRemoteURLWins(t *testing.T) {
+	cfg := config.Default()
+	cfg.Remotes = map[string]config.Remote{
+		"gitlab-main": {URL: "https://gitlab.example.com", GroupPath: "platform"},
+	}
+	item := &domain.WorkItem{
+		ID: "epc_1", Kind: domain.KindEpic,
+		Remotes: map[string]domain.RemoteRef{
+			"gitlab-main": {
+				IID: "1",
+				URL: "https://gitlab.example.com/groups/platform/-/work_items/999",
+			},
+		},
+	}
+	snap := service.Snapshot{Remote: "gitlab-main"}
+	got := gitLabWorkItemURL(cfg, snap, item, item.Remotes["gitlab-main"])
+	if got != item.Remotes["gitlab-main"].URL {
+		t.Fatalf("url=%q", got)
+	}
+}

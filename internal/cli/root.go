@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
@@ -19,6 +21,7 @@ import (
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	rendermarkdown "github.com/example/portfolio-cli/internal/render/markdown"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
+	portfolioserver "github.com/example/portfolio-cli/internal/server"
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/template"
@@ -42,7 +45,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newTUICmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newTUICmd(), newServerCmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {
@@ -1353,6 +1356,52 @@ func newTUICmd() *cobra.Command {
 	cmd.Flags().StringVar(&markdownMode, "markdown", "glamour", "Markdown renderer for descriptions: glamour or plain")
 	cmd.Flags().StringVar(&logFile, "log-file", ".portfolio/tui.log", "TUI operation log file")
 	cmd.Flags().BoolVar(&debug, "debug", false, "enable detailed TUI and GitLab request/response logging")
+	return cmd
+}
+
+func newServerCmd() *cobra.Command {
+	var listen string
+	var remote string
+	var openBrowser bool
+	var noUI bool
+	var debug bool
+	var tokenEnv string
+	var pollInterval time.Duration
+
+	cmd := &cobra.Command{
+		Use:   "server",
+		Short: "Serve the local portfolio over HTTP with a live graph UI",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+
+			srv, err := portfolioserver.New(cfg, portfolioserver.Options{
+				Listen:       listen,
+				Remote:       remote,
+				Open:         openBrowser,
+				NoUI:         noUI,
+				Debug:        debug,
+				TokenEnv:     tokenEnv,
+				PollInterval: pollInterval,
+			})
+			if err != nil {
+				return err
+			}
+
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return srv.Run(ctx)
+		},
+	}
+	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "HTTP listen address")
+	cmd.Flags().StringVar(&remote, "remote", "", "GitLab remote used for remote links")
+	cmd.Flags().BoolVar(&openBrowser, "open", false, "open the embedded web UI in the default browser")
+	cmd.Flags().BoolVar(&noUI, "no-ui", false, "serve only the HTTP API")
+	cmd.Flags().BoolVar(&debug, "debug", false, "log HTTP requests")
+	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "environment variable containing a bearer token (required for non-loopback listen addresses)")
+	cmd.Flags().DurationVar(&pollInterval, "poll-interval", 750*time.Millisecond, "filesystem change detection interval")
 	return cmd
 }
 
