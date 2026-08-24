@@ -1931,3 +1931,35 @@ The canvas close handler also ignores node-originated clicks.
 For the Svelte Flow source, `nodeClickDistance=8` and `nodeDragThreshold=4`
 make click recognition tolerant to small pointer movement while retaining
 draggable nodes.
+
+
+### Rendered Markdown in work-item details
+
+Issue, epic and milestone descriptions are now rendered as Markdown in the web
+drawer instead of being displayed as raw text.
+
+The dependency-free renderer supports the constructs used most commonly in
+GitLab content:
+
+```text
+# headings
+**bold** / *italic* / ~~strikethrough~~
+`inline code`
+``` fenced code blocks
+> blockquotes
+- unordered lists
+1. ordered lists
+- [x] task lists
+[links](https://...)
+![images](https://...)
+horizontal rules
+GitLab-style tables
+```
+
+Raw HTML is escaped rather than executed. Link and image targets are restricted
+to HTTP(S), mailto and relative/anchor URLs, so Markdown content cannot inject a
+`javascript:` link into the UI.
+
+The renderer is present in both the embedded fallback UI and the Svelte source.
+The detail drawer is also wider on desktop so code blocks and tables remain
+readable.

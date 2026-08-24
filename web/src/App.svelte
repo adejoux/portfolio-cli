@@ -7,6 +7,7 @@
     BackgroundVariant,
   } from '@xyflow/svelte';
   import '@xyflow/svelte/dist/style.css';
+  import { renderMarkdown } from './markdown.js';
 
   let nodes = $state.raw([]);
   let edges = $state.raw([]);
@@ -501,7 +502,7 @@
         {#if selectedLoading}
           <div class="description loading">Loading content…</div>
         {:else if selected.content || selected.description}
-          <div class="description">{selected.content || selected.description}</div>
+          <div class="description markdown-body">{@html renderMarkdown(selected.content || selected.description)}</div>
         {:else}
           <div class="description empty">No content available.</div>
         {/if}
@@ -540,7 +541,7 @@
 
           {#if selectedMilestone.description}
             <h3>Description</h3>
-            <div class="description">{selectedMilestone.description}</div>
+            <div class="description markdown-body">{@html renderMarkdown(selectedMilestone.description)}</div>
           {/if}
 
           <h3>Work items</h3>
