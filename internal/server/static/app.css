@@ -14,3 +14,37 @@
 .operation-row{width:100%;text-align:left;border:1px solid #29303b;border-radius:8px;background:#151a21;color:#e5e9f1;padding:9px;cursor:pointer}
 .operation-row:hover{border-color:#66539d}
 .operation-result{white-space:pre-wrap;overflow:auto;max-height:300px;padding:10px;border-radius:8px;background:#0c0f14;color:#aeb6c4;font-size:10px}
+
+.content-source{display:inline-block;margin-left:6px;padding:2px 5px;border:1px solid #313846;border-radius:999px;color:#858fa1;font-size:8px;letter-spacing:.02em;text-transform:none}
+.content-warning{margin-top:7px;color:#c79762;font-size:9px;line-height:1.4}
+
+.view-tabs{display:flex;gap:4px;padding:3px;border:1px solid #2a303b;border-radius:9px;background:#13171d}
+.view-tabs button{height:26px;padding:0 9px;border:0;background:transparent;color:#7f8999}
+.view-tabs button.active{background:#272d38;color:#eef1f7}
+#milestones-view{flex:1;min-width:0;overflow:auto;padding:22px;background:#0d1015}
+#milestone-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;align-content:start}
+.milestone-card{display:block;width:100%;min-height:190px;padding:16px;text-align:left;border:1px solid #303744;border-radius:12px;background:#151a21;color:#e8ecf3;cursor:pointer}
+.milestone-card:hover{border-color:#725bd1;box-shadow:0 9px 24px #0005}
+.milestone-card.closed{opacity:.66}
+.milestone-card-head{display:flex;align-items:center;justify-content:space-between}
+.milestone-state{padding:3px 6px;border-radius:999px;background:#222a34;color:#96a0b0;font-size:9px;text-transform:uppercase}
+.milestone-progress-value{font-size:12px;font-weight:700;color:#c8d0dc}
+.milestone-card h3{margin:12px 0 7px;font-size:15px}
+.milestone-dates{color:#778191;font-size:10px;min-height:16px}
+.milestone-progress{height:6px;margin:14px 0 12px;border-radius:999px;overflow:hidden;background:#272e38}
+.milestone-progress i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#7255df,#9378f2)}
+.milestone-stats,.milestone-kinds{display:flex;gap:13px;flex-wrap:wrap;color:#838d9d;font-size:10px}
+.milestone-stats b{color:#e4e8ef}
+.milestone-kinds{margin-top:9px;color:#687383}
+.milestone-empty{grid-column:1/-1;padding:50px 20px;text-align:center;color:#70798a}
+.detail-progress{margin:4px 0 18px}
+.milestone-item-list{display:grid;gap:7px}
+.milestone-item{display:grid;grid-template-columns:20px 1fr auto;gap:8px;align-items:center;width:100%;padding:9px;border:1px solid #2b323e;border-radius:8px;background:#161b22;color:#e6eaf1;text-align:left;cursor:pointer}
+.milestone-item:hover{border-color:#66539d}
+.milestone-item-kind{color:#8d78e8}
+.milestone-item-main{min-width:0}
+.milestone-item-main b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+.milestone-item-main small{display:block;margin-top:2px;color:#737d8e;font-size:9px}
+.milestone-item-state{font-size:8px;text-transform:uppercase;color:#7f8999}
+.milestone-item-state.closed{color:#6f9b80}
+@media(max-width:800px){#milestones-view{padding:12px}.view-tabs{display:none}}

@@ -192,7 +192,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/issues", s.handleIssues)
 	mux.HandleFunc("GET /api/v1/issues/{id}", s.handleIssue)
 	mux.HandleFunc("GET /api/v1/milestones", s.handleMilestones)
+	mux.HandleFunc("GET /api/v1/milestones-view", s.handleMilestonesView)
 	mux.HandleFunc("GET /api/v1/milestones/{id}", s.handleMilestone)
+	mux.HandleFunc("GET /api/v1/milestones/{id}/view", s.handleMilestoneView)
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("GET /api/v1/operations", s.handleOperations)
@@ -334,7 +336,7 @@ func (s *Server) handleWorkItem(w http.ResponseWriter, r *http.Request, kind dom
 		writeProblem(w, http.StatusNotFound, string(kind)+" not found")
 		return
 	}
-	writeJSONRevision(w, http.StatusOK, snap.Revision, workItemDTO(s.cfg, snap, item))
+	writeJSONRevision(w, http.StatusOK, snap.Revision, s.workItemDetailDTO(r.Context(), snap, item))
 }
 
 func (s *Server) handleMilestones(w http.ResponseWriter, _ *http.Request) {
@@ -352,6 +354,23 @@ func (s *Server) handleMilestone(w http.ResponseWriter, r *http.Request) {
 	if snap.Index != nil {
 		if milestone := snap.Index.Milestone(ref); milestone != nil {
 			writeJSONRevision(w, http.StatusOK, snap.Revision, milestoneDTO(s.cfg, snap.Remote, milestone))
+			return
+		}
+	}
+	writeProblem(w, http.StatusNotFound, "milestone not found")
+}
+
+func (s *Server) handleMilestonesView(w http.ResponseWriter, _ *http.Request) {
+	snap := s.readModel.Snapshot()
+	writeJSONRevision(w, http.StatusOK, snap.Revision, projectMilestonesView(s.cfg, snap))
+}
+
+func (s *Server) handleMilestoneView(w http.ResponseWriter, r *http.Request) {
+	ref := strings.TrimSpace(r.PathValue("id"))
+	snap := s.readModel.Snapshot()
+	if snap.Index != nil {
+		if milestone := snap.Index.Milestone(ref); milestone != nil {
+			writeJSONRevision(w, http.StatusOK, snap.Revision, milestoneViewDTO(s.cfg, snap, milestone))
 			return
 		}
 	}

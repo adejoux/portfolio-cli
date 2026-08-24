@@ -51,6 +51,12 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 				"get":   map[string]any{"summary": "Get one local project"},
 				"patch": map[string]any{"summary": "Update one local project"},
 			},
+			"/api/v1/milestones-view": map[string]any{
+				"get": map[string]any{"summary": "Milestone overview with progress and work-item counts"},
+			},
+			"/api/v1/milestones/{id}/view": map[string]any{
+				"get": map[string]any{"summary": "Milestone detail with linked epics and issues"},
+			},
 			"/api/v1/search": map[string]any{
 				"get": map[string]any{"summary": "Search the local FTS index"},
 			},

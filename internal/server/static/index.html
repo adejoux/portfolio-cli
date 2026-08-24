@@ -15,6 +15,10 @@
       <div id="connection"><i></i><span>loading</span></div>
     </header>
     <div class="toolbar">
+      <div class="view-tabs">
+        <button id="view-portfolio" class="active">Portfolio</button>
+        <button id="view-milestones">Milestones</button>
+      </div>
       <label>⌕ <input id="search" placeholder="Filter title, project, status or label…" /></label>
       <button id="fit">Fit</button>
       <button id="sync-plan">Sync plan</button>
@@ -23,6 +27,9 @@
     </div>
     <main>
       <section id="canvas"><svg id="graph"><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg></section>
+      <section id="milestones-view" hidden>
+        <div id="milestone-grid"></div>
+      </section>
       <aside id="drawer"><button id="close">×</button><div id="detail"></div></aside>
     </main>
   </div>

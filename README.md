@@ -1886,3 +1886,48 @@ The embedded UI and the Svelte/Svelte Flow source now expose **Sync plan** and
 **Operations** controls. Sync plan renders the three-way actions in the detail
 drawer and can start an apply operation using the portfolio revision returned
 by the plan.
+
+
+### Milestones web view
+
+The server UI now has two primary views:
+
+```text
+Portfolio | Milestones
+```
+
+The Milestones view uses:
+
+```text
+GET /api/v1/milestones-view
+GET /api/v1/milestones/{id}/view
+```
+
+Each milestone card shows state, start/due dates, completion percentage,
+open/closed item counts, and epic/issue counts. Progress is computed from the
+local Markdown work items attached to the milestone.
+
+Opening a milestone displays its description and all linked epics/issues.
+Clicking one of those work items opens the same full-content drawer used by the
+Portfolio graph, including the direct Markdown re-read and GitLab fallback.
+
+Milestones are ordered with open milestones first, then by due date.
+The milestone search filters by title, state, start date and due date.
+
+
+### Node click / detail loading
+
+The embedded SVG viewer must not capture pointers that start on a graph node.
+The canvas pan handler now ignores `.node` pointer-down events so the node
+`click` handler can call:
+
+```text
+GET /api/v1/issues/{id}
+GET /api/v1/epics/{id}
+```
+
+The canvas close handler also ignores node-originated clicks.
+
+For the Svelte Flow source, `nodeClickDistance=8` and `nodeDragThreshold=4`
+make click recognition tolerant to small pointer movement while retaining
+draggable nodes.

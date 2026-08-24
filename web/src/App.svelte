@@ -11,6 +11,9 @@
   let nodes = $state.raw([]);
   let edges = $state.raw([]);
   let graph = $state.raw({ revision: 0, nodes: [], edges: [] });
+  let milestones = $state.raw([]);
+  let currentView = $state('portfolio');
+  let selectedMilestone = $state(null);
   let selected = $state(null);
   let selectedLoading = $state(false);
   let selectedError = $state('');
@@ -122,6 +125,63 @@
     status = 'connected';
   }
 
+  async function loadMilestones() {
+    const response = await apiFetch('/api/v1/milestones-view');
+    if (!response.ok) throw new Error(`milestones: HTTP ${response.status}`);
+    const payload = await response.json();
+    milestones = payload.milestones ?? [];
+  }
+
+  async function switchView(view) {
+    currentView = view;
+    closeDrawer();
+    if (view === 'milestones') {
+      await loadMilestones();
+    }
+  }
+
+  function visibleMilestones() {
+    const q = query.trim().toLowerCase();
+    if (!q) return milestones;
+    return milestones.filter((milestone) =>
+      [milestone.title, milestone.state, milestone.startDate, milestone.dueDate]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }
+
+  function milestoneDateLabel(milestone) {
+    if (milestone.startDate && milestone.dueDate) return `${milestone.startDate} → ${milestone.dueDate}`;
+    if (milestone.dueDate) return `Due ${milestone.dueDate}`;
+    if (milestone.startDate) return `Starts ${milestone.startDate}`;
+    return 'No dates';
+  }
+
+  async function selectMilestone(milestone) {
+    panel = 'milestone';
+    selected = null;
+    selectedMilestone = null;
+    panelError = '';
+    try {
+      const response = await apiFetch(`/api/v1/milestones/${encodeURIComponent(milestone.id)}/view`);
+      if (!response.ok) throw new Error(`milestone detail HTTP ${response.status}`);
+      selectedMilestone = await response.json();
+    } catch (error) {
+      panelError = error.message;
+    }
+  }
+
+  async function openMilestoneItem(item) {
+    const node = graph.nodes.find((candidate) => candidate.id === item.id);
+    if (!node) {
+      panelError = `Graph node ${item.id} is not available`;
+      return;
+    }
+    await selectNode({ node });
+  }
+
   async function selectNode(payload) {
     const flowNode = payload?.node ?? payload?.detail?.node ?? payload;
     const graphNode = graph.nodes.find((n) => n.id === flowNode?.id);
@@ -229,6 +289,7 @@
 
   function closeDrawer() {
     selected = null;
+    selectedMilestone = null;
     panel = 'node';
     syncPlan = null;
     activeOperation = null;
@@ -285,6 +346,7 @@
               } else if (type === 'portfolio.changed') {
                 lastEvent = `changed r${event.revision}`;
                 await loadGraph();
+                if (currentView === 'milestones') await loadMilestones();
               } else if (type === 'portfolio.reload_failed') {
                 status = 'error';
                 lastEvent = event?.data?.error ?? 'reload failed';
@@ -318,6 +380,7 @@
     <div class="metrics">
       <span><strong>{counts.epics}</strong> epics</span>
       <span><strong>{counts.issues}</strong> issues</span>
+      <span><strong>{counts.milestones}</strong> milestones</span>
       <span><strong>{counts.projects}</strong> projects</span>
     </div>
 
@@ -328,9 +391,18 @@
   </header>
 
   <div class="toolbar">
+    <div class="view-tabs">
+      <button class:active={currentView === 'portfolio'} onclick={() => switchView('portfolio')}>Portfolio</button>
+      <button class:active={currentView === 'milestones'} onclick={() => switchView('milestones')}>Milestones</button>
+    </div>
     <label class="search">
       <span>⌕</span>
-      <input bind:value={query} placeholder="Filter title, project, status or label…" />
+      <input
+        bind:value={query}
+        placeholder={currentView === 'milestones'
+          ? 'Filter milestones by title, state or date…'
+          : 'Filter title, project, status or label…'}
+      />
       {#if query}<button onclick={() => (query = '')}>×</button>{/if}
     </label>
     <button class="toolbar-action" onclick={showSyncPlan}>Sync plan</button>
@@ -339,20 +411,53 @@
   </div>
 
   <main class="workspace">
-    <section class="flow">
-      <SvelteFlow
-        bind:nodes
-        bind:edges
-        fitView
-        colorMode="dark"
-        nodesConnectable={false}
-        onnodeclick={selectNode}
-      >
-        <Controls />
-        <MiniMap />
-        <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-      </SvelteFlow>
-    </section>
+    {#if currentView === 'portfolio'}
+      <section class="flow">
+        <SvelteFlow
+          bind:nodes
+          bind:edges
+          fitView
+          colorMode="dark"
+          nodesConnectable={false}
+          nodeClickDistance={8}
+          nodeDragThreshold={4}
+          onnodeclick={selectNode}
+        >
+          <Controls />
+          <MiniMap />
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+        </SvelteFlow>
+      </section>
+    {:else}
+      <section class="milestones-view">
+        <div class="milestone-grid">
+          {#each visibleMilestones() as milestone}
+            <button class="milestone-card {milestone.state?.toLowerCase() ?? ''}" onclick={() => selectMilestone(milestone)}>
+              <div class="milestone-card-head">
+                <span class="milestone-state">{milestone.state || 'open'}</span>
+                <span class="milestone-progress-value">{milestone.progress || 0}%</span>
+              </div>
+              <h3>{milestone.title}</h3>
+              <div class="milestone-dates">{milestoneDateLabel(milestone)}</div>
+              <div class="milestone-progress">
+                <i style:width={`${Math.max(0, Math.min(100, milestone.progress || 0))}%`}></i>
+              </div>
+              <div class="milestone-stats">
+                <span><b>{milestone.totalItems || 0}</b> items</span>
+                <span><b>{milestone.openItems || 0}</b> open</span>
+                <span><b>{milestone.closedItems || 0}</b> closed</span>
+              </div>
+              <div class="milestone-kinds">
+                <span>◈ {milestone.epics || 0} epics</span>
+                <span>● {milestone.issues || 0} issues</span>
+              </div>
+            </button>
+          {:else}
+            <div class="milestone-empty">No milestones match this view.</div>
+          {/each}
+        </div>
+      </section>
+    {/if}
 
     <aside class:open={selected !== null || panel !== 'node'} class="drawer">
       {#if selected || panel !== 'node'}
@@ -389,19 +494,76 @@
           <div class="chips">{#each selected.dependsOn as dependency}<span>{dependency}</span>{/each}</div>
         {/if}
 
-        <h3>Content</h3>
+        <h3>
+          Content
+          {#if selected.contentSource}<span class="content-source">{selected.contentSource}</span>{/if}
+        </h3>
         {#if selectedLoading}
           <div class="description loading">Loading content…</div>
-        {:else if selectedError}
-          <div class="description error">Could not load content: {selectedError}</div>
-        {:else if selected.description}
-          <div class="description">{selected.description}</div>
+        {:else if selected.content || selected.description}
+          <div class="description">{selected.content || selected.description}</div>
         {:else}
-          <div class="description empty">No Markdown content.</div>
+          <div class="description empty">No content available.</div>
+        {/if}
+        {#if selectedError}
+          <div class="content-warning">Detail endpoint: {selectedError}</div>
+        {/if}
+        {#if selected.contentError}
+          <div class="content-warning">{selected.contentError}</div>
         {/if}
 
         {#if selected.remote?.url || selected.url}
           <button class="remote" onclick={openRemote}>Open in GitLab ↗</button>
+        {/if}
+
+      {:else if panel === 'milestone'}
+        <div class="kind">milestone</div>
+        {#if panelError}
+          <h2>Milestone</h2>
+          <div class="description error">{panelError}</div>
+        {:else if !selectedMilestone}
+          <h2>Loading…</h2>
+          <div class="description loading">Loading milestone details…</div>
+        {:else}
+          <h2>{selectedMilestone.title}</h2>
+          <dl>
+            <div><dt>State</dt><dd>{selectedMilestone.state}</dd></div>
+            {#if selectedMilestone.startDate}<div><dt>Start</dt><dd>{selectedMilestone.startDate}</dd></div>{/if}
+            {#if selectedMilestone.dueDate}<div><dt>Due</dt><dd>{selectedMilestone.dueDate}</dd></div>{/if}
+            <div><dt>Progress</dt><dd>{selectedMilestone.progress}% · {selectedMilestone.closedItems}/{selectedMilestone.totalItems} closed</dd></div>
+            <div><dt>Work items</dt><dd>{selectedMilestone.epics} epics · {selectedMilestone.issues} issues</dd></div>
+          </dl>
+
+          <div class="milestone-progress detail-progress">
+            <i style:width={`${Math.max(0, Math.min(100, selectedMilestone.progress || 0))}%`}></i>
+          </div>
+
+          {#if selectedMilestone.description}
+            <h3>Description</h3>
+            <div class="description">{selectedMilestone.description}</div>
+          {/if}
+
+          <h3>Work items</h3>
+          {#if selectedMilestone.items?.length}
+            <div class="milestone-item-list">
+              {#each selectedMilestone.items as item}
+                <button class="milestone-item" onclick={() => openMilestoneItem(item)}>
+                  <span class="milestone-item-kind">{item.kind === 'epic' ? '◈' : '●'}</span>
+                  <span class="milestone-item-main">
+                    <b>{item.title}</b>
+                    <small>{[item.project, item.status || item.state].filter(Boolean).join(' · ')}</small>
+                  </span>
+                  <span class="milestone-item-state {item.state?.toLowerCase() ?? ''}">{item.state}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <div class="description empty">No work items attached.</div>
+          {/if}
+
+          {#if selectedMilestone.remote?.url}
+            <button class="remote" onclick={() => window.open(selectedMilestone.remote.url, '_blank', 'noopener,noreferrer')}>Open in GitLab ↗</button>
+          {/if}
         {/if}
 
       {:else if panel === 'sync'}

@@ -30,24 +30,27 @@ type PortfolioCounts struct {
 }
 
 type WorkItemDTO struct {
-	ID          string            `json:"id"`
-	Slug        string            `json:"slug"`
-	Kind        domain.Kind       `json:"kind"`
-	Title       string            `json:"title"`
-	Description string            `json:"description,omitempty"`
-	Project     string            `json:"project,omitempty"`
-	State       string            `json:"state"`
-	Status      string            `json:"status,omitempty"`
-	Parent      string            `json:"parent,omitempty"`
-	Milestone   string            `json:"milestone,omitempty"`
-	Labels      []string          `json:"labels,omitempty"`
-	Assignees   []string          `json:"assignees,omitempty"`
-	DependsOn   []string          `json:"dependsOn,omitempty"`
-	Remote      *RemoteRefDTO     `json:"remote,omitempty"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
-	Path        string            `json:"path,omitempty"`
-	Extra       map[string]string `json:"extra,omitempty"`
+	ID            string            `json:"id"`
+	Slug          string            `json:"slug"`
+	Kind          domain.Kind       `json:"kind"`
+	Title         string            `json:"title"`
+	Description   string            `json:"description,omitempty"`
+	Content       string            `json:"content,omitempty"`
+	ContentSource string            `json:"contentSource,omitempty"`
+	ContentError  string            `json:"contentError,omitempty"`
+	Project       string            `json:"project,omitempty"`
+	State         string            `json:"state"`
+	Status        string            `json:"status,omitempty"`
+	Parent        string            `json:"parent,omitempty"`
+	Milestone     string            `json:"milestone,omitempty"`
+	Labels        []string          `json:"labels,omitempty"`
+	Assignees     []string          `json:"assignees,omitempty"`
+	DependsOn     []string          `json:"dependsOn,omitempty"`
+	Remote        *RemoteRefDTO     `json:"remote,omitempty"`
+	CreatedAt     time.Time         `json:"createdAt"`
+	UpdatedAt     time.Time         `json:"updatedAt"`
+	Path          string            `json:"path,omitempty"`
+	Extra         map[string]string `json:"extra,omitempty"`
 }
 
 type RemoteRefDTO struct {
@@ -81,6 +84,26 @@ type MilestoneDTO struct {
 	Path        string        `json:"path,omitempty"`
 }
 
+type MilestoneSummaryDTO struct {
+	MilestoneDTO
+	TotalItems  int `json:"totalItems"`
+	OpenItems   int `json:"openItems"`
+	ClosedItems int `json:"closedItems"`
+	Epics       int `json:"epics"`
+	Issues      int `json:"issues"`
+	Progress    int `json:"progress"`
+}
+
+type MilestoneViewDTO struct {
+	MilestoneSummaryDTO
+	Items []WorkItemDTO `json:"items"`
+}
+
+type MilestonesViewResponse struct {
+	Revision   uint64                `json:"revision"`
+	Milestones []MilestoneSummaryDTO `json:"milestones"`
+}
+
 type SearchResultDTO struct {
 	ID          string      `json:"id"`
 	Slug        string      `json:"slug"`
@@ -101,19 +124,21 @@ type GraphResponse struct {
 }
 
 type GraphNode struct {
-	ID          string      `json:"id"`
-	Kind        domain.Kind `json:"kind"`
-	Title       string      `json:"title"`
-	State       string      `json:"state"`
-	Status      string      `json:"status,omitempty"`
-	Project     string      `json:"project,omitempty"`
-	ProjectName string      `json:"projectName,omitempty"`
-	Milestone   string      `json:"milestone,omitempty"`
-	Labels      []string    `json:"labels,omitempty"`
-	Assignees   []string    `json:"assignees,omitempty"`
-	Description string      `json:"description,omitempty"`
-	URL         string      `json:"url,omitempty"`
-	RemoteRef   string      `json:"remoteRef,omitempty"`
+	ID            string      `json:"id"`
+	Kind          domain.Kind `json:"kind"`
+	Title         string      `json:"title"`
+	State         string      `json:"state"`
+	Status        string      `json:"status,omitempty"`
+	Project       string      `json:"project,omitempty"`
+	ProjectName   string      `json:"projectName,omitempty"`
+	Milestone     string      `json:"milestone,omitempty"`
+	Labels        []string    `json:"labels,omitempty"`
+	Assignees     []string    `json:"assignees,omitempty"`
+	Description   string      `json:"description,omitempty"`
+	Content       string      `json:"content,omitempty"`
+	ContentSource string      `json:"contentSource,omitempty"`
+	URL           string      `json:"url,omitempty"`
+	RemoteRef     string      `json:"remoteRef,omitempty"`
 }
 
 type GraphEdge struct {
@@ -155,7 +180,8 @@ func projectPortfolio(cfg config.Config, snap service.Snapshot) PortfolioRespons
 func workItemDTO(cfg config.Config, snap service.Snapshot, item *domain.WorkItem) WorkItemDTO {
 	dto := WorkItemDTO{
 		ID: item.ID, Slug: item.Slug, Kind: item.Kind, Title: item.Title,
-		Description: item.Description, Project: item.Project, State: item.State,
+		Description: item.Description, Content: item.Description, ContentSource: "read-model",
+		Project: item.Project, State: item.State,
 		Status: item.Status, Parent: item.Parent, Milestone: item.Milestone,
 		Labels:    append([]string(nil), item.Labels...),
 		Assignees: append([]string(nil), item.Assignees...),
@@ -198,6 +224,100 @@ func milestoneDTO(cfg config.Config, activeRemote string, m *domain.Milestone) M
 	return dto
 }
 
+func milestoneItems(snap service.Snapshot, milestone *domain.Milestone) []*domain.WorkItem {
+	if milestone == nil {
+		return nil
+	}
+	all := make([]*domain.WorkItem, 0, len(snap.Epics)+len(snap.Issues))
+	all = append(all, snap.Epics...)
+	all = append(all, snap.Issues...)
+
+	out := make([]*domain.WorkItem, 0)
+	for _, item := range all {
+		ref := strings.TrimSpace(item.Milestone)
+		if ref == "" {
+			continue
+		}
+		if ref == milestone.ID || ref == milestone.Slug || strings.EqualFold(ref, milestone.Title) {
+			out = append(out, item)
+			continue
+		}
+		if snap.Index != nil {
+			if resolved := snap.Index.Milestone(ref); resolved != nil && resolved.ID == milestone.ID {
+				out = append(out, item)
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind == domain.KindEpic
+		}
+		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+	})
+	return out
+}
+
+func milestoneSummaryDTO(cfg config.Config, snap service.Snapshot, milestone *domain.Milestone) MilestoneSummaryDTO {
+	items := milestoneItems(snap, milestone)
+	summary := MilestoneSummaryDTO{
+		MilestoneDTO: milestoneDTO(cfg, snap.Remote, milestone),
+		TotalItems:   len(items),
+	}
+	for _, item := range items {
+		if item.Kind == domain.KindEpic {
+			summary.Epics++
+		} else if item.Kind == domain.KindIssue {
+			summary.Issues++
+		}
+		if strings.EqualFold(strings.TrimSpace(item.State), "closed") {
+			summary.ClosedItems++
+		} else {
+			summary.OpenItems++
+		}
+	}
+	if summary.TotalItems > 0 {
+		summary.Progress = summary.ClosedItems * 100 / summary.TotalItems
+	}
+	return summary
+}
+
+func milestoneViewDTO(cfg config.Config, snap service.Snapshot, milestone *domain.Milestone) MilestoneViewDTO {
+	view := MilestoneViewDTO{
+		MilestoneSummaryDTO: milestoneSummaryDTO(cfg, snap, milestone),
+	}
+	for _, item := range milestoneItems(snap, milestone) {
+		view.Items = append(view.Items, workItemDTO(cfg, snap, item))
+	}
+	return view
+}
+
+func projectMilestonesView(cfg config.Config, snap service.Snapshot) MilestonesViewResponse {
+	out := MilestonesViewResponse{
+		Revision:   snap.Revision,
+		Milestones: make([]MilestoneSummaryDTO, 0, len(snap.Milestones)),
+	}
+	for _, milestone := range snap.Milestones {
+		out.Milestones = append(out.Milestones, milestoneSummaryDTO(cfg, snap, milestone))
+	}
+	sort.SliceStable(out.Milestones, func(i, j int) bool {
+		a, b := out.Milestones[i], out.Milestones[j]
+		if a.State != b.State {
+			return strings.ToLower(a.State) == "open"
+		}
+		if a.DueDate != b.DueDate {
+			if a.DueDate == "" {
+				return false
+			}
+			if b.DueDate == "" {
+				return true
+			}
+			return a.DueDate < b.DueDate
+		}
+		return strings.ToLower(a.Title) < strings.ToLower(b.Title)
+	})
+	return out
+}
+
 func projectGraph(cfg config.Config, snap service.Snapshot) GraphResponse {
 	nodes := make([]GraphNode, 0, len(snap.Epics)+len(snap.Issues))
 	edges := make([]GraphEdge, 0, len(snap.Epics)+len(snap.Issues))
@@ -219,8 +339,9 @@ func projectGraph(cfg config.Config, snap service.Snapshot) GraphResponse {
 			Labels:      append([]string(nil), item.Labels...),
 			Assignees:   append([]string(nil), item.Assignees...),
 			Description: item.Description,
-			URL:         gitLabWorkItemURL(cfg, snap, item, ref),
-			RemoteRef:   ref.Reference,
+			Content:     item.Description, ContentSource: "read-model",
+			URL:       gitLabWorkItemURL(cfg, snap, item, ref),
+			RemoteRef: ref.Reference,
 		})
 		if strings.TrimSpace(item.Parent) != "" && snap.Index != nil {
 			if parent := snap.Index.Item(item.Parent); parent != nil {

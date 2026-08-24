@@ -10,8 +10,16 @@
   const revision = document.querySelector('#revision');
   const counts = document.querySelector('#counts');
   const lastEvent = document.querySelector('#last-event');
+  const canvas = document.querySelector('#canvas');
+  const milestonesView = document.querySelector('#milestones-view');
+  const milestoneGrid = document.querySelector('#milestone-grid');
+  const viewPortfolio = document.querySelector('#view-portfolio');
+  const viewMilestones = document.querySelector('#view-milestones');
+  const fitButton = document.querySelector('#fit');
 
   let graph = { revision: 0, nodes: [], edges: [] };
+  let milestones = [];
+  let currentView = 'portfolio';
   let selected = null;
   let apiToken = sessionStorage.getItem('portfolioToken') || '';
 
@@ -134,12 +142,12 @@
       render();
       showDetail(selected);
     } catch (error) {
-      selected = node;
+      selected = {
+        ...node,
+        contentError: `detail endpoint: ${error.message}`,
+      };
       render();
-      drawer.classList.add('open');
-      detail.innerHTML=`<span class="kind">${escapeHtml(node.kind)}</span>
-        <h2>${escapeHtml(node.title)}</h2>
-        <div class="description error">Could not load content: ${escapeHtml(error.message)}</div>`;
+      showDetail(selected);
     }
   }
 
@@ -165,8 +173,9 @@
       ${assignees?`<h3>Assignees</h3><div class="chips">${assignees}</div>`:''}
       ${dependencies?`<h3>Depends on</h3><div class="chips">${dependencies}</div>`:''}
 
-      <h3>Content</h3>
-      <div class="description">${n.description?escapeHtml(n.description):'<span class="empty">No Markdown content.</span>'}</div>
+      <h3>Content ${n.contentSource?`<span class="content-source">${escapeHtml(n.contentSource)}</span>`:''}</h3>
+      <div class="description">${(n.content ?? n.description)?escapeHtml(n.content ?? n.description):'<span class="empty">No content available.</span>'}</div>
+      ${n.contentError?`<div class="content-warning">${escapeHtml(n.contentError)}</div>`:''}
 
       ${remoteURL?`<a class="remote" target="_blank" rel="noopener noreferrer" href="${escapeAttr(remoteURL)}">Open in GitLab ↗</a>`:''}`;
     drawer.classList.add('open');
@@ -267,25 +276,197 @@
     if(op.status==='queued'||op.status==='running') setTimeout(()=>showOperation(id),700);
   }
 
+  function renderCurrentView() {
+    if (currentView === 'milestones') {
+      renderMilestones();
+    } else {
+      render();
+    }
+  }
+
+  async function switchView(view) {
+    currentView = view;
+    const milestoneMode = view === 'milestones';
+    canvas.hidden = milestoneMode;
+    milestonesView.hidden = !milestoneMode;
+    viewPortfolio.classList.toggle('active', !milestoneMode);
+    viewMilestones.classList.toggle('active', milestoneMode);
+    fitButton.hidden = milestoneMode;
+    search.placeholder = milestoneMode
+      ? 'Filter milestones by title, state or date…'
+      : 'Filter title, project, status or label…';
+
+    selected = null;
+    showDetail(null);
+
+    if (milestoneMode) {
+      await loadMilestones();
+    } else {
+      render();
+      setTimeout(fit, 20);
+    }
+  }
+
+  async function loadMilestones() {
+    const response = await apiFetch('/api/v1/milestones-view');
+    if (!response.ok) throw new Error(`milestones HTTP ${response.status}`);
+    const payload = await response.json();
+    milestones = payload.milestones || [];
+    revision.textContent = `revision ${payload.revision}`;
+    renderMilestones();
+  }
+
+  function milestoneDateLabel(m) {
+    if (m.startDate && m.dueDate) return `${m.startDate} → ${m.dueDate}`;
+    if (m.dueDate) return `Due ${m.dueDate}`;
+    if (m.startDate) return `Starts ${m.startDate}`;
+    return 'No dates';
+  }
+
+  function renderMilestones() {
+    const q = search.value.trim().toLowerCase();
+    const visible = milestones.filter(m => !q || [
+      m.title, m.state, m.startDate, m.dueDate
+    ].filter(Boolean).join(' ').toLowerCase().includes(q));
+
+    if (!visible.length) {
+      milestoneGrid.innerHTML = '<div class="milestone-empty">No milestones match this view.</div>';
+      return;
+    }
+
+    milestoneGrid.innerHTML = visible.map(m => `
+      <button class="milestone-card ${escapeAttr((m.state || '').toLowerCase())}" data-milestone="${escapeAttr(m.id)}">
+        <div class="milestone-card-head">
+          <span class="milestone-state">${escapeHtml(m.state || 'open')}</span>
+          <span class="milestone-progress-value">${m.progress || 0}%</span>
+        </div>
+        <h3>${escapeHtml(m.title)}</h3>
+        <div class="milestone-dates">${escapeHtml(milestoneDateLabel(m))}</div>
+        <div class="milestone-progress"><i style="width:${Math.max(0,Math.min(100,m.progress || 0))}%"></i></div>
+        <div class="milestone-stats">
+          <span><b>${m.totalItems || 0}</b> items</span>
+          <span><b>${m.openItems || 0}</b> open</span>
+          <span><b>${m.closedItems || 0}</b> closed</span>
+        </div>
+        <div class="milestone-kinds">
+          <span>◈ ${m.epics || 0} epics</span>
+          <span>● ${m.issues || 0} issues</span>
+        </div>
+      </button>
+    `).join('');
+
+    milestoneGrid.querySelectorAll('[data-milestone]').forEach(card => {
+      card.onclick = () => showMilestoneDetail(card.dataset.milestone);
+    });
+  }
+
+  async function showMilestoneDetail(id) {
+    drawer.classList.add('open');
+    detail.innerHTML = `<span class="kind">milestone</span><h2>Loading…</h2>
+      <div class="description loading">Loading milestone details…</div>`;
+    try {
+      const response = await apiFetch(`/api/v1/milestones/${encodeURIComponent(id)}/view`);
+      if (!response.ok) throw new Error(`milestone detail HTTP ${response.status}`);
+      const m = await response.json();
+      const items = m.items || [];
+      const itemRows = items.length ? items.map(item => `
+        <button class="milestone-item" data-item="${escapeAttr(item.id)}">
+          <span class="milestone-item-kind">${item.kind === 'epic' ? '◈' : '●'}</span>
+          <span class="milestone-item-main">
+            <b>${escapeHtml(item.title)}</b>
+            <small>${escapeHtml([item.project, item.status || item.state].filter(Boolean).join(' · '))}</small>
+          </span>
+          <span class="milestone-item-state ${escapeAttr((item.state || '').toLowerCase())}">${escapeHtml(item.state || '')}</span>
+        </button>
+      `).join('') : '<div class="description empty">No work items attached.</div>';
+
+      const remoteURL = m.remote?.url || '';
+      detail.innerHTML = `
+        <span class="kind">milestone</span>
+        <h2>${escapeHtml(m.title)}</h2>
+        <dl>
+          <div><dt>State</dt><dd>${escapeHtml(m.state || '')}</dd></div>
+          ${m.startDate ? `<div><dt>Start</dt><dd>${escapeHtml(m.startDate)}</dd></div>` : ''}
+          ${m.dueDate ? `<div><dt>Due</dt><dd>${escapeHtml(m.dueDate)}</dd></div>` : ''}
+          <div><dt>Progress</dt><dd>${m.progress || 0}% · ${m.closedItems || 0}/${m.totalItems || 0} closed</dd></div>
+          <div><dt>Work items</dt><dd>${m.epics || 0} epics · ${m.issues || 0} issues</dd></div>
+        </dl>
+        <div class="milestone-progress detail-progress"><i style="width:${Math.max(0,Math.min(100,m.progress || 0))}%"></i></div>
+        ${m.description ? `<h3>Description</h3><div class="description">${escapeHtml(m.description)}</div>` : ''}
+        <h3>Work items</h3>
+        <div class="milestone-item-list">${itemRows}</div>
+        ${remoteURL ? `<a class="remote" href="${escapeAttr(remoteURL)}" target="_blank" rel="noopener noreferrer">Open in GitLab ↗</a>` : ''}
+      `;
+
+      detail.querySelectorAll('[data-item]').forEach(button => {
+        button.onclick = async () => {
+          const item = items.find(candidate => candidate.id === button.dataset.item);
+          if (!item) return;
+          const graphNode = graph.nodes.find(node => node.id === item.id) || {
+            ...item,
+            projectName: item.project,
+          };
+          selected = graphNode;
+          await loadDetail(graphNode);
+        };
+      });
+    } catch (error) {
+      detail.innerHTML = `<span class="kind">milestone</span><h2>Milestone</h2>
+        <div class="description error">${escapeHtml(error.message)}</div>`;
+    }
+  }
+
   async function load() {
     const [gr,pr]=await Promise.all([apiFetch('/api/v1/graph'),apiFetch('/api/v1/portfolio')]);
     if(!gr.ok||!pr.ok)throw new Error(`HTTP ${gr.status}/${pr.status}`);
     graph=await gr.json();const p=await pr.json();
     revision.textContent=`revision ${graph.revision}`;
-    counts.innerHTML=`<span><b>${p.counts.epics}</b> epics</span><span><b>${p.counts.issues}</b> issues</span><span><b>${p.counts.projects}</b> projects</span>`;
+    counts.innerHTML=`<span><b>${p.counts.epics}</b> epics</span><span><b>${p.counts.issues}</b> issues</span><span><b>${p.counts.milestones}</b> milestones</span><span><b>${p.counts.projects}</b> projects</span>`;
     render();setConnection('connected');
   }
 
-  search.addEventListener('input',render);
-  document.querySelector('#close').onclick=()=>{selected=null;showDetail(null);render()};
+  search.addEventListener('input',renderCurrentView);
+  document.querySelector('#close').onclick=()=>{selected=null;showDetail(null);renderCurrentView()};
   document.querySelector('#fit').onclick=fit;
+  viewPortfolio.onclick=()=>switchView('portfolio').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
+  viewMilestones.onclick=()=>switchView('milestones').catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   document.querySelector('#sync-plan').onclick=showSyncPlan;
   document.querySelector('#operations').onclick=showOperations;
-  svg.addEventListener('click',()=>{selected=null;showDetail(null);render()});
+  svg.addEventListener('click',e=>{
+    // Only a real canvas click closes the drawer. Node clicks are handled by
+    // the node itself and must never be turned into pane clicks.
+    if (e.target?.closest?.('.node')) return;
+    selected=null;
+    showDetail(null);
+    render();
+  });
   svg.addEventListener('wheel',e=>{e.preventDefault();const rect=svg.getBoundingClientRect();const mx=e.clientX-rect.left,my=e.clientY-rect.top;const old=scale;scale=Math.max(.25,Math.min(2.5,scale*(e.deltaY<0?1.1:.9)));tx=mx-(mx-tx)*(scale/old);ty=my-(my-ty)*(scale/old);applyTransform()},{passive:false});
-  svg.addEventListener('pointerdown',e=>{dragging=true;svg.classList.add('dragging');startX=e.clientX;startY=e.clientY;baseX=tx;baseY=ty;svg.setPointerCapture(e.pointerId)});
+  svg.addEventListener('pointerdown',e=>{
+    // Do not capture a pointer that started on a node. Capturing it on the
+    // parent SVG retargets pointerup/click to the canvas in browsers, which
+    // prevents the node click handler (and therefore the detail API call)
+    // from firing.
+    if (e.target?.closest?.('.node')) return;
+    dragging=true;
+    svg.classList.add('dragging');
+    startX=e.clientX;
+    startY=e.clientY;
+    baseX=tx;
+    baseY=ty;
+    svg.setPointerCapture(e.pointerId);
+  });
   svg.addEventListener('pointermove',e=>{if(!dragging)return;tx=baseX+(e.clientX-startX);ty=baseY+(e.clientY-startY);applyTransform()});
-  svg.addEventListener('pointerup',()=>{dragging=false;svg.classList.remove('dragging')});
+  svg.addEventListener('pointerup',e=>{
+    if(!dragging)return;
+    dragging=false;
+    svg.classList.remove('dragging');
+    if(svg.hasPointerCapture?.(e.pointerId)) svg.releasePointerCapture(e.pointerId);
+  });
+  svg.addEventListener('pointercancel',e=>{
+    dragging=false;
+    svg.classList.remove('dragging');
+    if(svg.hasPointerCapture?.(e.pointerId)) svg.releasePointerCapture(e.pointerId);
+  });
 
   load().then(()=>setTimeout(fit,20)).catch(e=>{setConnection('error');lastEvent.textContent=e.message});
   async function streamEvents() {
@@ -317,6 +498,7 @@
             } else if (type === 'portfolio.changed') {
               lastEvent.textContent = `changed r${event.revision}`;
               await load();
+              if (currentView === 'milestones') await loadMilestones();
             } else if (type === 'portfolio.reload_failed') {
               setConnection('error');
               lastEvent.textContent = event?.data?.error || 'reload failed';
