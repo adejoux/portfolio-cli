@@ -12,6 +12,7 @@ import (
 	"github.com/example/portfolio-cli/internal/markdown"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 // Snapshot is an immutable point-in-time view of the local Markdown portfolio.
@@ -24,6 +25,7 @@ type Snapshot struct {
 	Issues     []*domain.WorkItem
 	Projects   []*domain.Project
 	Milestones []*domain.Milestone
+	Users      map[string]usercache.User
 	Index      *portfoliosync.PortfolioIndex
 }
 
@@ -34,6 +36,7 @@ type ReadModel struct {
 	projects   *markdown.ProjectRepository
 	milestones *markdown.MilestoneRepository
 	search     *portfoliosearch.Index
+	users      *usercache.Store
 
 	mu       sync.RWMutex
 	snapshot Snapshot
@@ -48,6 +51,7 @@ func NewReadModel(cfg config.Config, remote string) *ReadModel {
 		projects:   markdown.NewProjectRepository(cfg),
 		milestones: markdown.NewMilestoneRepository(cfg),
 		search:     portfoliosearch.New(cfg.Storage.Root),
+		users:      usercache.NewStore(cfg.Storage.Root),
 	}
 }
 
@@ -67,6 +71,12 @@ func (r *ReadModel) Load(ctx context.Context) (Snapshot, error) {
 	milestones, err := r.milestones.List()
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("list milestones: %w", err)
+	}
+	userDirectory, err := r.users.Load(r.remote)
+	if err != nil {
+		// User names are display-only metadata. A missing or corrupt cache must
+		// never prevent the Markdown portfolio from loading.
+		userDirectory = usercache.Directory{Version: usercache.Version, Users: map[string]usercache.User{}}
 	}
 
 	all := make([]*domain.WorkItem, 0, len(epics)+len(issues))
@@ -88,6 +98,7 @@ func (r *ReadModel) Load(ctx context.Context) (Snapshot, error) {
 		Issues:     issues,
 		Projects:   projects,
 		Milestones: milestones,
+		Users:      userDirectory.Users,
 		Index:      portfoliosync.NewPortfolioIndex(all, milestones, projects, r.remote),
 	}
 
@@ -109,6 +120,10 @@ func cloneSnapshot(in Snapshot) Snapshot {
 	out.Issues = append([]*domain.WorkItem(nil), in.Issues...)
 	out.Projects = append([]*domain.Project(nil), in.Projects...)
 	out.Milestones = append([]*domain.Milestone(nil), in.Milestones...)
+	out.Users = make(map[string]usercache.User, len(in.Users))
+	for key, user := range in.Users {
+		out.Users[key] = user
+	}
 	return out
 }
 

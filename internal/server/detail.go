@@ -10,6 +10,7 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 // workItemDetailDTO deliberately re-reads the Markdown body from disk instead of
@@ -64,6 +65,19 @@ func (s *Server) workItemDetailDTO(ctx context.Context, snap service.Snapshot, i
 		dto.ContentSource = "empty"
 		dto.ContentError = appendContentError(dto.ContentError, "GitLab fallback: "+err.Error())
 		return dto
+	}
+	if len(remoteItem.AssigneeDetails) > 0 {
+		users := make([]usercache.User, 0, len(remoteItem.AssigneeDetails))
+		for _, assignee := range remoteItem.AssigneeDetails {
+			users = append(users, usercache.User{Username: assignee.Username, Name: assignee.Name})
+		}
+		if s.userCache != nil {
+			_ = s.userCache.Upsert(remoteName, users)
+		}
+		dto.Assignees = make([]AssigneeDTO, 0, len(remoteItem.AssigneeDetails))
+		for _, assignee := range remoteItem.AssigneeDetails {
+			dto.Assignees = append(dto.Assignees, AssigneeDTO{Username: assignee.Username, Name: assignee.Name})
+		}
 	}
 	dto.Content = remoteItem.Description
 	dto.Description = remoteItem.Description

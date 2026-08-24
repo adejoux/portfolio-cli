@@ -55,26 +55,32 @@ func SetDefaultDebug(enabled bool, out io.Writer) {
 	}
 }
 
+type Assignee struct {
+	Username string
+	Name     string
+}
+
 type WorkItem struct {
-	ID             string
-	IID            string
-	Kind           domain.Kind
-	Title          string
-	Description    string
-	State          string
-	StatusID       string
-	Status         string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	WebURL         string
-	LabelIDs       []string
-	Labels         []string
-	Assignees      []string
-	ParentID       string
-	MilestoneID    string
-	MilestoneTitle string
-	NamespacePath  string
-	ChildrenIDs    []string
+	ID              string
+	IID             string
+	Kind            domain.Kind
+	Title           string
+	Description     string
+	State           string
+	StatusID        string
+	Status          string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	WebURL          string
+	LabelIDs        []string
+	Labels          []string
+	Assignees       []string
+	AssigneeDetails []Assignee
+	ParentID        string
+	MilestoneID     string
+	MilestoneTitle  string
+	NamespacePath   string
+	ChildrenIDs     []string
 }
 
 func New(remote config.Remote) (*Client, error) {
@@ -405,7 +411,7 @@ const workItemGraphQLFields = `
         widgets {
           ... on WorkItemWidgetDescription { description }
           ... on WorkItemWidgetLabels { labels { nodes { id title } } }
-          ... on WorkItemWidgetAssignees { assignees { nodes { username } } }
+          ... on WorkItemWidgetAssignees { assignees { nodes { username name } } }
           ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
           ... on WorkItemWidgetMilestone { milestone { id title } }
           ... on WorkItemWidgetStatus { status { id name } }
@@ -632,6 +638,7 @@ type gqlWorkItem struct {
 		Assignees *struct {
 			Nodes []struct {
 				Username string `json:"username"`
+				Name     string `json:"name"`
 			} `json:"nodes"`
 		} `json:"assignees"`
 		Parent *struct {
@@ -671,6 +678,7 @@ func convertWorkItem(raw *gqlWorkItem) WorkItem {
 		if w.Assignees != nil {
 			for _, n := range w.Assignees.Nodes {
 				wi.Assignees = append(wi.Assignees, n.Username)
+				wi.AssigneeDetails = append(wi.AssigneeDetails, Assignee{Username: n.Username, Name: n.Name})
 			}
 		}
 		if w.Parent != nil {
@@ -692,6 +700,9 @@ func convertWorkItem(raw *gqlWorkItem) WorkItem {
 	}
 	sort.Strings(wi.Labels)
 	sort.Strings(wi.Assignees)
+	sort.Slice(wi.AssigneeDetails, func(i, j int) bool {
+		return strings.ToLower(wi.AssigneeDetails[i].Username) < strings.ToLower(wi.AssigneeDetails[j].Username)
+	})
 	return wi
 }
 
@@ -1059,6 +1070,64 @@ func (c *Client) ResolveStatus(ctx context.Context, name string) (string, error)
 		}
 	}
 	return "", fmt.Errorf("GitLab work item status %q is not available", name)
+}
+
+const lookupUsersBatchSize = 100
+
+// LookupUsers resolves display metadata for a set of canonical GitLab usernames.
+// It intentionally does not change the identity model: callers still persist and
+// synchronize usernames, while Name is display-only metadata.
+func (c *Client) LookupUsers(ctx context.Context, usernames []string) ([]Assignee, error) {
+	unique := make([]string, 0, len(usernames))
+	seen := make(map[string]bool, len(usernames))
+	for _, username := range usernames {
+		username = strings.TrimSpace(username)
+		key := strings.ToLower(username)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, username)
+	}
+
+	const query = `query PortfolioUsers($usernames: [String!]!) {
+	  users(usernames: $usernames, first: 100) {
+	    nodes { username name }
+	  }
+	}`
+	byUsername := make(map[string]Assignee, len(unique))
+	for start := 0; start < len(unique); start += lookupUsersBatchSize {
+		end := start + lookupUsersBatchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		var data struct {
+			Users struct {
+				Nodes []struct {
+					Username string `json:"username"`
+					Name     string `json:"name"`
+				} `json:"nodes"`
+			} `json:"users"`
+		}
+		if err := c.graphql(ctx, query, map[string]any{"usernames": unique[start:end]}, &data); err != nil {
+			return nil, err
+		}
+		for _, user := range data.Users.Nodes {
+			username := strings.TrimSpace(user.Username)
+			if username == "" {
+				continue
+			}
+			byUsername[strings.ToLower(username)] = Assignee{Username: username, Name: strings.TrimSpace(user.Name)}
+		}
+	}
+
+	out := make([]Assignee, 0, len(byUsername))
+	for _, username := range unique {
+		if user, ok := byUsername[strings.ToLower(username)]; ok {
+			out = append(out, user)
+		}
+	}
+	return out, nil
 }
 
 func (c *Client) ResolveUsers(ctx context.Context, usernames []string) ([]string, error) {

@@ -177,7 +177,7 @@
 
   function render() {
     const q = search.value.trim().toLowerCase();
-    const visible = graph.nodes.filter(n => !q || [n.title,n.projectName,n.project,n.status,...(n.labels||[])].filter(Boolean).join(' ').toLowerCase().includes(q));
+    const visible = graph.nodes.filter(n => !q || [n.title,n.projectName,n.project,n.status,...(n.labels||[]),...assigneeSearchValues(n.assignees)].filter(Boolean).join(' ').toLowerCase().includes(q));
     const ids = new Set(visible.map(n => n.id));
     const links = graph.edges.filter(e => ids.has(e.source) && ids.has(e.target));
     const depths = depthMap(visible, links);
@@ -533,11 +533,61 @@
   }
 
 
+  function normalizedAssignee(value) {
+    if (typeof value === 'string') return { username: value, name: '' };
+    return {
+      username: String(value?.username || '').trim(),
+      name: String(value?.name || '').trim(),
+    };
+  }
+
+  function assigneeUsername(value) {
+    return normalizedAssignee(value).username;
+  }
+
+  function assigneeDisplay(value) {
+    const assignee = normalizedAssignee(value);
+    return assignee.name || (assignee.username ? `@${assignee.username}` : '');
+  }
+
+  function assigneeTitle(value) {
+    const assignee = normalizedAssignee(value);
+    if (assignee.name && assignee.username) return `${assignee.name} (@${assignee.username})`;
+    return assigneeDisplay(value);
+  }
+
+  function assigneeSearchValues(values) {
+    return (values || []).flatMap(value => {
+      const assignee = normalizedAssignee(value);
+      return [assignee.username, assignee.name].filter(Boolean);
+    });
+  }
+
+  function assigneeUsernames(values) {
+    return (values || []).map(assigneeUsername).filter(Boolean);
+  }
+
+  function assigneeDisplayList(values) {
+    return (values || []).map(assigneeDisplay).filter(Boolean);
+  }
+
+  function findAssignee(username) {
+    const wanted = String(username || '').trim().toLowerCase();
+    if (!wanted) return null;
+    for (const item of [...(portfolioData.issues || []), ...(portfolioData.epics || [])]) {
+      for (const value of item.assignees || []) {
+        const assignee = normalizedAssignee(value);
+        if (assignee.username.toLowerCase() === wanted) return assignee;
+      }
+    }
+    return null;
+  }
+
   function showDetail(n) {
     if (!n) { drawer.classList.remove('open'); detail.innerHTML=''; return; }
 
     const chips=(n.labels||[]).map(x=>`<span>${escapeHtml(x)}</span>`).join('');
-    const assignees=(n.assignees||[]).map(x=>`<span>${escapeHtml(x)}</span>`).join('');
+    const assignees=(n.assignees||[]).map(x=>`<span title="${escapeAttr(assigneeTitle(x))}">${escapeHtml(assigneeDisplay(x))}</span>`).join('');
     const dependencies=(n.dependsOn||[]).map(x=>`<span>${escapeHtml(x)}</span>`).join('');
     const remoteURL=n.remote?.url || n.url || '';
 
@@ -622,7 +672,7 @@
           <label>Milestone<select name="milestone">${optionList(portfolioData.milestones || [], item.milestone || '', 'No milestone')}</select></label>
         </div>
         <label>Labels<input name="labels" value="${escapeAttr((item.labels || []).join(', '))}" placeholder="backend, oauth"></label>
-        <label>Assignees<input name="assignees" value="${escapeAttr((item.assignees || []).join(', '))}" placeholder="alice, bob"></label>
+        <label>Assignees<input name="assignees" value="${escapeAttr(assigneeUsernames(item.assignees).join(', '))}" placeholder="alice, bob"></label>
         <label>Depends on<input name="dependsOn" value="${escapeAttr((item.dependsOn || []).join(', '))}" placeholder="iss_xxx, epc_xxx"></label>
         <div class="markdown-editor">
           <div class="editor-head"><b>Markdown</b><button type="button" id="toggle-preview">Preview</button></div>
@@ -1591,7 +1641,7 @@
         issue.status,
         issue.state,
         ...(issue.labels || []),
-        ...(issue.assignees || []),
+        ...assigneeSearchValues(issue.assignees),
       ].filter(Boolean).join(' ').toLowerCase().includes(q);
     });
   }
@@ -1761,13 +1811,13 @@
         const labels=(issue.labels || []).slice(0,2).map(label=>`<span>${escapeHtml(label)}</span>`).join('');
         const more=(issue.labels || []).length>2?`<em>+${issue.labels.length-2}</em>`:'';
         const epic=boardEpicName(issue.parent);
-        const assignees=(issue.assignees || []).join(', ');
+        const assignees=assigneeDisplayList(issue.assignees).join(', ');
         return `<article class="board-card ${String(issue.state || '').toLowerCase()==='closed'?'closed':''}" draggable="true" data-board-issue="${escapeAttr(issue.id)}">
           <div class="board-card-title"><b>${escapeHtml(issue.title)}</b><small>${escapeHtml(issue.id)}</small></div>
           <div class="board-card-project">${escapeHtml(projectName(issue.project) || issue.project || 'No project')}</div>
           ${epic?`<div class="board-card-epic">◈ ${escapeHtml(epic)}</div>`:''}
           ${(labels||more)?`<div class="board-card-labels">${labels}${more}</div>`:''}
-          ${assignees?`<div class="board-card-assignees">${escapeHtml(assignees)}</div>`:''}
+          ${assignees?`<div class="board-card-assignees" title="${escapeAttr((issue.assignees || []).map(assigneeTitle).join(', '))}">${escapeHtml(assignees)}</div>`:''}
         </article>`;
       }).join('') : '<div class="board-column-empty">No issues</div>';
       return `<section class="board-column" data-board-status="${escapeAttr(column.name)}">
@@ -1950,7 +2000,7 @@
       item.milestone,
       milestoneName(item.milestone),
       ...(item.labels || []),
-      ...(item.assignees || []),
+      ...assigneeSearchValues(item.assignees),
     ].filter(Boolean).join(' ').toLowerCase().includes(q);
   }
 
@@ -1964,7 +2014,7 @@
       case 'status': return item.status === value;
       case 'state': return item.state === value;
       case 'milestone': return milestoneKey(item.milestone) === value;
-      case 'assignee': return (item.assignees || []).includes(value);
+      case 'assignee': return assigneeUsernames(item.assignees).includes(value);
       case 'labels': return (item.labels || []).includes(value);
       default: return true;
     }
@@ -1991,6 +2041,7 @@
     switch (facet) {
       case 'project': return projectName(value);
       case 'milestone': return milestoneName(value);
+      case 'assignee': return findAssignee(value)?.name || `@${value}`;
       default: return value;
     }
   }
@@ -2008,6 +2059,10 @@
         milestone.dueDate ? `Due ${milestone.dueDate}` : '',
         milestone.state || '',
       ].filter(Boolean).join(' · ');
+    }
+    if (facet === 'assignee') {
+      const assignee = findAssignee(value);
+      return assignee?.name ? `@${assignee.username}` : '';
     }
     return '';
   }
@@ -2043,7 +2098,7 @@
           break;
         case 'assignee':
           if ((item.assignees || []).length) {
-            for (const assignee of new Set(item.assignees || [])) add(assignee);
+            for (const assignee of new Set(assigneeUsernames(item.assignees))) add(assignee);
           } else {
             add('__none__');
           }
@@ -2277,7 +2332,7 @@
         case 'project': return projectName(item.project);
         case 'milestone': return milestoneName(item.milestone);
         case 'labels': return (item.labels || []).join(', ');
-        case 'assignees': return (item.assignees || []).join(', ');
+        case 'assignees': return assigneeDisplayList(item.assignees).join(', ');
         case 'updatedAt': return item.updatedAt || '';
         default: return item[key] || '';
       }
@@ -2332,7 +2387,7 @@
     const rows = visible.length ? visible.map(item => {
       const labels = (item.labels || []).slice(0,3).map(label => `<span>${escapeHtml(label)}</span>`).join('');
       const moreLabels = (item.labels || []).length > 3 ? `<em>+${item.labels.length-3}</em>` : '';
-      const assignees = (item.assignees || []).join(', ') || '—';
+      const assignees = assigneeDisplayList(item.assignees).join(', ') || '—';
       return `<tr data-work-item="${escapeAttr(item.id)}" tabindex="0">
         <td class="wi-title-cell">
           <span class="wi-kind">${kind==='epic'?'◈':'●'}</span>
@@ -2343,7 +2398,7 @@
         <td><span class="wi-state ${escapeAttr((item.state||'').toLowerCase())}">${escapeHtml(item.state || '—')}</span></td>
         <td>${escapeHtml(milestoneName(item.milestone) || '—')}</td>
         <td><div class="wi-labels">${labels}${moreLabels}</div></td>
-        <td title="${escapeAttr(assignees)}">${escapeHtml(assignees)}</td>
+        <td title="${escapeAttr((item.assignees || []).map(assigneeTitle).filter(Boolean).join(', ') || assignees)}">${escapeHtml(assignees)}</td>
         <td>${item.updatedAt ? escapeHtml(item.updatedAt.slice(0,10)) : '—'}</td>
       </tr>`;
     }).join('') : `<tr><td colspan="${currentView==='issues'?8:6}" class="work-items-empty">No ${escapeHtml(currentView)} match the current filters.</td></tr>`;

@@ -156,7 +156,7 @@
     const q = query.trim().toLowerCase();
     const visible = graph.nodes.filter((n) => {
       if (!q) return true;
-      return [n.title, n.projectName, n.project, n.status, ...(n.labels ?? [])]
+      return [n.title, n.projectName, n.project, n.status, ...(n.labels ?? []), ...assigneeSearchValues(n.assignees)]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
@@ -256,6 +256,56 @@
     return [...values].sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base'}));
   }
 
+  function normalizedAssignee(value) {
+    if (typeof value === 'string') return { username: value, name: '' };
+    return {
+      username: String(value?.username ?? '').trim(),
+      name: String(value?.name ?? '').trim(),
+    };
+  }
+
+  function assigneeUsername(value) {
+    return normalizedAssignee(value).username;
+  }
+
+  function assigneeDisplay(value) {
+    const assignee = normalizedAssignee(value);
+    return assignee.name || (assignee.username ? `@${assignee.username}` : '');
+  }
+
+  function assigneeTitle(value) {
+    const assignee = normalizedAssignee(value);
+    if (assignee.name && assignee.username) return `${assignee.name} (@${assignee.username})`;
+    return assigneeDisplay(value);
+  }
+
+  function assigneeSearchValues(values) {
+    return (values ?? []).flatMap((value) => {
+      const assignee = normalizedAssignee(value);
+      return [assignee.username, assignee.name].filter(Boolean);
+    });
+  }
+
+  function assigneeUsernames(values) {
+    return (values ?? []).map(assigneeUsername).filter(Boolean);
+  }
+
+  function assigneeDisplayList(values) {
+    return (values ?? []).map(assigneeDisplay).filter(Boolean);
+  }
+
+  function findAssignee(username) {
+    const wanted = String(username ?? '').trim().toLowerCase();
+    if (!wanted) return null;
+    for (const item of [...(portfolioData.issues ?? []), ...(portfolioData.epics ?? [])]) {
+      for (const value of item.assignees ?? []) {
+        const assignee = normalizedAssignee(value);
+        if (assignee.username.toLowerCase() === wanted) return assignee;
+      }
+    }
+    return null;
+  }
+
   function matchesSearch(item) {
     const needle = query.trim().toLowerCase();
     if (!needle) return true;
@@ -268,7 +318,7 @@
       item.milestone,
       milestoneName(item.milestone),
       ...(item.labels ?? []),
-      ...(item.assignees ?? []),
+      ...assigneeSearchValues(item.assignees),
     ].filter(Boolean).join(' ').toLowerCase().includes(needle);
   }
 
@@ -282,7 +332,7 @@
       case 'status': return item.status === value;
       case 'state': return item.state === value;
       case 'milestone': return milestoneKey(item.milestone) === value;
-      case 'assignee': return (item.assignees ?? []).includes(value);
+      case 'assignee': return assigneeUsernames(item.assignees).includes(value);
       case 'labels': return (item.labels ?? []).includes(value);
       default: return true;
     }
@@ -309,6 +359,7 @@
     if (value === '__none__') return facet === 'milestone' ? 'No milestone' : 'Unassigned';
     if (facet === 'project') return projectName(value);
     if (facet === 'milestone') return milestoneName(value);
+    if (facet === 'assignee') return findAssignee(value)?.name || `@${value}`;
     return value;
   }
 
@@ -325,6 +376,10 @@
         milestone.dueDate ? `Due ${milestone.dueDate}` : '',
         milestone.state || '',
       ].filter(Boolean).join(' · ');
+    }
+    if (facet === 'assignee') {
+      const assignee = findAssignee(value);
+      return assignee?.name ? `@${assignee.username}` : '';
     }
     return '';
   }
@@ -354,7 +409,7 @@
         add(milestoneKey(item.milestone));
       } else if (facet === 'assignee') {
         if ((item.assignees ?? []).length) {
-          for (const assignee of new Set(item.assignees ?? [])) add(assignee);
+          for (const assignee of new Set(assigneeUsernames(item.assignees))) add(assignee);
         } else {
           add('__none__');
         }
@@ -404,7 +459,7 @@
       case 'project': return projectName(item.project);
       case 'milestone': return milestoneName(item.milestone);
       case 'labels': return (item.labels ?? []).join(', ');
-      case 'assignees': return (item.assignees ?? []).join(', ');
+      case 'assignees': return assigneeDisplayList(item.assignees).join(', ');
       case 'updatedAt': return item.updatedAt ?? '';
       default: return item[key] ?? '';
     }
@@ -521,7 +576,7 @@
         issue.status,
         issue.state,
         ...(issue.labels ?? []),
-        ...(issue.assignees ?? []),
+        ...assigneeSearchValues(issue.assignees),
       ].filter(Boolean).join(' ').toLowerCase().includes(needle);
     });
   }
@@ -969,7 +1024,7 @@
       parent: selectedReference(portfolioData.epics ?? [], selected.parent),
       milestone: selectedReference(portfolioData.milestones ?? [], selected.milestone),
       labels: (selected.labels ?? []).join(', '),
-      assignees: (selected.assignees ?? []).join(', '),
+      assignees: assigneeUsernames(selected.assignees).join(', '),
       dependsOn: (selected.dependsOn ?? []).join(', '),
       description: selected.content ?? selected.description ?? '',
     };
@@ -1709,7 +1764,7 @@
                             {#if issue.labels.length > 2}<em>+{issue.labels.length - 2}</em>{/if}
                           </div>
                         {/if}
-                        {#if issue.assignees?.length}<div class="board-card-assignees">{issue.assignees.join(', ')}</div>{/if}
+                        {#if issue.assignees?.length}<div class="board-card-assignees" title={issue.assignees.map(assigneeTitle).join(', ')}>{assigneeDisplayList(issue.assignees).join(', ')}</div>{/if}
                       </article>
                     {:else}
                       <div class="board-column-empty">No issues</div>
@@ -1843,7 +1898,7 @@
                         {#if (item.labels ?? []).length > 3}<em>+{item.labels.length - 3}</em>{/if}
                       </div>
                     </td>
-                    <td title={(item.assignees ?? []).join(', ')}>{(item.assignees ?? []).join(', ') || '—'}</td>
+                    <td title={(item.assignees ?? []).map(assigneeTitle).join(', ')}>{assigneeDisplayList(item.assignees).join(', ') || '—'}</td>
                     <td>{item.updatedAt?.slice(0, 10) || '—'}</td>
                   </tr>
                 {:else}
@@ -1959,7 +2014,7 @@
 
         {#if selected.assignees?.length}
           <h3>Assignees</h3>
-          <div class="chips">{#each selected.assignees as assignee}<span>{assignee}</span>{/each}</div>
+          <div class="chips">{#each selected.assignees as assignee}<span title={assigneeTitle(assignee)}>{assigneeDisplay(assignee)}</span>{/each}</div>
         {/if}
 
         {#if selected.dependsOn?.length}

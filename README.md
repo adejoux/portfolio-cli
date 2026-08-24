@@ -262,6 +262,14 @@ Snapshots are stored under:
 .portfolio/sync/<remote>.json
 ```
 
+GitLab assignee display names are cached separately from the Markdown source of truth:
+
+```text
+.portfolio/cache/users/<remote>.json
+```
+
+Work items continue to persist assignees as canonical GitLab usernames. The cache only stores display metadata (`username`, `name`, `fetchedAt`) and is ignored by Git. The server refreshes missing or stale names from GitLab on startup and falls back to `@username` when the cache or GitLab is unavailable.
+
 `sync plan` now contacts GitLab by default and performs a three-way comparison between the last baseline, local Markdown, and the current remote state. Use `sync plan --offline` for the previous local-only behavior. `sync apply` pulls remote-only changes into Markdown, pushes local-only changes to GitLab, and stops on true conflicts. `--force` resolves conflicts in favor of the local Markdown state.
 
 ## Render the portfolio as Markdown

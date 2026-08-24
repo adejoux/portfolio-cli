@@ -29,6 +29,11 @@ type PortfolioCounts struct {
 	Milestones int `json:"milestones"`
 }
 
+type AssigneeDTO struct {
+	Username string `json:"username"`
+	Name     string `json:"name,omitempty"`
+}
+
 type WorkItemDTO struct {
 	ID            string            `json:"id"`
 	Slug          string            `json:"slug"`
@@ -44,7 +49,7 @@ type WorkItemDTO struct {
 	Parent        string            `json:"parent,omitempty"`
 	Milestone     string            `json:"milestone,omitempty"`
 	Labels        []string          `json:"labels,omitempty"`
-	Assignees     []string          `json:"assignees,omitempty"`
+	Assignees     []AssigneeDTO     `json:"assignees,omitempty"`
 	DependsOn     []string          `json:"dependsOn,omitempty"`
 	Remote        *RemoteRefDTO     `json:"remote,omitempty"`
 	CreatedAt     time.Time         `json:"createdAt"`
@@ -130,21 +135,21 @@ type GraphResponse struct {
 }
 
 type GraphNode struct {
-	ID            string      `json:"id"`
-	Kind          domain.Kind `json:"kind"`
-	Title         string      `json:"title"`
-	State         string      `json:"state"`
-	Status        string      `json:"status,omitempty"`
-	Project       string      `json:"project,omitempty"`
-	ProjectName   string      `json:"projectName,omitempty"`
-	Milestone     string      `json:"milestone,omitempty"`
-	Labels        []string    `json:"labels,omitempty"`
-	Assignees     []string    `json:"assignees,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	Content       string      `json:"content,omitempty"`
-	ContentSource string      `json:"contentSource,omitempty"`
-	URL           string      `json:"url,omitempty"`
-	RemoteRef     string      `json:"remoteRef,omitempty"`
+	ID            string        `json:"id"`
+	Kind          domain.Kind   `json:"kind"`
+	Title         string        `json:"title"`
+	State         string        `json:"state"`
+	Status        string        `json:"status,omitempty"`
+	Project       string        `json:"project,omitempty"`
+	ProjectName   string        `json:"projectName,omitempty"`
+	Milestone     string        `json:"milestone,omitempty"`
+	Labels        []string      `json:"labels,omitempty"`
+	Assignees     []AssigneeDTO `json:"assignees,omitempty"`
+	Description   string        `json:"description,omitempty"`
+	Content       string        `json:"content,omitempty"`
+	ContentSource string        `json:"contentSource,omitempty"`
+	URL           string        `json:"url,omitempty"`
+	RemoteRef     string        `json:"remoteRef,omitempty"`
 }
 
 type GraphEdge struct {
@@ -183,6 +188,25 @@ func projectPortfolio(cfg config.Config, snap service.Snapshot) PortfolioRespons
 	return out
 }
 
+func assigneeDTOs(snap service.Snapshot, usernames []string) []AssigneeDTO {
+	if len(usernames) == 0 {
+		return nil
+	}
+	out := make([]AssigneeDTO, 0, len(usernames))
+	for _, username := range usernames {
+		username = strings.TrimSpace(username)
+		if username == "" {
+			continue
+		}
+		dto := AssigneeDTO{Username: username}
+		if user, ok := snap.Users[strings.ToLower(username)]; ok {
+			dto.Name = strings.TrimSpace(user.Name)
+		}
+		out = append(out, dto)
+	}
+	return out
+}
+
 func workItemDTO(cfg config.Config, snap service.Snapshot, item *domain.WorkItem) WorkItemDTO {
 	dto := WorkItemDTO{
 		ID: item.ID, Slug: item.Slug, Kind: item.Kind, Title: item.Title,
@@ -190,7 +214,7 @@ func workItemDTO(cfg config.Config, snap service.Snapshot, item *domain.WorkItem
 		Project: item.Project, State: item.State,
 		Status: item.Status, Parent: item.Parent, Milestone: item.Milestone,
 		Labels:    append([]string(nil), item.Labels...),
-		Assignees: append([]string(nil), item.Assignees...),
+		Assignees: assigneeDTOs(snap, item.Assignees),
 		DependsOn: append([]string(nil), item.DependsOn...),
 		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Path: item.Path,
 	}
@@ -347,7 +371,7 @@ func projectGraph(cfg config.Config, snap service.Snapshot) GraphResponse {
 			Status: item.Status, Project: item.Project, ProjectName: projectNames[item.Project],
 			Milestone:   item.Milestone,
 			Labels:      append([]string(nil), item.Labels...),
-			Assignees:   append([]string(nil), item.Assignees...),
+			Assignees:   assigneeDTOs(snap, item.Assignees),
 			Description: item.Description,
 			Content:     item.Description, ContentSource: "read-model",
 			URL:       gitLabWorkItemURL(cfg, snap, item, ref),

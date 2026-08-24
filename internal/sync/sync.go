@@ -98,11 +98,12 @@ type Snapshot struct {
 }
 
 type Store struct {
-	dir string
+	dir  string
+	root string
 }
 
 func NewStore(root string) *Store {
-	return &Store{dir: filepath.Join(root, ".portfolio", "sync")}
+	return &Store{dir: filepath.Join(root, ".portfolio", "sync"), root: root}
 }
 
 func (s *Store) path(remote string) string {

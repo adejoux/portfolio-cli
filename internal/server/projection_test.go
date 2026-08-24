@@ -7,6 +7,7 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 func TestProjectGraphBuildsHierarchyAndGitLabURLs(t *testing.T) {
@@ -83,5 +84,26 @@ func TestAbsoluteRemoteURLWins(t *testing.T) {
 	got := gitLabWorkItemURL(cfg, snap, item, item.Remotes["gitlab-main"])
 	if got != item.Remotes["gitlab-main"].URL {
 		t.Fatalf("url=%q", got)
+	}
+}
+
+func TestWorkItemDTOEnrichesAssigneeNameFromCache(t *testing.T) {
+	cfg := config.Default()
+	item := &domain.WorkItem{ID: "iss_1", Kind: domain.KindIssue, Title: "Issue", Assignees: []string{"alice", "unknown"}}
+	snap := service.Snapshot{
+		Remote: "gitlab-main",
+		Users: map[string]usercache.User{
+			"alice": {Username: "alice", Name: "Alice Martin"},
+		},
+	}
+	dto := workItemDTO(cfg, snap, item)
+	if len(dto.Assignees) != 2 {
+		t.Fatalf("assignees=%#v", dto.Assignees)
+	}
+	if dto.Assignees[0].Username != "alice" || dto.Assignees[0].Name != "Alice Martin" {
+		t.Fatalf("first=%#v", dto.Assignees[0])
+	}
+	if dto.Assignees[1].Username != "unknown" || dto.Assignees[1].Name != "" {
+		t.Fatalf("fallback=%#v", dto.Assignees[1])
 	}
 }

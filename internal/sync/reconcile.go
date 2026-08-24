@@ -259,6 +259,9 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 	if err != nil {
 		return Plan{}, fmt.Errorf("detail batch: %w", err)
 	}
+	if err := cacheRemoteUsers(store.root, remoteName, details); err != nil {
+		return Plan{}, fmt.Errorf("cache GitLab assignees: %w", err)
+	}
 
 	for i := range localPlan.Changes {
 		c := &localPlan.Changes[i]

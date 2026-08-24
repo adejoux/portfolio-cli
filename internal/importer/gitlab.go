@@ -12,6 +12,7 @@ import (
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 // GitLabOptions controls a targeted import from a configured GitLab remote.
@@ -33,16 +34,19 @@ type GitLabImporter struct {
 	projects   *markdown.ProjectRepository
 	milestones *markdown.MilestoneRepository
 	syncStore  *portfoliosync.Store
+	userCache  *usercache.Store
 }
 
 func NewGitLab(client *gitlabremote.Client, items *markdown.Repository, projects *markdown.ProjectRepository, milestones *markdown.MilestoneRepository) *GitLabImporter {
 	var syncStore *portfoliosync.Store
+	var users *usercache.Store
 	if items != nil {
 		syncStore = portfoliosync.NewStore(items.Root())
+		users = usercache.NewStore(items.Root())
 	}
 	return &GitLabImporter{
 		client: client, items: items, projects: projects, milestones: milestones,
-		syncStore: syncStore,
+		syncStore: syncStore, userCache: users,
 	}
 }
 
@@ -90,12 +94,29 @@ func (i *GitLabImporter) ImportIssue(ctx context.Context, iid string, opts GitLa
 	return results, err
 }
 
+func (i *GitLabImporter) cacheAssignees(remoteName string, remote gitlabremote.WorkItem) error {
+	if i.userCache == nil || len(remote.AssigneeDetails) == 0 {
+		return nil
+	}
+	users := make([]usercache.User, 0, len(remote.AssigneeDetails))
+	for _, assignee := range remote.AssigneeDetails {
+		users = append(users, usercache.User{Username: assignee.Username, Name: assignee.Name})
+	}
+	return i.userCache.Upsert(remoteName, users)
+}
+
 func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote.WorkItem, projectID string, opts GitLabOptions, results *[]Result, visiting map[string]bool, parentOverride *string) (*domain.WorkItem, error) {
 	if visiting[remote.ID] {
 		return nil, fmt.Errorf("cycle detected while importing GitLab work item %s", remote.ID)
 	}
 	visiting[remote.ID] = true
 	defer delete(visiting, remote.ID)
+
+	if !opts.DryRun {
+		if err := i.cacheAssignees(opts.RemoteName, remote); err != nil {
+			return nil, fmt.Errorf("cache GitLab assignees for %s %s: %w", remote.Kind, remote.IID, err)
+		}
+	}
 
 	var parentID string
 	if parentOverride != nil {

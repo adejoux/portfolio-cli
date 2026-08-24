@@ -179,6 +179,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if err != nil {
 		return milestoneResult, fmt.Errorf("detail batch: %w", err)
 	}
+	if err := cacheRemoteUsers(a.store.root, remoteName, detailedRemote); err != nil {
+		return milestoneResult, fmt.Errorf("cache GitLab assignees: %w", err)
+	}
 
 	remoteItems := map[string]gitlabremote.WorkItem{}
 	adoptBaseline := map[string]gitlabremote.WorkItem{}
@@ -770,6 +773,9 @@ func RemoteSnapshot(ctx context.Context, cfg config.Config, remoteName string, i
 	remoteByID, err := client.GetManyDetails(ctx, remoteIDs)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("snapshot batch: %w", err)
+	}
+	if err := cacheRemoteUsers(cfg.Storage.Root, remoteName, remoteByID); err != nil {
+		return Snapshot{}, fmt.Errorf("cache GitLab assignees: %w", err)
 	}
 
 	for _, item := range items {

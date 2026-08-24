@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/example/portfolio-cli/internal/domain"
@@ -44,5 +45,60 @@ func TestCreateUsesHierarchyAndWidgets(t *testing.T) {
 	}
 	if got.ID != "gid://gitlab/WorkItem/2" || got.IID != "2" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestGetIncludesAssigneeDisplayName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query string `json:"query"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(request.Query, "nodes { username name }") {
+			t.Fatalf("query does not request assignee name: %s", request.Query)
+		}
+		_, _ = w.Write([]byte(`{"data":{"workItem":{"id":"gid://gitlab/WorkItem/1","iid":"1","title":"One","state":"OPEN","workItemType":{"name":"Issue"},"widgets":[{"assignees":{"nodes":[{"username":"alice","name":"Alice Martin"}]}}]}}}`))
+	}))
+	defer server.Close()
+	client, err := NewWithHTTP(server.URL, "token", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := client.Get(context.Background(), "gid://gitlab/WorkItem/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(item.AssigneeDetails) != 1 || item.AssigneeDetails[0].Name != "Alice Martin" {
+		t.Fatalf("assignees=%#v details=%#v", item.Assignees, item.AssigneeDetails)
+	}
+}
+
+func TestLookupUsersBatchesAndReturnsNames(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string              `json:"query"`
+			Variables map[string][]string `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(request.Query, "users(usernames: $usernames") {
+			t.Fatalf("unexpected query: %s", request.Query)
+		}
+		_, _ = w.Write([]byte(`{"data":{"users":{"nodes":[{"username":"alice","name":"Alice Martin"},{"username":"bob","name":"Bob Smith"}]}}}`))
+	}))
+	defer server.Close()
+	client, err := NewWithHTTP(server.URL, "token", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, err := client.LookupUsers(context.Background(), []string{"alice", "bob", "ALICE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 2 || users[0].Name != "Alice Martin" || users[1].Name != "Bob Smith" {
+		t.Fatalf("users=%#v", users)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/template"
+	"github.com/example/portfolio-cli/internal/usercache"
 )
 
 //go:embed static/*
@@ -54,6 +55,7 @@ type Server struct {
 	projects   *markdown.ProjectRepository
 	milestones *markdown.MilestoneRepository
 	syncStore  *portfoliosync.Store
+	userCache  *usercache.Store
 
 	events     *eventBroker
 	operations *operationManager
@@ -106,6 +108,7 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 		projects:   projects,
 		milestones: milestones,
 		syncStore:  portfoliosync.NewStore(cfg.Storage.Root),
+		userCache:  usercache.NewStore(cfg.Storage.Root),
 		events:     events,
 		operations: newOperationManager(events),
 		watcher:    newPortfolioWatcher(cfg),
@@ -122,6 +125,19 @@ func (s *Server) Run(ctx context.Context) error {
 	initial, err := s.readModel.Load(ctx)
 	if err != nil {
 		return err
+	}
+
+	refreshCtx, cancelRefresh := context.WithTimeout(ctx, 5*time.Second)
+	refreshed, refreshErr := s.refreshAssigneeNames(refreshCtx, initial)
+	cancelRefresh()
+	if refreshErr != nil {
+		s.opts.Logger.Printf("assignee name refresh skipped: %v", refreshErr)
+	} else if refreshed {
+		if updated, reloadErr := s.readModel.Load(ctx); reloadErr != nil {
+			s.opts.Logger.Printf("assignee cache loaded but read model refresh failed: %v", reloadErr)
+		} else {
+			initial = updated
+		}
 	}
 
 	httpServer := &http.Server{
