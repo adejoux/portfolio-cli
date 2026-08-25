@@ -29,6 +29,7 @@
 
   let graph = { revision: 0, nodes: [], edges: [] };
   let portfolioData = { remote:'', projects:[], epics:[], issues:[], milestones:[], counts:{} };
+  let completionCatalog = {projects:[],epics:[],milestones:[],labels:[],users:[],workItems:[],projectPaths:[],statuses:[],issueTemplates:[],epicTemplates:[]};
   let milestones = [];
   let currentView = 'portfolio';
   let boardState = {
@@ -651,6 +652,102 @@
     return options.join('');
   }
 
+  function completionFieldHTML({name,label,key,selected='',multi=false,allowCustom=false,placeholder='Search…',emptyLabel='',exclude=''}) {
+    const values = multi ? (Array.isArray(selected) ? selected : splitList(selected)) : [String(selected || '')].filter(Boolean);
+    return `<div class="completion-field fallback-completion" data-name="${escapeAttr(name)}" data-key="${escapeAttr(key)}" data-values="${escapeAttr(JSON.stringify(values))}" data-multi="${multi?'1':'0'}" data-custom="${allowCustom?'1':'0'}" data-empty="${escapeAttr(emptyLabel)}" data-exclude="${escapeAttr(exclude)}">
+      <span class="completion-label">${escapeHtml(label)}</span>
+      <div class="completion-control">
+        <div class="completion-chips"></div>
+        <input type="hidden" name="${escapeAttr(name)}" class="completion-value" value="${escapeAttr(multi ? values.join(', ') : (values[0] || ''))}">
+        <input class="completion-query" autocomplete="off" aria-label="${escapeAttr(label)}" placeholder="${escapeAttr(placeholder)}">
+        <div class="completion-menu" role="listbox" hidden></div>
+      </div>
+    </div>`;
+  }
+
+  function initCompletionFields(root) {
+    root.querySelectorAll('.fallback-completion').forEach(field => {
+      const key = field.dataset.key || '';
+      const multi = field.dataset.multi === '1';
+      const allowCustom = field.dataset.custom === '1';
+      const emptyLabel = field.dataset.empty || '';
+      const exclude = field.dataset.exclude || '';
+      let values = [];
+      try { values = JSON.parse(field.dataset.values || '[]'); } catch (_) { values = []; }
+      values = (Array.isArray(values) ? values : []).map(v=>String(v).trim()).filter(Boolean);
+      const hidden = field.querySelector('.completion-value');
+      const input = field.querySelector('.completion-query');
+      const chips = field.querySelector('.completion-chips');
+      const menu = field.querySelector('.completion-menu');
+      let active = 0;
+
+      const options = () => (completionCatalog[key] || []).filter(option => !exclude || option.value !== exclude);
+      const optionFor = value => options().find(option => option.value === value) || {label:value,value,description:'',searchText:value};
+      const sync = () => { hidden.value = multi ? values.join(', ') : (values[0] || ''); };
+      const renderChips = () => {
+        chips.innerHTML = values.map(value => {
+          const option = optionFor(value);
+          return `<span class="completion-chip" data-value="${escapeAttr(value)}"><span>${escapeHtml(option.label || value)}</span>${option.description?`<small>${escapeHtml(option.description)}</small>`:''}<button type="button" aria-label="Remove ${escapeAttr(option.label || value)}">×</button></span>`;
+        }).join('');
+        chips.querySelectorAll('.completion-chip button').forEach(button => {
+          button.onclick = () => {
+            const value = button.closest('.completion-chip').dataset.value;
+            values = multi ? values.filter(v=>v!==value) : [];
+            sync(); renderChips(); renderMenu();
+          };
+        });
+      };
+      const filtered = () => {
+        const q = input.value.trim().toLowerCase();
+        const selected = new Set(values.map(v=>v.toLowerCase()));
+        return options().filter(option => {
+          if (multi && selected.has(String(option.value).toLowerCase())) return false;
+          if (!q) return true;
+          return [option.label,option.value,option.description,option.searchText].filter(Boolean).join(' ').toLowerCase().includes(q);
+        }).slice(0,30);
+      };
+      const choose = option => {
+        const value = String(option?.value ?? '').trim();
+        if (!value && !(!multi && emptyLabel)) return;
+        if (multi) { if (value && !values.includes(value)) values.push(value); }
+        else values = value ? [value] : [];
+        input.value=''; active=0; sync(); renderChips(); renderMenu();
+        if (!multi) { menu.hidden=true; }
+      };
+      const renderMenu = () => {
+        const matches = filtered();
+        const q = input.value.trim();
+        const exact = options().some(option => [option.value,option.label].some(v=>String(v).toLowerCase()===q.toLowerCase()));
+        let html = '';
+        if (!multi && emptyLabel) html += `<button type="button" class="completion-option empty" data-empty-option="1"><span>${escapeHtml(emptyLabel)}</span></button>`;
+        html += matches.map((option,index)=>`<button type="button" class="completion-option${index===active?' active':''}" data-option="${index}"><span>${escapeHtml(option.label)}</span>${option.description?`<small>${escapeHtml(option.description)}</small>`:''}</button>`).join('');
+        if (allowCustom && q && !exact) html += `<button type="button" class="completion-option custom" data-custom-option="1"><span>Add “${escapeHtml(q)}”</span><small>custom value</small></button>`;
+        if (!html) html = '<div class="completion-empty">No match</div>';
+        menu.innerHTML=html; menu.hidden=false;
+        menu.querySelectorAll('button').forEach(button=>button.onmousedown=e=>e.preventDefault());
+        const empty = menu.querySelector('[data-empty-option]'); if(empty) empty.onclick=()=>choose({value:'',label:emptyLabel});
+        menu.querySelectorAll('[data-option]').forEach(button=>button.onclick=()=>choose(matches[Number(button.dataset.option)]));
+        const custom = menu.querySelector('[data-custom-option]'); if(custom) custom.onclick=()=>choose({value:q,label:q});
+      };
+      input.addEventListener('focus', renderMenu);
+      input.addEventListener('input', ()=>{active=0;renderMenu();});
+      input.addEventListener('keydown', event=>{
+        const matches=filtered();
+        if(event.key==='Escape'){menu.hidden=true;return;}
+        if(event.key==='ArrowDown'){event.preventDefault();active=Math.min(active+1,Math.max(0,matches.length-1));renderMenu();return;}
+        if(event.key==='ArrowUp'){event.preventDefault();active=Math.max(0,active-1);renderMenu();return;}
+        if(event.key==='Enter'){
+          event.preventDefault();
+          if(matches[active]) choose(matches[active]);
+          else if(allowCustom && input.value.trim()) choose({value:input.value.trim(),label:input.value.trim()});
+        }
+        if(event.key==='Backspace' && multi && !input.value && values.length){values=values.slice(0,-1);sync();renderChips();}
+      });
+      input.addEventListener('blur', ()=>{setTimeout(()=>{menu.hidden=true;},100);});
+      sync(); renderChips();
+    });
+  }
+
   function showEditItem(item) {
     const isIssue = item.kind === 'issue';
     drawer.classList.add('open');
@@ -664,16 +761,16 @@
             <option value="open"${item.state==='open'?' selected':''}>Open</option>
             <option value="closed"${item.state==='closed'?' selected':''}>Closed</option>
           </select></label>
-          ${isIssue?`<label>Status<input name="status" value="${escapeAttr(item.status || '')}" placeholder="To do"></label>`:''}
+          ${isIssue?completionFieldHTML({name:'status',label:'Status',key:'statuses',selected:item.status||'',allowCustom:true,placeholder:'Search or enter status…'}):''}
         </div>
-        ${isIssue?`<label>Project<select name="project" required>${projectOptions(item.project || '')}</select></label>`:''}
+        ${isIssue?completionFieldHTML({name:'project',label:'Project',key:'projects',selected:item.project||'',placeholder:'Search project…'}):''}
         <div class="form-row">
-          <label>Parent epic<select name="parent">${optionList((portfolioData.epics||[]).filter(epic=>epic.id!==item.id), item.parent || '', 'No parent')}</select></label>
-          <label>Milestone<select name="milestone">${optionList(portfolioData.milestones || [], item.milestone || '', 'No milestone')}</select></label>
+          ${completionFieldHTML({name:'parent',label:'Parent epic',key:'epics',selected:item.parent||'',emptyLabel:'No parent',exclude:item.id,placeholder:'Search epic…'})}
+          ${completionFieldHTML({name:'milestone',label:'Milestone',key:'milestones',selected:item.milestone||'',emptyLabel:'No milestone',placeholder:'Search milestone…'})}
         </div>
-        <label>Labels<input name="labels" value="${escapeAttr((item.labels || []).join(', '))}" placeholder="backend, oauth"></label>
-        <label>Assignees<input name="assignees" value="${escapeAttr(assigneeUsernames(item.assignees).join(', '))}" placeholder="alice, bob"></label>
-        <label>Depends on<input name="dependsOn" value="${escapeAttr((item.dependsOn || []).join(', '))}" placeholder="iss_xxx, epc_xxx"></label>
+        ${completionFieldHTML({name:'labels',label:'Labels',key:'labels',selected:item.labels||[],multi:true,allowCustom:true,placeholder:'Search or add label…'})}
+        ${completionFieldHTML({name:'assignees',label:'Assignees',key:'users',selected:assigneeUsernames(item.assignees),multi:true,allowCustom:true,placeholder:'Name or username…'})}
+        ${completionFieldHTML({name:'dependsOn',label:'Depends on',key:'workItems',selected:item.dependsOn||[],multi:true,exclude:item.id,placeholder:'Title, ID or slug…'})}
         <div class="markdown-editor">
           <div class="editor-head"><b>Markdown</b><button type="button" id="toggle-preview">Preview</button></div>
           <textarea name="description" rows="18">${escapeHtml(item.content ?? item.description ?? '')}</textarea>
@@ -687,6 +784,7 @@
       </form>`;
 
     const form = detail.querySelector('#item-form');
+    initCompletionFields(form);
     const textarea = form.elements.description;
     const preview = detail.querySelector('.markdown-preview');
     const toggle = detail.querySelector('#toggle-preview');
@@ -781,16 +879,17 @@
       <form id="create-form" class="item-form">
         <label>Title<input name="title" required autofocus placeholder="${isIssue?'Add OAuth tracing':'Authentication roadmap'}"></label>
         ${isIssue?`<div class="form-row">
-          <label>Project<select name="project" required>${projectOptions(defaults.project || '')}</select></label>
-          <label>Status<input name="status" value="${escapeAttr(defaults.status || 'To do')}"></label>
+          ${completionFieldHTML({name:'project',label:'Project',key:'projects',selected:defaults.project||'',placeholder:'Search project…'})}
+          ${completionFieldHTML({name:'status',label:'Status',key:'statuses',selected:defaults.status||'To do',allowCustom:true,placeholder:'Search or enter status…'})}
         </div>`:''}
         <div class="form-row">
-          <label>Parent epic<select name="parent">${optionList(portfolioData.epics || [], defaults.parent || '', 'No parent')}</select></label>
-          <label>Milestone<select name="milestone">${optionList(portfolioData.milestones || [], defaults.milestone || '', 'No milestone')}</select></label>
+          ${completionFieldHTML({name:'parent',label:'Parent epic',key:'epics',selected:defaults.parent||'',emptyLabel:'No parent',placeholder:'Search epic…'})}
+          ${completionFieldHTML({name:'milestone',label:'Milestone',key:'milestones',selected:defaults.milestone||'',emptyLabel:'No milestone',placeholder:'Search milestone…'})}
         </div>
-        <label>Labels<input name="labels" placeholder="backend, oauth"></label>
-        <label>Assignees<input name="assignees" placeholder="alice, bob"></label>
-        <label>Depends on<input name="dependsOn" placeholder="iss_xxx, epc_xxx"></label>
+        ${completionFieldHTML({name:'template',label:'Template',key:isIssue?'issueTemplates':'epicTemplates',selected:defaults.template||'',emptyLabel:isIssue?'Project default':'Global default',placeholder:'Search template…'})}
+        ${completionFieldHTML({name:'labels',label:'Labels',key:'labels',selected:[],multi:true,allowCustom:true,placeholder:'Search or add label…'})}
+        ${completionFieldHTML({name:'assignees',label:'Assignees',key:'users',selected:[],multi:true,allowCustom:true,placeholder:'Name or username…'})}
+        ${completionFieldHTML({name:'dependsOn',label:'Depends on',key:'workItems',selected:[],multi:true,placeholder:'Title, ID or slug…'})}
         <div class="markdown-editor">
           <div class="editor-head"><b>Markdown</b><button type="button" id="toggle-create-preview">Preview</button></div>
           <textarea name="description" rows="18" placeholder="Describe the work item…"></textarea>
@@ -812,6 +911,7 @@
     };
 
     const form = detail.querySelector('#create-form');
+    initCompletionFields(form);
     const textarea = form.elements.description;
     const preview = detail.querySelector('.markdown-preview');
     const toggle = detail.querySelector('#toggle-create-preview');
@@ -837,6 +937,7 @@
         title: form.elements.title.value.trim(),
         parent: form.elements.parent.value,
         milestone: form.elements.milestone.value,
+        template: form.elements.template.value,
         labels: splitList(form.elements.labels.value),
         assignees: splitList(form.elements.assignees.value),
         dependsOn: splitList(form.elements.dependsOn.value),
@@ -2667,12 +2768,12 @@
         <label>Name<input name="name" required value="${escapeAttr(project?.name || '')}" placeholder="Platform API"></label>
         <div class="form-row">
           <label>Remote<select name="remote"><option value="">No remote</option>${remoteHTML}</select></label>
-          <label>GitLab path<input name="gitlabPath" value="${escapeAttr(project?.gitlabPath || '')}" placeholder="group/project"></label>
+          ${completionFieldHTML({name:'gitlabPath',label:'GitLab path',key:'projectPaths',selected:project?.gitlabPath||'',allowCustom:true,placeholder:'group/project'})}
         </div>
-        <label>Issue template<input name="issueTemplate" value="${escapeAttr(project?.issueTemplate || '')}" placeholder="issue.md"></label>
-        <label>Default labels<input name="labels" value="${escapeAttr((project?.defaultLabels || []).join(', '))}" placeholder="backend, platform"></label>
-        <label>Default assignees<input name="assignees" value="${escapeAttr((project?.defaultAssignees || []).join(', '))}" placeholder="alice, bob"></label>
-        <label>Owners<input name="owners" value="${escapeAttr((project?.owners || []).join(', '))}" placeholder="team-platform"></label>
+        ${completionFieldHTML({name:'issueTemplate',label:'Issue template',key:'issueTemplates',selected:project?.issueTemplate||'',emptyLabel:'Global/default',placeholder:'Search template…'})}
+        ${completionFieldHTML({name:'labels',label:'Default labels',key:'labels',selected:project?.defaultLabels||[],multi:true,allowCustom:true,placeholder:'Search or add label…'})}
+        ${completionFieldHTML({name:'assignees',label:'Default assignees',key:'users',selected:project?.defaultAssignees||[],multi:true,allowCustom:true,placeholder:'Name or username…'})}
+        ${completionFieldHTML({name:'owners',label:'Owners',key:'users',selected:project?.owners||[],multi:true,allowCustom:true,placeholder:'Name or username…'})}
         <div class="markdown-editor">
           <div class="editor-head"><b>Description</b><button type="button" id="project-preview-toggle">Preview</button></div>
           <textarea name="description" rows="12">${escapeHtml(project?.description || '')}</textarea>
@@ -2686,6 +2787,7 @@
       </form>`;
 
     const form = detail.querySelector('#project-form');
+    initCompletionFields(form);
     const textarea = form.elements.description;
     const preview = detail.querySelector('.markdown-preview');
     const toggle = detail.querySelector('#project-preview-toggle');
@@ -2967,10 +3069,10 @@
   }
 
   async function load() {
-    const [gr,pr]=await Promise.all([apiFetch('/api/v1/graph'),apiFetch('/api/v1/portfolio')]);
-    if(!gr.ok||!pr.ok)throw new Error(`HTTP ${gr.status}/${pr.status}`);
+    const [gr,pr,cr]=await Promise.all([apiFetch('/api/v1/graph'),apiFetch('/api/v1/portfolio'),apiFetch('/api/v1/completions')]);
+    if(!gr.ok||!pr.ok||!cr.ok)throw new Error(`HTTP ${gr.status}/${pr.status}/${cr.status}`);
     graph=await gr.json();const p=await pr.json();
-    portfolioData=p;
+    portfolioData=p; completionCatalog=await cr.json();
     revision.textContent=`revision ${graph.revision}`;
     counts.innerHTML=`<span><b>${p.counts.epics}</b> epics</span><span><b>${p.counts.issues}</b> issues</span><span><b>${p.counts.milestones}</b> milestones</span><span><b>${p.counts.projects}</b> projects</span>`;
     renderCurrentView();setConnection('connected');

@@ -91,6 +91,9 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/remotes": map[string]any{
 				"get": map[string]any{"summary": "List configured GitLab remotes"},
 			},
+			"/api/v1/completions": map[string]any{
+				"get": map[string]any{"summary": "List canonical completion options for Portfolio forms"},
+			},
 			"/api/v1/remotes/{remote}/issues": map[string]any{
 				"get": map[string]any{"summary": "Browse recent GitLab group issues"},
 			},

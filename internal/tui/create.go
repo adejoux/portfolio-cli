@@ -3,8 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/example/portfolio-cli/internal/completion"
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
@@ -364,34 +363,15 @@ func (m Model) projectPathCandidates() []string {
 }
 
 func (m Model) localLabelCandidates() []string {
-	seen := map[string]string{}
-	if m.portfolioIndex != nil {
-		for _, label := range m.portfolioIndex.Labels() {
-			seen[strings.ToLower(label)] = label
-		}
+	snap := service.Snapshot{
+		Epics: m.epics, Issues: m.issues, Projects: m.projects, Milestones: m.milestones, Index: m.portfolioIndex,
 	}
-	add := func(values []string) {
-		for _, value := range values {
-			value = strings.TrimSpace(value)
-			if value == "" {
-				continue
-			}
-			key := strings.ToLower(value)
-			if _, ok := seen[key]; !ok {
-				seen[key] = value
-			}
-		}
+	options := completion.LabelOptions(snap)
+	out := make([]string, 0, len(options))
+	for _, option := range options {
+		out = append(out, option.Value)
 	}
-	for _, item := range m.epics {
-		add(item.Labels)
-	}
-	for _, item := range m.issues {
-		add(item.Labels)
-	}
-	for _, project := range m.projects {
-		add(project.Defaults.Labels)
-	}
-	return sortedCandidateValues(seen)
+	return out
 }
 
 func (m Model) refreshAssigneeNamesCmd() tea.Cmd {
@@ -489,74 +469,23 @@ func (m *Model) refreshAssigneeCompletionFields() {
 }
 
 func (m Model) localAssigneeCandidates() []createOption {
-	usernames := map[string]string{}
-	if m.portfolioIndex != nil {
-		for _, assignee := range m.portfolioIndex.Assignees() {
-			username := strings.TrimSpace(strings.TrimPrefix(assignee, "@"))
-			if username != "" {
-				usernames[strings.ToLower(username)] = username
-			}
-		}
-	}
-	add := func(values []string) {
-		for _, value := range values {
-			username := strings.TrimSpace(strings.TrimPrefix(value, "@"))
-			if username == "" {
-				continue
-			}
-			key := strings.ToLower(username)
-			if _, ok := usernames[key]; !ok {
-				usernames[key] = username
-			}
-		}
-	}
-	for _, item := range m.epics {
-		add(item.Assignees)
-	}
-	for _, item := range m.issues {
-		add(item.Assignees)
-	}
-	for _, project := range m.projects {
-		add(project.Defaults.Assignees)
-		add(project.Owners)
-	}
-
-	names := map[string]string{}
+	users := map[string]usercache.User{}
 	if directory, err := usercache.NewStore(m.cfg.Storage.Root).Load(m.remote); err == nil {
-		for key, user := range directory.Users {
-			username := strings.TrimSpace(user.Username)
-			if username == "" {
-				continue
-			}
-			normalized := strings.ToLower(username)
-			if key != "" {
-				normalized = strings.ToLower(key)
-			}
-			if _, ok := usernames[normalized]; !ok {
-				usernames[normalized] = username
-			}
-			names[normalized] = strings.TrimSpace(user.Name)
-		}
+		users = directory.Users
 	}
+	snap := service.Snapshot{
+		Epics: m.epics, Issues: m.issues, Projects: m.projects, Milestones: m.milestones, Users: users, Index: m.portfolioIndex,
+	}
+	return completionCreateOptions(completion.UserOptions(snap))
+}
 
-	out := make([]createOption, 0, len(usernames))
-	for key, username := range usernames {
-		name := strings.TrimSpace(names[key])
-		label := "@" + username
-		searchText := username
-		if name != "" && !strings.EqualFold(name, username) {
-			label = fmt.Sprintf("%s (@%s)", name, username)
-			searchText = name + " " + username
-		}
-		out = append(out, createOption{Label: label, Value: username, SearchText: searchText})
+func completionCreateOptions(options []completion.Option) []createOption {
+	out := make([]createOption, 0, len(options))
+	for _, option := range options {
+		out = append(out, createOption{
+			Label: option.Label, Value: option.Value, Description: option.Description, SearchText: option.SearchText,
+		})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		li, lj := strings.ToLower(out[i].Label), strings.ToLower(out[j].Label)
-		if li == lj {
-			return strings.ToLower(out[i].Value) < strings.ToLower(out[j].Value)
-		}
-		return li < lj
-	})
 	return out
 }
 
@@ -831,43 +760,35 @@ func fuzzyContains(haystack, needle string) bool {
 }
 
 func projectOptions(items []*domain.Project, remote string, mappedOnly bool) []createOption {
-	out := make([]createOption, 0, len(items))
-	for _, p := range items {
-		if mappedOnly {
-			if strings.TrimSpace(p.GitLab.Path) == "" {
+	filtered := items
+	if mappedOnly {
+		filtered = make([]*domain.Project, 0, len(items))
+		for _, project := range items {
+			if project == nil || strings.TrimSpace(project.GitLab.Path) == "" {
 				continue
 			}
-			if p.GitLab.Remote != "" && p.GitLab.Remote != remote {
+			if project.GitLab.Remote != "" && project.GitLab.Remote != remote {
 				continue
 			}
+			filtered = append(filtered, project)
 		}
-		out = append(out, createOption{
-			Label:       p.Name + "  (" + p.ID + ")",
-			Value:       p.ID,
-			Description: p.GitLab.Path,
-			SearchText:  strings.Join([]string{p.Name, p.ID, p.GitLab.Path}, " "),
-		})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
-	return out
+	options := completionCreateOptions(completion.ProjectOptions(filtered))
+	// Preserve the TUI's compact ID hint while sharing canonical search/value metadata.
+	for i := range options {
+		if options[i].Value != "" && !strings.Contains(options[i].Label, "("+options[i].Value+")") {
+			options[i].Label += "  (" + options[i].Value + ")"
+		}
+	}
+	return options
 }
 
 func epicOptions(items []*domain.WorkItem) []createOption {
-	out := make([]createOption, 0, len(items))
-	for _, e := range items {
-		out = append(out, createOption{Label: e.Title, Value: e.ID, SearchText: strings.Join([]string{e.ID, e.Slug, e.Title}, " ")})
-	}
-	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
-	return out
+	return completionCreateOptions(completion.EpicOptions(items))
 }
 
 func milestoneOptions(items []*domain.Milestone) []createOption {
-	out := make([]createOption, 0, len(items))
-	for _, milestone := range items {
-		out = append(out, createOption{Label: milestone.Title, Value: milestone.ID, SearchText: strings.Join([]string{milestone.ID, milestone.Slug, milestone.Title, milestone.State}, " ")})
-	}
-	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label) })
-	return out
+	return completionCreateOptions(completion.MilestoneOptions(items))
 }
 
 func (m Model) issueStatusOptions() []createOption {
@@ -892,20 +813,7 @@ func (m Model) issueStatusOptions() []createOption {
 }
 
 func templateOptions(root, dir string) []createOption {
-	entries, err := os.ReadDir(filepath.Join(root, dir))
-	if err != nil {
-		return nil
-	}
-	var out []createOption
-	for _, entry := range entries {
-		if entry.IsDir() || strings.ToLower(filepath.Ext(entry.Name())) != ".md" {
-			continue
-		}
-		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		out = append(out, createOption{Label: name, Value: name})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Label < out[j].Label })
-	return out
+	return completionCreateOptions(completion.TemplateOptions(root, dir))
 }
 
 func epicIDForRef(epics []*domain.WorkItem, ref string) string {

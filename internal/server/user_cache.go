@@ -44,6 +44,13 @@ func (s *Server) refreshAssigneeNames(ctx context.Context, snap service.Snapshot
 	for _, item := range snap.Issues {
 		collect(item.Assignees)
 	}
+	for _, project := range snap.Projects {
+		if project == nil {
+			continue
+		}
+		collect(project.Defaults.Assignees)
+		collect(project.Owners)
+	}
 	if len(wanted) == 0 {
 		return false, nil
 	}

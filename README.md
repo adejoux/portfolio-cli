@@ -2677,3 +2677,37 @@ not implicitly import unrelated collection members.
 In the TUI, select the top-level **Project** or **Milestone** row and press `u`
 to refresh its issues. The Sync view also includes collection membership changes;
 `S` applies those together with the normal work-item/milestone synchronization.
+
+### Svelte form autocompletion
+
+The Svelte create/edit forms use a shared completion catalog exposed by:
+
+```text
+GET /api/v1/completions
+```
+
+Every option separates presentation/search metadata from the canonical value:
+
+```json
+{
+  "label": "John Smith",
+  "value": "jsmith",
+  "description": "@jsmith",
+  "searchText": "John Smith jsmith"
+}
+```
+
+The UI therefore searches on human-friendly labels while persisting the same
+IDs/usernames/labels used by the TUI and Markdown model. Completion is enabled
+for projects, parent epics, milestones, labels, assignees/default assignees,
+owners, dependencies, templates, GitLab project paths and issue statuses. Labels, user
+names, GitLab paths and statuses still accept custom text so the completion
+catalog remains advisory where the TUI also allows free-form input.
+
+`web/src/CompletionCombobox.svelte` supports single and multi-select modes,
+keyboard navigation (Up/Down/Enter/Escape), removable chips, custom values and
+search over `label`, `value`, `description` and `searchText`.
+
+The committed `internal/server/static` directory remains the dependency-free
+fallback. Run `make build-all` (or `make web-build` before `make build`) to
+compile the Svelte source into the embedded server UI.

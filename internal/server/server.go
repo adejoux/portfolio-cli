@@ -219,6 +219,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/operations", s.handleOperations)
 	mux.HandleFunc("GET /api/v1/operations/{id}", s.handleOperation)
 	mux.HandleFunc("GET /api/v1/remotes", s.handleRemotes)
+	mux.HandleFunc("GET /api/v1/completions", s.handleCompletions)
 
 	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)

@@ -580,3 +580,29 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 @media(max-width:800px){
   .import-recursive-options{grid-template-columns:1fr}
 }
+
+/* Generic portfolio completion ------------------------------------------ */
+.completion-field{position:relative;display:grid;gap:6px;color:#8993a3;font-size:10px;min-width:0}
+.completion-label{color:#8993a3;font-size:10px}
+.completion-control{position:relative;display:grid;gap:6px;min-width:0}
+.completion-control>input,.completion-single-value{
+  width:100%;min-width:0;min-height:36px;border:1px solid #303844;border-radius:7px;background:#11161d;
+  color:#d7dde6;padding:8px 10px;font:inherit;box-sizing:border-box
+}
+.completion-control>input:focus,.completion-single-value:focus{outline:none;border-color:#6554b5;box-shadow:0 0 0 2px #6554b526}
+.completion-control.disabled{opacity:.55}
+.completion-chips{display:flex;flex-wrap:wrap;gap:5px}
+.completion-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:4px 5px 4px 8px;border:1px solid #343d49;border-radius:999px;background:#1b222b;color:#c6ced9}
+.completion-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.completion-chip small,.completion-single-value small{color:#707c8d;font-size:8px}
+.completion-chip button{width:20px;height:20px;border:0;border-radius:999px;background:transparent;color:#788495;cursor:pointer;padding:0}
+.completion-chip button:hover{background:#2b3440;color:#e4e8ee}
+.completion-single-value{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;cursor:pointer}
+.completion-menu{position:absolute;z-index:30;top:100%;left:0;right:0;max-height:260px;overflow:auto;margin-top:4px;padding:4px;border:1px solid #343d49;border-radius:8px;background:#121820;box-shadow:0 12px 28px #0009}
+.completion-option{display:grid;width:100%;gap:2px;padding:7px 8px;border:0;border-radius:6px;background:transparent;color:#d2d9e3;text-align:left;cursor:pointer}
+.completion-option small{color:#707c8d;font-size:8px}
+.completion-option:hover,.completion-option.active{background:#262d3a}
+.completion-option.custom{border-top:1px solid #2a323d;margin-top:3px;border-radius:0 0 6px 6px;color:#bcaef2}
+.completion-option.empty{color:#7e8998;font-style:italic}
+.completion-empty{padding:9px;color:#667181;font-size:9px;text-align:center}
+@media(max-width:800px){.completion-menu{max-height:220px}}

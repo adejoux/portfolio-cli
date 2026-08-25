@@ -9,11 +9,13 @@
   import '@xyflow/svelte/dist/style.css';
   import { renderMarkdown } from './markdown.js';
   import FacetCombobox from './FacetCombobox.svelte';
+  import CompletionCombobox from './CompletionCombobox.svelte';
 
   let nodes = $state.raw([]);
   let edges = $state.raw([]);
   let graph = $state.raw({ revision: 0, nodes: [], edges: [] });
   let portfolioData = $state.raw({ remote: '', projects: [], epics: [], issues: [], milestones: [], counts: {} });
+  let completions = $state.raw({ projects: [], epics: [], milestones: [], labels: [], users: [], workItems: [], projectPaths: [], statuses: [], issueTemplates: [], epicTemplates: [] });
   let milestones = $state.raw([]);
   let currentView = $state('portfolio');
   let boardMilestone = $state('');
@@ -196,18 +198,26 @@
   }
 
   async function loadGraph() {
-    const [graphRes, portfolioRes] = await Promise.all([
+    const [graphRes, portfolioRes, completionRes] = await Promise.all([
       apiFetch('/api/v1/graph'),
       apiFetch('/api/v1/portfolio'),
+      apiFetch('/api/v1/completions'),
     ]);
     if (!graphRes.ok) throw new Error(`graph: HTTP ${graphRes.status}`);
     if (!portfolioRes.ok) throw new Error(`portfolio: HTTP ${portfolioRes.status}`);
+    if (!completionRes.ok) throw new Error(`completions: HTTP ${completionRes.status}`);
     graph = await graphRes.json();
     const portfolio = await portfolioRes.json();
     portfolioData = portfolio;
+    completions = await completionRes.json();
     counts = portfolio.counts;
     rebuildFlow();
     status = 'connected';
+  }
+
+  function completionWithout(options, value) {
+    if (!value) return options ?? [];
+    return (options ?? []).filter((option) => option.value !== value);
   }
 
   function tableItems() {
@@ -784,9 +794,9 @@
       remote: project?.remote ?? portfolioData.remote ?? '',
       gitlabPath: project?.gitlabPath ?? '',
       issueTemplate: project?.issueTemplate ?? '',
-      labels: (project?.defaultLabels ?? []).join(', '),
-      assignees: (project?.defaultAssignees ?? []).join(', '),
-      owners: (project?.owners ?? []).join(', '),
+      labels: [...(project?.defaultLabels ?? [])],
+      assignees: [...(project?.defaultAssignees ?? [])],
+      owners: [...(project?.owners ?? [])],
       description: project?.description ?? '',
     };
     panel = project ? 'project-edit' : 'project-create';
@@ -801,9 +811,9 @@
       remote: projectDraft.remote,
       gitlabPath: projectDraft.gitlabPath.trim(),
       issueTemplate: projectDraft.issueTemplate.trim(),
-      labels: splitList(projectDraft.labels),
-      assignees: splitList(projectDraft.assignees),
-      owners: splitList(projectDraft.owners),
+      labels: [...(projectDraft.labels ?? [])],
+      assignees: [...(projectDraft.assignees ?? [])],
+      owners: [...(projectDraft.owners ?? [])],
     };
     if (!editing && projectDraft.id.trim()) body.id = projectDraft.id.trim();
 
@@ -998,10 +1008,6 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
 
-  function splitList(value = '') {
-    return String(value).split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
-  }
-
   function selectedReference(items, value) {
     const normalized = String(value || '').trim().toLowerCase();
     return items.find((item) =>
@@ -1023,9 +1029,9 @@
       project: selected.project ?? '',
       parent: selectedReference(portfolioData.epics ?? [], selected.parent),
       milestone: selectedReference(portfolioData.milestones ?? [], selected.milestone),
-      labels: (selected.labels ?? []).join(', '),
-      assignees: assigneeUsernames(selected.assignees).join(', '),
-      dependsOn: (selected.dependsOn ?? []).join(', '),
+      labels: [...(selected.labels ?? [])],
+      assignees: assigneeUsernames(selected.assignees),
+      dependsOn: [...(selected.dependsOn ?? [])],
       description: selected.content ?? selected.description ?? '',
     };
   }
@@ -1039,9 +1045,9 @@
       state: editDraft.state,
       parent: editDraft.parent,
       milestone: editDraft.milestone,
-      labels: splitList(editDraft.labels),
-      assignees: splitList(editDraft.assignees),
-      dependsOn: splitList(editDraft.dependsOn),
+      labels: [...(editDraft.labels ?? [])],
+      assignees: [...(editDraft.assignees ?? [])],
+      dependsOn: [...(editDraft.dependsOn ?? [])],
       description: editDraft.description,
     };
     if (isIssue) {
@@ -1093,9 +1099,10 @@
       status: defaults.status ?? 'To do',
       parent: defaults.parent ?? '',
       milestone: defaults.milestone ?? '',
-      labels: '',
-      assignees: '',
-      dependsOn: '',
+      template: defaults.template ?? '',
+      labels: [],
+      assignees: [],
+      dependsOn: [],
       description: '',
     };
   }
@@ -1107,9 +1114,10 @@
       title: createDraft.title.trim(),
       parent: createDraft.parent,
       milestone: createDraft.milestone,
-      labels: splitList(createDraft.labels),
-      assignees: splitList(createDraft.assignees),
-      dependsOn: splitList(createDraft.dependsOn),
+      template: createDraft.template,
+      labels: [...(createDraft.labels ?? [])],
+      assignees: [...(createDraft.assignees ?? [])],
+      dependsOn: [...(createDraft.dependsOn ?? [])],
       description: createDraft.description,
     };
     if (isIssue) {
@@ -2060,43 +2068,22 @@
               </select>
             </label>
             {#if selected.kind === 'issue'}
-              <label>Status<input bind:value={editDraft.status} placeholder="To do"></label>
+              <CompletionCombobox label="Status" placeholder="Search or enter status…" options={completions.statuses} allowCustom bind:value={editDraft.status} />
             {/if}
           </div>
 
           {#if selected.kind === 'issue'}
-            <label>Project
-              <select bind:value={editDraft.project} required>
-                <option value="">Select project…</option>
-                {#each portfolioData.projects ?? [] as project}
-                  <option value={project.id}>{project.name} ({project.id})</option>
-                {/each}
-              </select>
-            </label>
+            <CompletionCombobox label="Project" placeholder="Search project…" options={completions.projects} bind:value={editDraft.project} required />
           {/if}
 
           <div class="form-row">
-            <label>Parent epic
-              <select bind:value={editDraft.parent}>
-                <option value="">No parent</option>
-                {#each (portfolioData.epics ?? []).filter((epic) => epic.id !== selected.id) as epic}
-                  <option value={epic.id}>{epic.title}</option>
-                {/each}
-              </select>
-            </label>
-            <label>Milestone
-              <select bind:value={editDraft.milestone}>
-                <option value="">No milestone</option>
-                {#each portfolioData.milestones ?? [] as milestone}
-                  <option value={milestone.id}>{milestone.title}</option>
-                {/each}
-              </select>
-            </label>
+            <CompletionCombobox label="Parent epic" placeholder="Search epic…" emptyLabel="No parent" options={completionWithout(completions.epics, selected.id)} bind:value={editDraft.parent} />
+            <CompletionCombobox label="Milestone" placeholder="Search milestone…" emptyLabel="No milestone" options={completions.milestones} bind:value={editDraft.milestone} />
           </div>
 
-          <label>Labels<input bind:value={editDraft.labels} placeholder="backend, oauth"></label>
-          <label>Assignees<input bind:value={editDraft.assignees} placeholder="alice, bob"></label>
-          <label>Depends on<input bind:value={editDraft.dependsOn} placeholder="iss_xxx, epc_xxx"></label>
+          <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={editDraft.labels} />
+          <CompletionCombobox label="Assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={editDraft.assignees} />
+          <CompletionCombobox label="Depends on" placeholder="Title, ID or slug…" options={completionWithout(completions.workItems, selected.id)} multi bind:values={editDraft.dependsOn} />
 
           <div class="markdown-editor">
             <div class="editor-head">
@@ -2132,40 +2119,27 @@
 
           {#if createKind === 'issue'}
             <div class="form-row">
-              <label>Project
-                <select bind:value={createDraft.project} required>
-                  <option value="">Select project…</option>
-                  {#each portfolioData.projects ?? [] as project}
-                    <option value={project.id}>{project.name} ({project.id})</option>
-                  {/each}
-                </select>
-              </label>
-              <label>Status<input bind:value={createDraft.status}></label>
+              <CompletionCombobox label="Project" placeholder="Search project…" options={completions.projects} bind:value={createDraft.project} required />
+              <CompletionCombobox label="Status" placeholder="Search or enter status…" options={completions.statuses} allowCustom bind:value={createDraft.status} />
             </div>
           {/if}
 
           <div class="form-row">
-            <label>Parent epic
-              <select bind:value={createDraft.parent}>
-                <option value="">No parent</option>
-                {#each portfolioData.epics ?? [] as epic}
-                  <option value={epic.id}>{epic.title}</option>
-                {/each}
-              </select>
-            </label>
-            <label>Milestone
-              <select bind:value={createDraft.milestone}>
-                <option value="">No milestone</option>
-                {#each portfolioData.milestones ?? [] as milestone}
-                  <option value={milestone.id}>{milestone.title}</option>
-                {/each}
-              </select>
-            </label>
+            <CompletionCombobox label="Parent epic" placeholder="Search epic…" emptyLabel="No parent" options={completions.epics} bind:value={createDraft.parent} />
+            <CompletionCombobox label="Milestone" placeholder="Search milestone…" emptyLabel="No milestone" options={completions.milestones} bind:value={createDraft.milestone} />
           </div>
 
-          <label>Labels<input bind:value={createDraft.labels} placeholder="backend, oauth"></label>
-          <label>Assignees<input bind:value={createDraft.assignees} placeholder="alice, bob"></label>
-          <label>Depends on<input bind:value={createDraft.dependsOn} placeholder="iss_xxx, epc_xxx"></label>
+          <CompletionCombobox
+            label="Template"
+            placeholder="Search template…"
+            emptyLabel={createKind === 'issue' ? 'Project default' : 'Global default'}
+            options={createKind === 'issue' ? completions.issueTemplates : completions.epicTemplates}
+            bind:value={createDraft.template}
+          />
+
+          <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={createDraft.labels} />
+          <CompletionCombobox label="Assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={createDraft.assignees} />
+          <CompletionCombobox label="Depends on" placeholder="Title, ID or slug…" options={completions.workItems} multi bind:values={createDraft.dependsOn} />
 
           <div class="markdown-editor">
             <div class="editor-head">
@@ -2258,12 +2232,12 @@
                 {/each}
               </select>
             </label>
-            <label>GitLab path<input bind:value={projectDraft.gitlabPath} placeholder="group/project"></label>
+            <CompletionCombobox label="GitLab path" placeholder="group/project" options={completions.projectPaths} allowCustom bind:value={projectDraft.gitlabPath} />
           </div>
-          <label>Issue template<input bind:value={projectDraft.issueTemplate} placeholder="issue.md"></label>
-          <label>Default labels<input bind:value={projectDraft.labels} placeholder="backend, platform"></label>
-          <label>Default assignees<input bind:value={projectDraft.assignees} placeholder="alice, bob"></label>
-          <label>Owners<input bind:value={projectDraft.owners} placeholder="team-platform"></label>
+          <CompletionCombobox label="Issue template" placeholder="Search template…" emptyLabel="Global/default" options={completions.issueTemplates} bind:value={projectDraft.issueTemplate} />
+          <CompletionCombobox label="Default labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={projectDraft.labels} />
+          <CompletionCombobox label="Default assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={projectDraft.assignees} />
+          <CompletionCombobox label="Owners" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={projectDraft.owners} />
 
           <div class="markdown-editor">
             <div class="editor-head">
