@@ -89,8 +89,11 @@ func TestAssigneeCompletionMatchesDisplayNameAndStoresUsername(t *testing.T) {
 	if len(f.Suggestions) == 0 {
 		t.Fatal("expected display-name suggestion")
 	}
-	if got := f.Suggestions[0].Label; got != "John Smith (@jsmith)" {
+	if got := f.Suggestions[0].Label; got != "John Smith" {
 		t.Fatalf("label=%q", got)
+	}
+	if got := f.Suggestions[0].Description; got != "@jsmith" {
+		t.Fatalf("description=%q", got)
 	}
 	if !acceptCompletion(f) {
 		t.Fatal("expected completion")

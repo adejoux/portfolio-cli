@@ -93,13 +93,20 @@ func TestGetManySplitsOn422QueryTooLarge(t *testing.T) {
 }
 
 func TestWorkItemBatchChunkHonorsItemLimit(t *testing.T) {
-	ids := make([]string, workItemBatchMaxItems+10)
+	ids := make([]string, workItemSummaryBatchMaxItems+10)
 	for i := range ids {
 		ids[i] = "gid://gitlab/WorkItem/" + strconv.Itoa(i+1)
 	}
-	end := workItemBatchChunkEnd(ids, 0)
-	if end > workItemBatchMaxItems {
-		t.Fatalf("chunk end %d exceeds max items %d", end, workItemBatchMaxItems)
+	chunks := workItemBatchChunks(ids, workItemSummaryGraphQLFields, workItemSummaryBatchMaxItems)
+	seen := 0
+	for _, chunk := range chunks {
+		if len(chunk) > workItemSummaryBatchMaxItems {
+			t.Fatalf("chunk size %d exceeds max items %d", len(chunk), workItemSummaryBatchMaxItems)
+		}
+		seen += len(chunk)
+	}
+	if seen != len(ids) {
+		t.Fatalf("chunked %d items, want %d", seen, len(ids))
 	}
 }
 

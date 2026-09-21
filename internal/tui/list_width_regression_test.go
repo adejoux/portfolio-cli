@@ -39,7 +39,8 @@ func TestListStatusDecisionIncludesSelectionGutter(t *testing.T) {
 	}
 	m.styles = stylesFor(m.theme)
 
-	// renderRows reserves two columns before calling canShowStatusForAllRows.
+	// renderRows reserves the selection gutter and right safety margin before
+	// calling canShowStatusForAllRows.
 	// A borderline width must therefore hide statuses globally rather than
 	// allowing the selected row to wrap.
 	out := m.renderRows(48, 10)
