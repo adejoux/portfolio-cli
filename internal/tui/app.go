@@ -90,6 +90,7 @@ type Model struct {
 	filters     FilterSet
 	filterPanel *filterPanel
 	importFilters map[importFilterKind]FilterSet
+	assigneeNames map[string]string
 
 	syncChanges       []portfoliosync.Change
 	collectionChanges []portfoliosync.CollectionChange
@@ -138,8 +139,12 @@ type row struct {
 	Project          string
 	Parent           string
 	Milestone        string
+	Template         string
 	Labels           []string
 	Assignees        []string
+	DependsOn        []string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 	RemoteRef        string
 	RemoteURL        string
 	Action           portfoliosync.Action
@@ -341,6 +346,7 @@ func Run(opts Options) error {
 		viewStates:       map[Page]viewState{},
 		filters:          FilterSet{},
 		importFilters:    map[importFilterKind]FilterSet{},
+		assigneeNames:    map[string]string{},
 		status:           "Loading portfolio…",
 		theme:            themeByName(opts.Theme),
 		markdownMode:     markdownMode,
@@ -395,6 +401,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		allItems = append(allItems, m.epics...)
 		allItems = append(allItems, m.issues...)
 		m.portfolioIndex = portfoliosync.NewPortfolioIndex(allItems, m.milestones, m.projects, m.remote)
+		m.reloadCachedAssigneeNames()
 		m.status = fmt.Sprintf("Loaded %d epics, %d issues, %d milestones", len(m.epics), len(m.issues), len(m.milestones))
 		m.err = nil
 		m.rebuildRows()
@@ -410,6 +417,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.count > 0 {
 			m.logDebug("refreshed GitLab assignee names", "count", msg.count)
+			m.reloadCachedAssigneeNames()
 			m.refreshAssigneeCompletionFields()
 		}
 		return m, nil
@@ -2410,7 +2418,11 @@ func (m Model) renderDetails(width, height int) string {
 		meta = append(meta, m.stateBadge(r.State))
 	}
 	if r.Milestone != "" {
-		meta = append(meta, m.styles.Milestone.Render("◆ "+r.Milestone))
+		milestone := r.Milestone
+		if item := m.findMilestone(r.Milestone); item != nil {
+			milestone = detailReference(item.Title, item.ID)
+		}
+		meta = append(meta, m.styles.Milestone.Render("◆ "+milestone))
 	}
 	if len(meta) > 0 {
 		lines = append(lines, strings.Join(meta, "  "))
@@ -2422,7 +2434,34 @@ func (m Model) renderDetails(width, height int) string {
 		lines = append(lines, m.styles.Muted.Render("Status  ")+r.Status)
 	}
 	if r.Project != "" {
-		lines = append(lines, m.styles.Muted.Render("Project  ")+r.Project)
+		project := r.Project
+		if item := m.findProject(r.Project); item != nil {
+			project = detailReference(item.Name, item.ID)
+		}
+		lines = append(lines, m.styles.Muted.Render("Project  ")+project)
+	}
+	if r.Parent != "" {
+		parent := r.Parent
+		if item := m.findWorkItem(r.Parent); item != nil {
+			parent = detailReference(item.Title, item.ID)
+		}
+		lines = append(lines, m.styles.Muted.Render("Epic  ")+parent)
+	}
+	if r.Template != "" {
+		lines = append(lines, m.styles.Muted.Render("Template  ")+r.Template)
+	}
+	if !r.CreatedAt.IsZero() {
+		lines = append(lines, m.styles.Muted.Render("Created  ")+formatDetailTime(r.CreatedAt))
+	}
+	if !r.UpdatedAt.IsZero() {
+		lines = append(lines, m.styles.Muted.Render("Updated  ")+formatDetailTime(r.UpdatedAt))
+	}
+	if len(r.Assignees) > 0 {
+		chips := make([]string, 0, len(r.Assignees))
+		for _, assignee := range r.Assignees {
+			chips = append(chips, m.styles.Chip.Render(m.assigneeDisplayLabel(assignee)))
+		}
+		lines = append(lines, "", m.styles.Heading.Render("Assignees"), strings.Join(chips, " "))
 	}
 	if len(r.Labels) > 0 {
 		chips := make([]string, 0, len(r.Labels))
@@ -2430,6 +2469,17 @@ func (m Model) renderDetails(width, height int) string {
 			chips = append(chips, m.styles.Chip.Render(l))
 		}
 		lines = append(lines, "", m.styles.Heading.Render("Labels"), strings.Join(chips, " "))
+	}
+	if len(r.DependsOn) > 0 {
+		dependencies := make([]string, 0, len(r.DependsOn))
+		for _, dependencyID := range r.DependsOn {
+			dependency := dependencyID
+			if item := m.findWorkItem(dependencyID); item != nil {
+				dependency = detailReference(item.Title, item.ID)
+			}
+			dependencies = append(dependencies, m.styles.Chip.Render(dependency))
+		}
+		lines = append(lines, "", m.styles.Heading.Render("Depends on"), strings.Join(dependencies, " "))
 	}
 	if r.RemoteRef != "" {
 		label := "↗ " + r.RemoteRef
@@ -2456,6 +2506,34 @@ func (m Model) renderDetails(width, height int) string {
 		lines = append(lines, "", m.styles.Heading.Render("Description"), description)
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+}
+
+func detailReference(title, id string) string {
+	title = strings.TrimSpace(title)
+	id = strings.TrimSpace(id)
+	if title == "" || strings.EqualFold(title, id) {
+		return id
+	}
+	if id == "" {
+		return title
+	}
+	return fmt.Sprintf("%s (%s)", title, id)
+}
+
+func formatDetailTime(value time.Time) string {
+	return value.Local().Format("2006-01-02 15:04 MST")
+}
+
+func (m Model) assigneeDisplayLabel(value string) string {
+	username := strings.TrimSpace(strings.TrimPrefix(value, "@"))
+	if username == "" {
+		return value
+	}
+	name := strings.TrimSpace(m.assigneeNames[strings.ToLower(username)])
+	if name == "" || strings.EqualFold(name, username) {
+		return "@" + username
+	}
+	return fmt.Sprintf("%s (@%s)", name, username)
 }
 
 func (m Model) renderBlockedDetails(r row, width, height int) string {
@@ -2818,7 +2896,11 @@ func (m Model) syncRows() []row {
 		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState}
 		if item := m.findWorkItem(c.ID); item != nil {
 			base := m.workItemRow(item, 0, false, false)
-			r.Path, r.Description, r.State, r.Project, r.Milestone, r.Labels, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.Project, base.Milestone, base.Labels, base.RemoteRef, base.RemoteURL
+			r.Path, r.Description, r.State, r.Status = base.Path, base.Description, base.State, base.Status
+			r.Project, r.Parent, r.Milestone, r.Template = base.Project, base.Parent, base.Milestone, base.Template
+			r.Labels, r.Assignees, r.DependsOn = base.Labels, base.Assignees, base.DependsOn
+			r.CreatedAt, r.UpdatedAt = base.CreatedAt, base.UpdatedAt
+			r.RemoteRef, r.RemoteURL = base.RemoteRef, base.RemoteURL
 		} else if milestone := m.findMilestone(c.ID); milestone != nil {
 			base := milestoneRow(milestone, 0, false, false, m.remote)
 			r.Path, r.Description, r.State, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.RemoteRef, base.RemoteURL
@@ -3096,7 +3178,9 @@ func (m Model) workItemRow(item *domain.WorkItem, depth int, expandable, expande
 		Expandable: expandable, Expanded: expanded,
 		Path: item.Path, Description: item.Description, State: item.State,
 		Status: item.Status, Project: item.Project, Parent: item.Parent,
-		Milestone: item.Milestone, Labels: item.Labels, Assignees: item.Assignees,
+		Milestone: item.Milestone, Template: item.Template,
+		Labels: item.Labels, Assignees: item.Assignees, DependsOn: item.DependsOn,
+		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
 		RemoteRef: ref.Reference,
 		RemoteURL: m.gitLabWorkItemURL(item, ref),
 	}
