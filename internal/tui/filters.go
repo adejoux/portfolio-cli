@@ -13,7 +13,7 @@ import (
 type FilterKey string
 
 const (
-	FilterByState  FilterKey = "state"
+	FilterByState   FilterKey = "state"
 	FilterStatus    FilterKey = "status"
 	FilterProject   FilterKey = "project"
 	FilterEpic      FilterKey = "epic"
