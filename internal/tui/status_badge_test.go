@@ -22,8 +22,8 @@ func TestStateColoredTitleStaysOnSamePhysicalRow(t *testing.T) {
 
 	const width = 58
 	out := m.renderRows(width, 5)
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("row wrapped unexpectedly: %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("row should use exactly two lines: %q", out)
 	}
 	if lipgloss.Width(out) > width {
 		t.Fatalf("row width %d exceeds %d", lipgloss.Width(out), width)

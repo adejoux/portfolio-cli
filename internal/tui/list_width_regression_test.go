@@ -21,8 +21,8 @@ func TestSelectedRowDoesNotExceedListWidth(t *testing.T) {
 
 	const width = 52
 	out := m.renderRows(width, 10)
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("selected row wrapped: %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("selected row should use exactly two lines: %q", out)
 	}
 	if got := lipgloss.Width(out); got > width {
 		t.Fatalf("selected row width = %d, want <= %d: %q", got, width, out)
@@ -47,15 +47,13 @@ func TestListStatusDecisionIncludesSelectionGutter(t *testing.T) {
 	}
 }
 
-func TestWideTerminalListCanGrowBeyondOld48ColumnCap(t *testing.T) {
-	// This is a regression guard for the old `min(48, w*2/5)` layout.
-	const terminalWidth = 180
-	const panelGap = 1
-	const panelFrame = 4
-	available := terminalWidth - panelGap
-	leftOuter := available * 2 / 5
-	leftInner := leftOuter - panelFrame
-	if leftInner <= 48 {
-		t.Fatalf("list inner width %d still capped around 48", leftInner)
+func TestWideTerminalUsesFullListPanel(t *testing.T) {
+	m := testListModel([]row{{ID: "iss_1", Kind: domain.KindIssue, Title: "Only in the list", Description: "DETAIL_MARKER"}})
+	m.width = 180
+	m.height = 30
+	m.page = PageIssues
+	out := m.render()
+	if strings.Contains(out, "DETAIL_MARKER") {
+		t.Fatalf("wide list still renders a permanent detail pane: %q", out)
 	}
 }

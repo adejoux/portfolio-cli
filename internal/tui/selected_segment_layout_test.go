@@ -24,8 +24,8 @@ func TestSelectedRowKeepsStatusOnSameLine(t *testing.T) {
 	const width = 70
 	out := m.renderRows(width, 5)
 
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("selected row wrapped: %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("selected row should use exactly two lines: %q", out)
 	}
 	if !strings.Contains(out, "myepic") || strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
 		t.Fatalf("expected title without textual status on same row: %q", out)

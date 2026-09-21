@@ -10,11 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"time"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
@@ -101,7 +102,7 @@ type Model struct {
 	styles           Styles
 	markdownMode     MarkdownMode
 	markdownRenderer *MarkdownRenderer
-	narrowDetail     bool
+	detailView       bool
 
 	createForm      *createForm
 	justCreated     *createdItem
@@ -144,7 +145,13 @@ type row struct {
 	Template         string
 	Labels           []string
 	Assignees        []string
+	Owners           []string
 	DependsOn        []string
+	StartDate        string
+	DueDate          string
+	OpenCount        int
+	ClosedCount      int
+	ChildCount       int
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 	RemoteRef        string
@@ -794,7 +801,7 @@ func (m *Model) switchPage(page Page) {
 	}
 	m.searching = false
 	m.filterPanel = nil
-	m.narrowDetail = false
+	m.detailView = false
 	m.diffView = false
 	m.rebuildRows()
 }
@@ -833,6 +840,42 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleCreateKey(msg)
 	}
 	key := msg.String()
+	if m.detailView {
+		switch key {
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		case "esc":
+			m.detailView = false
+			m.detailOffset = 0
+		case "ctrl+d", "pgdown":
+			m.detailOffset += max(1, m.height/3)
+		case "ctrl+u", "pgup":
+			m.detailOffset = max(0, m.detailOffset-max(1, m.height/3))
+		case "e":
+			if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
+				m.pendingProjectForm = "edit"
+				m.busy = true
+				m.err = nil
+				m.status = "Loading GitLab projects for path completion…"
+				return m, m.loadGitLabProjectsCmd()
+			}
+			form, err := m.newContextualEditForm()
+			if err != nil {
+				m.err = err
+				m.status = "Cannot edit here"
+				return m, nil
+			}
+			m.err = nil
+			m.createForm = form
+			_ = prepareCreateForm(form)
+			m.status = form.Title
+		case "E", "shift+e":
+			if r, ok := m.selected(); ok && r.Path != "" {
+				return m, editorCmd(r.Path)
+			}
+		}
+		return m, nil
+	}
 	if m.searching {
 		switch key {
 		case "esc":
@@ -915,19 +958,22 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if issue := m.boardSelectedIssue(); issue != nil {
 				m.status = issue.Title + " · " + issue.Status
 			}
-		} else if m.page == PageEpics {
-			if r, ok := m.selected(); ok && r.Kind == domain.KindEpic {
-				m.showIssuesForEpic(r.ID)
-			}
 		} else if m.page == PageSync {
 			if _, ok := m.selected(); ok {
 				m.diffView = true
 				m.detailOffset = 0
 			}
-		} else if m.width < 80 {
-			m.narrowDetail = true
 		} else {
-			m.setExpanded(true)
+			if r, ok := m.selected(); ok && !r.Synthetic {
+				m.detailView = true
+				m.detailOffset = 0
+			}
+		}
+	case "v":
+		if m.page == PageEpics {
+			if r, ok := m.selected(); ok && r.Kind == domain.KindEpic {
+				m.showIssuesForEpic(r.ID)
+			}
 		}
 	case "l", "right":
 		if m.page == PageBoard {
@@ -991,8 +1037,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.diffView {
 			m.diffView = false
 			m.detailOffset = 0
-		} else if m.narrowDetail {
-			m.narrowDetail = false
 		} else if m.query != "" {
 			m.query = ""
 			m.rebuildRows()
@@ -1170,7 +1214,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Applying sync…"
 		return m, m.syncApplyCmd()
 	case "?":
-		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter epic→issues · / search · n new · e edit · E description · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter details · v epic issues · / search · n new · e edit · E description · s plan · S apply · q quit"
 	}
 	return m, nil
 }
@@ -2223,48 +2267,10 @@ func (m Model) render() string {
 		} else {
 			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.styles.Muted.Render("Select a sync item"))
 		}
-	} else if w < 80 {
-		if m.narrowDetail {
-			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderDetails(max(18, w-6), bodyH-2))
-		} else {
-			body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
-		}
+	} else if m.detailView {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderDetails(max(18, w-6), bodyH-2))
 	} else {
-		// Let Lip Gloss tell us the exact frame size instead of duplicating
-		// border/padding arithmetic. This keeps renderRows() aligned with the
-		// actual content box rendered by the panel.
-		const panelGap = 1
-		availableOuter := max(60, w-panelGap)
-
-		leftStyle := m.styles.ActivePanel
-		rightStyle := m.styles.Panel
-
-		leftOuter := max(36, availableOuter*2/5)
-		rightOuter := max(36, availableOuter-leftOuter)
-		if leftOuter+rightOuter > availableOuter {
-			rightOuter = max(30, availableOuter-leftOuter)
-		}
-
-		leftFrameW := leftStyle.GetHorizontalFrameSize()
-		leftFrameH := leftStyle.GetVerticalFrameSize()
-		rightFrameW := rightStyle.GetHorizontalFrameSize()
-		rightFrameH := rightStyle.GetVerticalFrameSize()
-
-		leftInner := max(20, leftOuter-leftFrameW)
-		rightInner := max(20, rightOuter-rightFrameW)
-		leftBodyH := max(4, bodyH-leftFrameH)
-		rightBodyH := max(4, bodyH-rightFrameH)
-
-		left := leftStyle.
-			Width(leftInner).
-			Height(leftBodyH).
-			Render(m.renderList(leftInner, leftBodyH))
-		right := rightStyle.
-			Width(rightInner).
-			Height(rightBodyH).
-			Render(m.renderDetails(rightInner, rightBodyH))
-
-		body = lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", panelGap), right)
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
 	}
 	statusBar := m.renderStatusBar(w)
 	footer := m.renderFooter(w)
@@ -2306,79 +2312,292 @@ func (m Model) renderHeader(width int) string {
 		}
 		parts[i] = style.Render(tab)
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, top, strings.Join(parts, " "))
+	return lipgloss.JoinVertical(
+		lipgloss.Left,
+		truncateANSI(top, width),
+		truncateANSI(strings.Join(parts, " "), width),
+	)
 }
 
 func (m Model) renderList(width, height int) string {
-	prefix := ""
+	lines := []string{m.renderListHeading(width)}
+	height--
 	if summary := m.filterSummary(m.filters); summary != "" {
-		prefix = m.styles.Muted.Render("Filters: "+summary+"  [F clear]") + "\n"
+		lines = append(lines, m.styles.Muted.Render(truncate("Filters: "+summary+"  [F clear]", width)))
 		height--
 	}
 	if m.searching {
-		return prefix + m.styles.Search.Render("Search: "+m.query+"_") + "\n" + m.renderRows(width, height-1)
+		lines = append(lines, m.styles.Search.Render(truncate("Search: "+m.query+"_", width)))
+		height--
+	} else if m.query != "" {
+		lines = append(lines, m.styles.Muted.Render(truncate("Filter: "+m.query+"  [esc clear]", width)))
+		height--
 	}
-	if m.query != "" {
-		return prefix + m.styles.Muted.Render("Filter: "+m.query+"  [esc clear]") + "\n" + m.renderRows(width, height-1)
+	if width >= 72 && height > 2 {
+		lines = append(lines, m.renderListColumnHeader(width))
+		height--
 	}
-	return prefix + m.renderRows(width, height)
+	lines = append(lines, m.renderRows(width, max(1, height)))
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderRows(width, height int) string {
 	if len(m.rows) == 0 {
 		return m.styles.Muted.Render("No items")
 	}
+	width = max(1, width)
+	height = max(1, height)
+	visibleRows := max(1, (height+1)/2)
 	start := 0
-	if m.cursor >= height {
-		start = m.cursor - height + 1
+	if m.cursor >= visibleRows {
+		start = m.cursor - visibleRows + 1
 	}
-	end := min(len(m.rows), start+height)
-	lines := make([]string, 0, end-start)
-
-	const (
-		selectionGutter   = 2
-		rightSafetyMargin = 3
-	)
-	contentWidth := max(1, width-selectionGutter-rightSafetyMargin)
+	end := min(len(m.rows), start+visibleRows)
+	lines := make([]string, 0, (end-start)*2)
 
 	for i := start; i < end; i++ {
-		r := m.rows[i]
-
-		indent := strings.Repeat("  ", r.Depth)
-		branch := "  "
-		if r.Expandable {
-			if r.Expanded {
-				branch = "▾ "
-			} else {
-				branch = "▸ "
-			}
-		} else if r.Depth > 0 {
-			branch = "└─"
-		}
-
-		kind := m.kindSymbol(r)
-		prefix := indent + branch + " " + kind + " "
-		titleWidth := max(1, contentWidth-lipgloss.Width(prefix))
-		title := truncate(r.Title, titleWidth)
-		title = m.stateTitleStyle(r.State).Render(title)
-
-		line := prefix + title
-		pad := max(0, contentWidth-lipgloss.Width(line))
-		line += strings.Repeat(" ", pad)
-
-		gutter := "  "
-		if i == m.cursor {
-			gutter = "▌ "
-		}
-
-		full := gutter + line
-		if i == m.cursor {
-			full = m.styles.SelectedBackground.Inline(true).Render(full)
-		}
-		full += strings.Repeat(" ", rightSafetyMargin)
-		lines = append(lines, full)
+		lines = append(lines, m.renderRowBlock(m.rows[i], width, i == m.cursor)...)
+	}
+	if len(lines) > height {
+		lines = lines[:height]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderListHeading(width int) string {
+	title := map[Page]string{
+		PagePortfolio:  "Portfolio",
+		PageEpics:      "Epics",
+		PageIssues:     "Issues",
+		PageMilestones: "Milestones",
+		PageProjects:   "Projects",
+		PageSync:       "Sync changes",
+	}[m.page]
+	if title == "" {
+		title = "Items"
+	}
+	count := fmt.Sprintf("%d item", len(m.rows))
+	if len(m.rows) != 1 {
+		count += "s"
+	}
+	left := m.styles.Heading.Render(title)
+	right := m.styles.Muted.Render(count)
+	if lipgloss.Width(left)+1+lipgloss.Width(right) > width {
+		return m.styles.Heading.Render(truncate(title, width))
+	}
+	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
+	return truncateANSI(left+strings.Repeat(" ", gap)+right, width)
+}
+
+func (m Model) renderListColumnHeader(width int) string {
+	left := m.styles.Muted.Render("  ITEM")
+	right := "STATUS"
+	if width >= 88 {
+		right += "     WEIGHT"
+	}
+	if width >= 108 {
+		right += "    UPDATED"
+	}
+	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
+	return truncateANSI(left+strings.Repeat(" ", gap)+m.styles.Muted.Render(right), width)
+}
+
+func (m Model) renderRowBlock(r row, width int, selected bool) []string {
+	const gutterWidth = 2
+	contentWidth := max(1, width-gutterWidth)
+	indent := strings.Repeat("  ", r.Depth)
+	branch := "  "
+	if r.Expandable {
+		if r.Expanded {
+			branch = "▾ "
+		} else {
+			branch = "▸ "
+		}
+	} else if r.Depth > 0 {
+		branch = "└─"
+	}
+	prefix := indent + branch + " " + m.kindSymbol(r) + " "
+	right := m.rowPrimaryMetadata(r, width)
+	rightWidth := lipgloss.Width(right)
+	gap := 0
+	if rightWidth > 0 {
+		gap = 2
+	}
+	leftWidth := max(1, contentWidth-rightWidth-gap)
+	titleWidth := max(1, leftWidth-lipgloss.Width(prefix))
+	left := prefix + m.stateTitleStyle(r.State).Render(truncate(r.Title, titleWidth))
+	left = padToWidth(left, leftWidth)
+	primary := left
+	if rightWidth > 0 {
+		primary += strings.Repeat(" ", gap) + right
+	}
+	primary = padToWidth(primary, contentWidth)
+
+	secondaryPrefix := strings.Repeat(" ", min(contentWidth, lipgloss.Width(prefix)))
+	secondaryWidth := max(1, contentWidth-lipgloss.Width(secondaryPrefix))
+	secondaryText := m.rowSecondaryMetadata(r)
+	if strings.TrimSpace(secondaryText) == "" {
+		secondaryText = r.ID
+	}
+	secondary := secondaryPrefix + m.styles.Muted.Render(truncate(secondaryText, secondaryWidth))
+	secondary = padToWidth(secondary, contentWidth)
+
+	gutter := "  "
+	if selected {
+		gutter = "▌ "
+	}
+	lines := []string{gutter + primary, "  " + secondary}
+	if selected {
+		for i := range lines {
+			lines[i] = m.styles.SelectedBackground.Inline(true).Render(lines[i])
+		}
+	}
+	return lines
+}
+
+func (m Model) rowPrimaryMetadata(r row, width int) string {
+	if width < 62 {
+		return ""
+	}
+	parts := []string{}
+	if r.Action != "" {
+		parts = append(parts, syncBadge(m.styles, r.Action))
+	} else if status := m.rowStatusSummary(r); status != "" {
+		parts = append(parts, m.styles.Status.Render(truncate(status, 20)))
+	}
+	if width >= 88 && r.Weight != nil {
+		parts = append(parts, m.styles.Muted.Render("W "+strconv.Itoa(*r.Weight)))
+	}
+	if width >= 108 && !r.UpdatedAt.IsZero() {
+		parts = append(parts, m.styles.Muted.Render(r.UpdatedAt.Local().Format("2006-01-02")))
+	}
+	return strings.Join(parts, "   ")
+}
+
+func (m Model) rowStatusSummary(r row) string {
+	if r.Kind == domain.KindIssue {
+		status := strings.TrimSpace(r.Status)
+		switch strings.ToLower(status) {
+		case "", "open", "opened", "closed":
+			return ""
+		default:
+			return status
+		}
+	}
+	if r.OpenCount+r.ClosedCount > 0 {
+		return fmt.Sprintf("%d/%d done", r.ClosedCount, r.OpenCount+r.ClosedCount)
+	}
+	if r.Kind == domain.KindEpic && r.ChildCount > 0 {
+		return fmt.Sprintf("%d sub-epic", r.ChildCount)
+	}
+	return ""
+}
+
+func (m Model) rowSecondaryMetadata(r row) string {
+	parts := []string{}
+	add := func(value string) {
+		if value = strings.TrimSpace(value); value != "" {
+			parts = append(parts, value)
+		}
+	}
+	if r.Action != "" {
+		switch r.Action {
+		case portfoliosync.ActionPull:
+			add("GitLab → local")
+		case portfoliosync.ActionConflict:
+			add("local ↔ GitLab")
+		default:
+			add("local → GitLab")
+		}
+		if len(r.Fields) > 0 {
+			add("changed: " + strings.Join(r.Fields, ", "))
+		}
+	}
+	if r.Kind == domain.KindIssue {
+		if status := m.rowStatusSummary(r); status != "" {
+			add(status)
+		}
+		if r.Weight != nil {
+			add("weight " + strconv.Itoa(*r.Weight))
+		}
+	}
+	if r.Project != "" && r.Kind != "project" {
+		project := r.Project
+		if item := m.findProject(r.Project); item != nil {
+			project = item.Name
+		}
+		add("project " + project)
+	}
+	if r.Parent != "" {
+		parent := r.Parent
+		if item := m.findWorkItem(r.Parent); item != nil {
+			parent = item.Title
+		}
+		add("epic " + parent)
+	}
+	if r.Milestone != "" {
+		milestone := r.Milestone
+		if item := m.findMilestone(r.Milestone); item != nil {
+			milestone = item.Title
+		}
+		add("milestone " + milestone)
+	}
+	if r.Kind == domain.KindEpic && r.ChildCount > 0 {
+		add(fmt.Sprintf("%d sub-epic(s)", r.ChildCount))
+	}
+	if r.OpenCount+r.ClosedCount > 0 {
+		add(fmt.Sprintf("%d active / %d done", r.OpenCount, r.ClosedCount))
+	}
+	if r.StartDate != "" {
+		add("start " + r.StartDate)
+	}
+	if r.DueDate != "" {
+		add("due " + r.DueDate)
+	}
+	if r.RemoteRef != "" {
+		add(r.RemoteRef)
+	}
+	if len(r.Owners) > 0 {
+		add("owners " + m.compactAssignees(r.Owners))
+	}
+	if len(r.Assignees) > 0 {
+		add("assignees " + m.compactAssignees(r.Assignees))
+	}
+	if len(r.Labels) > 0 {
+		labels := r.Labels
+		if len(labels) > 2 {
+			labels = labels[:2]
+		}
+		text := strings.Join(labels, ", ")
+		if len(r.Labels) > len(labels) {
+			text += fmt.Sprintf(" +%d", len(r.Labels)-len(labels))
+		}
+		add("labels " + text)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m Model) compactAssignees(values []string) string {
+	shown := values
+	if len(shown) > 2 {
+		shown = shown[:2]
+	}
+	labels := make([]string, 0, len(shown))
+	for _, value := range shown {
+		labels = append(labels, m.assigneeDisplayLabel(value))
+	}
+	result := strings.Join(labels, ", ")
+	if len(values) > len(shown) {
+		result += fmt.Sprintf(" +%d", len(values)-len(shown))
+	}
+	return result
+}
+
+func padToWidth(value string, width int) string {
+	if lipgloss.Width(value) >= width {
+		return value
+	}
+	return value + strings.Repeat(" ", width-lipgloss.Width(value))
 }
 
 func (m Model) stateTitleStyle(state string) lipgloss.Style {
@@ -2409,49 +2628,79 @@ func (m Model) renderDetails(width, height int) string {
 	if r.Kind != "" {
 		meta = append(meta, m.kindLabel(r.Kind))
 	}
-	// The title is rendered with the state color; repeating OPEN/CLOSED here
-	// adds noise without conveying additional information.
-	if r.Milestone != "" {
-		milestone := r.Milestone
-		if item := m.findMilestone(r.Milestone); item != nil {
-			milestone = detailReference(item.Title, item.ID)
-		}
-		meta = append(meta, m.styles.Milestone.Render("◆ "+milestone))
-	}
 	if len(meta) > 0 {
 		lines = append(lines, strings.Join(meta, "  "))
 	}
 	if r.ID != "" {
 		lines = append(lines, detailFieldLine("ID  ", r.ID, width, m.styles.Muted))
 	}
+
+	planning := []string{}
 	if r.Kind == domain.KindIssue && r.Status != "" {
-		lines = append(lines, detailFieldLine("Status  ", r.Status, width, m.styles.Muted))
+		planning = append(planning, detailFieldLine("Status  ", r.Status, width, m.styles.Muted))
 	}
 	if r.Weight != nil {
-		lines = append(lines, detailFieldLine("Weight  ", strconv.Itoa(*r.Weight), width, m.styles.Muted))
+		planning = append(planning, detailFieldLine("Weight  ", strconv.Itoa(*r.Weight), width, m.styles.Muted))
 	}
+	if r.Milestone != "" {
+		milestone := r.Milestone
+		if item := m.findMilestone(r.Milestone); item != nil {
+			milestone = detailReference(item.Title, item.ID)
+		}
+		planning = append(planning, detailFieldLine("Milestone  ", milestone, width, m.styles.Muted))
+	}
+	if r.OpenCount+r.ClosedCount > 0 {
+		progress := fmt.Sprintf("%d active / %d done", r.OpenCount, r.ClosedCount)
+		planning = append(planning, detailFieldLine("Progress  ", progress, width, m.styles.Muted))
+	}
+	if r.StartDate != "" {
+		planning = append(planning, detailFieldLine("Start  ", r.StartDate, width, m.styles.Muted))
+	}
+	if r.DueDate != "" {
+		planning = append(planning, detailFieldLine("Due  ", r.DueDate, width, m.styles.Muted))
+	}
+	if !r.CreatedAt.IsZero() {
+		planning = append(planning, detailFieldLine("Created  ", formatDetailTime(r.CreatedAt), width, m.styles.Muted))
+	}
+	if !r.UpdatedAt.IsZero() {
+		planning = append(planning, detailFieldLine("Updated  ", formatDetailTime(r.UpdatedAt), width, m.styles.Muted))
+	}
+	if len(planning) > 0 {
+		lines = append(lines, "", m.styles.Heading.Render("Planning"))
+		lines = append(lines, planning...)
+	}
+
+	relations := []string{}
 	if r.Project != "" {
 		project := r.Project
 		if item := m.findProject(r.Project); item != nil {
 			project = detailReference(item.Name, item.ID)
 		}
-		lines = append(lines, detailFieldLine("Project  ", project, width, m.styles.Muted))
+		relations = append(relations, detailFieldLine("Project  ", project, width, m.styles.Muted))
 	}
 	if r.Parent != "" {
 		parent := r.Parent
 		if item := m.findWorkItem(r.Parent); item != nil {
 			parent = detailReference(item.Title, item.ID)
 		}
-		lines = append(lines, detailFieldLine("Epic  ", parent, width, m.styles.Muted))
+		relations = append(relations, detailFieldLine("Epic  ", parent, width, m.styles.Muted))
 	}
 	if r.Template != "" {
-		lines = append(lines, detailFieldLine("Template  ", r.Template, width, m.styles.Muted))
+		relations = append(relations, detailFieldLine("Template  ", r.Template, width, m.styles.Muted))
 	}
-	if !r.CreatedAt.IsZero() {
-		lines = append(lines, detailFieldLine("Created  ", formatDetailTime(r.CreatedAt), width, m.styles.Muted))
+	if len(relations) > 0 {
+		lines = append(lines, "", m.styles.Heading.Render("Relations"))
+		lines = append(lines, relations...)
 	}
-	if !r.UpdatedAt.IsZero() {
-		lines = append(lines, detailFieldLine("Updated  ", formatDetailTime(r.UpdatedAt), width, m.styles.Muted))
+	if len(r.Owners) > 0 {
+		owners := make([]string, 0, len(r.Owners))
+		for _, owner := range r.Owners {
+			owners = append(owners, m.assigneeDisplayLabel(owner))
+		}
+		lines = append(lines, "", m.styles.Heading.Render("Owners"))
+		lines = append(lines, detailChipLines(owners, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if len(r.Assignees) > 0 {
 		assignees := make([]string, 0, len(r.Assignees))
@@ -2715,16 +2964,18 @@ func (m Model) renderFooter(width int) string {
 		}
 	} else if m.justCreated != nil {
 		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
-	} else if m.width < 80 && m.narrowDetail {
+	} else if m.detailView {
 		pairs = [][2]string{{"esc", "list"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync && m.diffView {
 		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
 		pairs = [][2]string{{"j/k", "navigate"}, {"f", "filters"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+	} else if m.page == PageEpics {
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"v", "issues"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
 
 	chunks := make([]string, 0, len(pairs))
@@ -2771,7 +3022,10 @@ func (m Model) portfolioRows() []row {
 		key := "epic:" + n.Epic.ID
 		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		hasChildren := len(n.Children)+len(n.Issues) > 0
-		out = append(out, m.workItemRow(n.Epic, depth, hasChildren, expanded))
+		r := m.workItemRow(n.Epic, depth, hasChildren, expanded)
+		r.ChildCount = len(n.Children)
+		r.OpenCount, r.ClosedCount = m.epicIssueCounts(n.Epic.ID)
+		out = append(out, r)
 		if !expanded {
 			return
 		}
@@ -2816,7 +3070,10 @@ func (m Model) epicRows() []row {
 		key := "epics-view:" + n.Epic.ID
 		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		hasChildren := len(n.Children) > 0
-		out = append(out, m.workItemRow(n.Epic, depth, hasChildren, expanded))
+		r := m.workItemRow(n.Epic, depth, hasChildren, expanded)
+		r.ChildCount = len(n.Children)
+		r.OpenCount, r.ClosedCount = m.epicIssueCounts(n.Epic.ID)
+		out = append(out, r)
 		if !expanded {
 			return
 		}
@@ -2864,6 +3121,21 @@ func (m Model) issueBelongsToEpic(issue *domain.WorkItem, epicID string) bool {
 	return false
 }
 
+func (m Model) epicIssueCounts(epicID string) (int, int) {
+	open, closed := 0, 0
+	for _, issue := range m.issues {
+		if !m.issueBelongsToEpic(issue, epicID) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(issue.State), "closed") {
+			closed++
+		} else {
+			open++
+		}
+	}
+	return open, closed
+}
+
 func (m Model) milestoneRows() []row {
 	var out []row
 	for _, milestone := range m.milestones {
@@ -2876,6 +3148,7 @@ func (m Model) milestoneRows() []row {
 		}
 		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		r := milestoneRow(milestone, 0, len(children) > 0, expanded, m.remote)
+		r.OpenCount, r.ClosedCount = workItemStateCounts(children)
 		out = append(out, r)
 		if expanded {
 			for _, item := range children {
@@ -2898,7 +3171,8 @@ func (m Model) projectRows() []row {
 		}
 		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		remoteURL := m.gitLabProjectURL(project)
-		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.ID, Labels: project.Defaults.Labels, Assignees: project.Defaults.Assignees, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded})
+		open, closed := workItemStateCounts(issues)
+		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.ID, Labels: project.Defaults.Labels, Assignees: project.Defaults.Assignees, Owners: project.Owners, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded, OpenCount: open, ClosedCount: closed})
 		if expanded {
 			for _, issue := range issues {
 				out = append(out, m.workItemRow(issue, 1, false, false))
@@ -2906,6 +3180,18 @@ func (m Model) projectRows() []row {
 		}
 	}
 	return out
+}
+
+func workItemStateCounts(items []*domain.WorkItem) (int, int) {
+	open, closed := 0, 0
+	for _, item := range items {
+		if item != nil && strings.EqualFold(strings.TrimSpace(item.State), "closed") {
+			closed++
+		} else if item != nil {
+			open++
+		}
+	}
+	return open, closed
 }
 
 func (m Model) syncRows() []row {
@@ -3305,7 +3591,7 @@ func (m Model) findProject(id string) *domain.Project {
 
 func milestoneRow(item *domain.Milestone, depth int, expandable, expanded bool, remote string) row {
 	ref := item.Remotes[remote]
-	return row{ID: item.ID, Kind: domain.KindMilestone, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, RemoteRef: ref.Reference, RemoteURL: ref.URL}
+	return row{ID: item.ID, Kind: domain.KindMilestone, Title: item.Title, Depth: depth, Expandable: expandable, Expanded: expanded, Path: item.Path, Description: item.Description, State: item.State, StartDate: item.StartDate, DueDate: item.DueDate, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, RemoteRef: ref.Reference, RemoteURL: ref.URL}
 }
 
 func expansionKey(r row) string {
@@ -3480,13 +3766,13 @@ func truncate(s string, width int) string {
 }
 
 func truncateANSI(s string, width int) string {
-	if width <= 0 || lipgloss.Width(s) <= width {
+	if width <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= width {
 		return s
 	}
-	// Lip Gloss Width ignores ANSI/OSC escape sequences. Truncating rich strings
-	// rune-by-rune is unsafe, so preserve the prefix and let the panel clip the
-	// occasional long styled line. Plain strings still use truncate().
-	return s
+	return ansi.Truncate(s, width, "…")
 }
 
 func min(a, b int) int {

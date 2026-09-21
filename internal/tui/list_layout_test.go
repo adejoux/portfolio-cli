@@ -42,12 +42,12 @@ func TestListDoesNotReserveSpaceForTextualStatuses(t *testing.T) {
 	}
 }
 
-func TestLongTitleNeverCreatesSecondPhysicalRow(t *testing.T) {
+func TestLongTitleStaysInsideTwoLineRow(t *testing.T) {
 	m := testListModel([]row{
 		{ID: "iss_1", Kind: domain.KindIssue, Title: strings.Repeat("long-title-", 20), State: "open"},
 	})
 	out := m.renderRows(48, 10)
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("expected exactly one physical row, got %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("expected exactly two physical lines, got %q", out)
 	}
 }

@@ -34,7 +34,7 @@ func TestStateTitleStyleUsesOpenAndClosedStyles(t *testing.T) {
 	}
 }
 
-func TestSelectedRowStillHasSinglePhysicalLine(t *testing.T) {
+func TestSelectedRowStillHasExactlyTwoPhysicalLines(t *testing.T) {
 	m := Model{
 		theme: themeByName("dark"),
 		rows: []row{{
@@ -47,7 +47,7 @@ func TestSelectedRowStillHasSinglePhysicalLine(t *testing.T) {
 	m.styles = stylesFor(m.theme)
 
 	out := m.renderRows(52, 5)
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("selected row wrapped: %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("selected row should use exactly two lines: %q", out)
 	}
 }
