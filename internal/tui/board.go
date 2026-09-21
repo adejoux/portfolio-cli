@@ -118,6 +118,10 @@ func (m Model) boardColumns() []boardColumn {
 		if milestoneIDForRef(m.milestones, issue.Milestone) != m.boardMilestone {
 			continue
 		}
+		row := m.workItemRow(issue, 0, false, false)
+		if !m.rowMatchesFilters(row, m.filters, "") || !rowMatchesQuery(row, m.query) {
+			continue
+		}
 		status := strings.TrimSpace(issue.Status)
 		if status == "" {
 			status = "To do"
@@ -245,6 +249,12 @@ func (m Model) renderBoard(width, height int) string {
 	}
 	header := m.styles.Title.Render("◆ "+ms.Title) +
 		m.styles.Muted.Render(fmt.Sprintf("   %d issues · %d%% terminal", total, progress))
+	if summary := m.filterSummary(m.filters); summary != "" {
+		header += "\n" + m.styles.Muted.Render("Filters: "+summary+"  [F clear]")
+	}
+	if strings.TrimSpace(m.query) != "" {
+		header += "\n" + m.styles.Muted.Render("Search: "+m.query+"  [esc clear]")
+	}
 
 	// Responsive horizontal window: use as many columns as remain readable.
 	visibleCount := 1
@@ -263,7 +273,7 @@ func (m Model) renderBoard(width, height int) string {
 	}
 	gap := visibleCount - 1
 	colWidth := max(24, (width-gap)/visibleCount-2)
-	bodyHeight := max(5, height-4)
+	bodyHeight := max(5, height-4-strings.Count(header, "\n"))
 
 	rendered := make([]string, 0, visibleCount)
 	for ci := start; ci < start+visibleCount; ci++ {
@@ -304,6 +314,7 @@ func (m Model) renderBoard(width, height int) string {
 
 	footer := m.styles.FooterKey.Render("h/l") + " status  " +
 		m.styles.FooterKey.Render("j/k") + " issue  " +
+		m.styles.FooterKey.Render("f") + " filters  " +
 		m.styles.FooterKey.Render("M") + " milestone  " +
 		m.styles.FooterKey.Render("m") + " move status  " +
 		m.styles.FooterKey.Render("e") + " edit  " +

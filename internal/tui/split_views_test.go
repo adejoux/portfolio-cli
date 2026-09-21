@@ -35,11 +35,11 @@ func TestIssueRowsAreFlatAndCanBeScopedToEpicTree(t *testing.T) {
 	other := &domain.WorkItem{ID: "iss_3", Kind: domain.KindIssue, Title: "Other", Project: "worker"}
 
 	m := Model{
-		epics:           []*domain.WorkItem{parent, child},
-		issues:          []*domain.WorkItem{direct, nested, other},
-		issueEpicFilter: "epc_1",
+		epics:   []*domain.WorkItem{parent, child},
+		issues:  []*domain.WorkItem{direct, nested, other},
+		filters: FilterSet{FilterEpic: []string{"epc_1"}},
 	}
-	rows := m.issueRows()
+	rows := m.filterRows(m.issueRows(), m.filters, "")
 	if len(rows) != 2 {
 		t.Fatalf("filtered issueRows len=%d, want 2", len(rows))
 	}
