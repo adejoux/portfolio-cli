@@ -1,0 +1,498 @@
+package tui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/example/portfolio-cli/internal/domain"
+)
+
+type FilterKey string
+
+const (
+	FilterByState   FilterKey = "state"
+	FilterStatus    FilterKey = "status"
+	FilterProject   FilterKey = "project"
+	FilterEpic      FilterKey = "epic"
+	FilterMilestone FilterKey = "milestone"
+	FilterLabel     FilterKey = "label"
+	FilterAssignee  FilterKey = "assignee"
+	FilterKind      FilterKey = "kind"
+	FilterRemote    FilterKey = "remote"
+	FilterAction    FilterKey = "action"
+	FilterField     FilterKey = "field"
+)
+
+const emptyFilterValue = "__none__"
+
+type FilterSet map[FilterKey][]string
+
+func (s FilterSet) Clone() FilterSet {
+	clone := FilterSet{}
+	for key, values := range s {
+		clone[key] = append([]string(nil), values...)
+	}
+	return clone
+}
+
+func (s FilterSet) Active() bool {
+	for _, values := range s {
+		if len(values) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s FilterSet) Toggle(key FilterKey, value string) {
+	values := s[key]
+	for i, current := range values {
+		if current == value {
+			s[key] = append(values[:i], values[i+1:]...)
+			if len(s[key]) == 0 {
+				delete(s, key)
+			}
+			return
+		}
+	}
+	s[key] = append(values, value)
+}
+
+func (s FilterSet) Has(key FilterKey, value string) bool {
+	for _, current := range s[key] {
+		if current == value {
+			return true
+		}
+	}
+	return false
+}
+
+type filterDefinition struct {
+	Key   FilterKey
+	Label string
+}
+
+type filterOption struct {
+	Value string
+	Label string
+	Count int
+}
+
+type filterPanel struct {
+	Draft  FilterSet
+	Facet  int
+	Option int
+}
+
+func filtersForPage(page Page) []filterDefinition {
+	switch page {
+	case PagePortfolio:
+		return []filterDefinition{{FilterKind, "Kind"}, {FilterByState, "State"}, {FilterStatus, "Status"}, {FilterProject, "Project"}, {FilterEpic, "Epic"}, {FilterMilestone, "Milestone"}, {FilterLabel, "Labels"}, {FilterAssignee, "Assignees"}, {FilterRemote, "Remote"}}
+	case PageEpics:
+		return []filterDefinition{{FilterByState, "State"}, {FilterEpic, "Parent / subtree"}, {FilterMilestone, "Milestone"}, {FilterLabel, "Labels"}, {FilterAssignee, "Assignees"}, {FilterRemote, "Remote"}}
+	case PageIssues:
+		return []filterDefinition{{FilterByState, "State"}, {FilterStatus, "Status"}, {FilterProject, "Project"}, {FilterEpic, "Epic subtree"}, {FilterMilestone, "Milestone"}, {FilterLabel, "Labels"}, {FilterAssignee, "Assignees"}, {FilterRemote, "Remote"}}
+	case PageMilestones:
+		return []filterDefinition{{FilterByState, "State"}, {FilterRemote, "Remote"}}
+	case PageProjects:
+		return []filterDefinition{{FilterRemote, "Remote"}, {FilterLabel, "Default labels"}, {FilterAssignee, "Default assignees"}}
+	case PageSync:
+		return []filterDefinition{{FilterAction, "Action"}, {FilterKind, "Kind"}, {FilterByState, "State"}, {FilterProject, "Project"}, {FilterField, "Changed field"}}
+	case PageBoard:
+		return []filterDefinition{{FilterByState, "State"}, {FilterStatus, "Status"}, {FilterProject, "Project"}, {FilterEpic, "Epic subtree"}, {FilterLabel, "Labels"}, {FilterAssignee, "Assignees"}}
+	default:
+		return nil
+	}
+}
+
+func (m Model) pageName(page Page) string {
+	names := map[Page]string{PagePortfolio: "Portfolio", PageEpics: "Epics", PageIssues: "Issues", PageMilestones: "Milestones", PageProjects: "Projects", PageSync: "Sync", PageBoard: "Board"}
+	return names[page]
+}
+
+func (m Model) currentEpicFilter() string {
+	if len(m.filters[FilterEpic]) == 1 {
+		return m.filters[FilterEpic][0]
+	}
+	return ""
+}
+
+func (m Model) filterValueLabel(key FilterKey, value string) string {
+	if value == emptyFilterValue {
+		return "(none)"
+	}
+	switch key {
+	case FilterProject:
+		if project := m.findProject(value); project != nil {
+			return project.Name
+		}
+	case FilterEpic:
+		if epic := m.findWorkItem(value); epic != nil {
+			return epic.Title
+		}
+	case FilterMilestone:
+		if milestone := m.findMilestone(value); milestone != nil {
+			return milestone.Title
+		}
+	case FilterRemote:
+		if value == "mapped" {
+			return "Mapped"
+		}
+		if value == "unmapped" {
+			return "Unmapped"
+		}
+	case FilterKind:
+		return strings.ToUpper(value[:1]) + value[1:]
+	}
+	return value
+}
+
+func normalizeFilterValue(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return emptyFilterValue
+	}
+	return value
+}
+
+func (m Model) filterValuesForRow(r row, key FilterKey) []string {
+	values := []string{}
+	switch key {
+	case FilterByState:
+		values = []string{normalizeFilterValue(r.State)}
+	case FilterStatus:
+		values = []string{normalizeFilterValue(r.Status)}
+	case FilterProject:
+		values = []string{normalizeFilterValue(r.Project)}
+	case FilterEpic:
+		if r.Kind == domain.KindEpic {
+			values = append(values, r.ID)
+		}
+		parent := r.Parent
+		seen := map[string]bool{}
+		for parent != "" && !seen[parent] {
+			seen[parent] = true
+			values = append(values, parent)
+			epic := m.findWorkItem(parent)
+			if epic == nil || epic.Kind != domain.KindEpic {
+				break
+			}
+			parent = epic.Parent
+		}
+		if len(values) == 0 {
+			values = []string{emptyFilterValue}
+		}
+	case FilterMilestone:
+		value := r.Milestone
+		if id := milestoneIDForRef(m.milestones, value); id != "" {
+			value = id
+		}
+		values = []string{normalizeFilterValue(value)}
+	case FilterLabel:
+		values = append(values, r.Labels...)
+	case FilterAssignee:
+		values = append(values, r.Assignees...)
+	case FilterKind:
+		values = []string{normalizeFilterValue(string(r.Kind))}
+	case FilterRemote:
+		if strings.TrimSpace(r.RemoteRef) == "" && strings.TrimSpace(r.RemoteURL) == "" {
+			values = []string{"unmapped"}
+		} else {
+			values = []string{"mapped"}
+		}
+	case FilterAction:
+		values = []string{normalizeFilterValue(string(r.Action))}
+	case FilterField:
+		values = append(values, r.Fields...)
+	}
+	for i := range values {
+		values[i] = normalizeFilterValue(values[i])
+	}
+	return uniqueStrings(values)
+}
+
+func uniqueStrings(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if strings.EqualFold(value, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) rowMatchesFilters(r row, filters FilterSet, except FilterKey) bool {
+	for key, selected := range filters {
+		if key == except || len(selected) == 0 {
+			continue
+		}
+		values := m.filterValuesForRow(r, key)
+		if key == FilterLabel {
+			for _, expected := range selected {
+				if !containsString(values, expected) {
+					return false
+				}
+			}
+			continue
+		}
+		matched := false
+		for _, expected := range selected {
+			if containsString(values, expected) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func rowMatchesQuery(r row, query string) bool {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return true
+	}
+	haystack := strings.ToLower(strings.Join([]string{r.Title, r.ID, r.Description, r.Project, r.Milestone, strings.Join(r.Labels, " "), strings.Join(r.Assignees, " "), strings.Join(r.Fields, " ")}, " "))
+	return strings.Contains(haystack, query)
+}
+
+func (m Model) filterRows(rows []row, filters FilterSet, query string) []row {
+	if !filters.Active() && strings.TrimSpace(query) == "" {
+		return rows
+	}
+	contextual := m.page == PagePortfolio || m.page == PageEpics || m.page == PageMilestones || m.page == PageProjects
+	keep := make([]bool, len(rows))
+	stack := []int{}
+	for i, r := range rows {
+		for len(stack) > r.Depth {
+			stack = stack[:len(stack)-1]
+		}
+		if m.rowMatchesFilters(r, filters, "") && rowMatchesQuery(r, query) {
+			keep[i] = true
+			if contextual {
+				for _, ancestor := range stack {
+					keep[ancestor] = true
+				}
+			}
+		}
+		if contextual {
+			stack = append(stack, i)
+		}
+	}
+	out := make([]row, 0, len(rows))
+	for i, r := range rows {
+		if keep[i] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m Model) rowsForFilterOptions() []row {
+	switch m.page {
+	case PagePortfolio:
+		return m.portfolioRows()
+	case PageEpics:
+		return m.epicRows()
+	case PageIssues:
+		return m.issueRows()
+	case PageMilestones:
+		return m.milestoneRows()
+	case PageProjects:
+		return m.projectRows()
+	case PageSync:
+		return m.syncRows()
+	case PageBoard:
+		rows := make([]row, 0, len(m.issues))
+		for _, issue := range m.issues {
+			if milestoneIDForRef(m.milestones, issue.Milestone) == m.boardMilestone {
+				rows = append(rows, m.workItemRow(issue, 0, false, false))
+			}
+		}
+		return rows
+	default:
+		return nil
+	}
+}
+
+func (m Model) filterOptions(key FilterKey, draft FilterSet) []filterOption {
+	counts := map[string]int{}
+	for _, r := range m.rowsForFilterOptions() {
+		if !m.rowMatchesFilters(r, draft, key) || !rowMatchesQuery(r, m.query) {
+			continue
+		}
+		for _, value := range m.filterValuesForRow(r, key) {
+			counts[value]++
+		}
+	}
+	for _, selected := range draft[key] {
+		if _, ok := counts[selected]; !ok {
+			counts[selected] = 0
+		}
+	}
+	options := make([]filterOption, 0, len(counts))
+	for value, count := range counts {
+		options = append(options, filterOption{Value: value, Label: m.filterValueLabel(key, value), Count: count})
+	}
+	sort.SliceStable(options, func(i, j int) bool {
+		if options[i].Count != options[j].Count {
+			return options[i].Count > options[j].Count
+		}
+		return strings.ToLower(options[i].Label) < strings.ToLower(options[j].Label)
+	})
+	return options
+}
+
+func (m Model) filterSummary(filters FilterSet) string {
+	parts := []string{}
+	for _, definition := range filtersForPage(m.page) {
+		values := filters[definition.Key]
+		if len(values) == 0 {
+			continue
+		}
+		labels := make([]string, 0, len(values))
+		for _, value := range values {
+			labels = append(labels, m.filterValueLabel(definition.Key, value))
+		}
+		separator := ","
+		if definition.Key == FilterLabel {
+			separator = "+"
+		}
+		parts = append(parts, strings.ToLower(definition.Label)+"="+strings.Join(labels, separator))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m Model) renderFilterPanel(width, height int) string {
+	panel := m.filterPanel
+	definitions := filtersForPage(m.page)
+	if panel == nil || len(definitions) == 0 {
+		return ""
+	}
+	panel.Facet = min(max(0, panel.Facet), len(definitions)-1)
+	definition := definitions[panel.Facet]
+	options := m.filterOptions(definition.Key, panel.Draft)
+	if len(options) > 0 {
+		panel.Option = min(max(0, panel.Option), len(options)-1)
+	} else {
+		panel.Option = 0
+	}
+
+	lines := []string{m.styles.Title.Render("Filters · " + m.pageName(m.page))}
+	facets := make([]string, 0, len(definitions))
+	for i, current := range definitions {
+		label := current.Label
+		if count := len(panel.Draft[current.Key]); count > 0 {
+			label += fmt.Sprintf(" (%d)", count)
+		}
+		if i == panel.Facet {
+			label = m.styles.ActiveTab.Render(label)
+		} else {
+			label = m.styles.Tab.Render(label)
+		}
+		facets = append(facets, label)
+	}
+	lines = append(lines, truncateANSI(strings.Join(facets, " "), width), "")
+	if summary := m.filterSummary(panel.Draft); summary != "" {
+		lines = append(lines, m.styles.Muted.Render("Active: "+truncate(summary, max(10, width-8))), "")
+	}
+
+	listHeight := max(1, height-len(lines)-3)
+	if len(options) == 0 {
+		lines = append(lines, m.styles.Muted.Render("No values available with the other filters."))
+	} else {
+		start := 0
+		if panel.Option >= listHeight {
+			start = panel.Option - listHeight + 1
+		}
+		end := min(len(options), start+listHeight)
+		for i := start; i < end; i++ {
+			option := options[i]
+			mark := "[ ]"
+			if panel.Draft.Has(definition.Key, option.Value) {
+				mark = "[✓]"
+			}
+			line := fmt.Sprintf("%s %-*s %d", mark, max(8, width-12), truncate(option.Label, max(8, width-12)), option.Count)
+			if i == panel.Option {
+				line = m.styles.Selected.Width(max(10, width-2)).Render("▌ " + line)
+			}
+			lines = append(lines, line)
+		}
+	}
+	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("space") + " toggle  " + m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("esc") + " cancel"
+	lines = append(lines, "", truncateANSI(footer, width))
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	panel := m.filterPanel
+	if panel == nil {
+		return m, nil
+	}
+	definitions := filtersForPage(m.page)
+	if len(definitions) == 0 {
+		m.filterPanel = nil
+		return m, nil
+	}
+	key := msg.String()
+	switch key {
+	case "esc":
+		m.filterPanel = nil
+		m.status = "Filters unchanged"
+	case "enter":
+		m.filters = panel.Draft.Clone()
+		m.filterPanel = nil
+		m.cursor, m.boardColumn, m.boardCursor = 0, 0, 0
+		m.rebuildRows()
+		if summary := m.filterSummary(m.filters); summary != "" {
+			m.status = "Filters: " + summary
+		} else {
+			m.status = "Filters cleared"
+		}
+	case "h", "left":
+		panel.Facet = (panel.Facet - 1 + len(definitions)) % len(definitions)
+		panel.Option = 0
+	case "l", "right", "tab":
+		panel.Facet = (panel.Facet + 1) % len(definitions)
+		panel.Option = 0
+	case "j", "down":
+		options := m.filterOptions(definitions[panel.Facet].Key, panel.Draft)
+		if len(options) > 0 {
+			panel.Option = min(panel.Option+1, len(options)-1)
+		}
+	case "k", "up":
+		panel.Option = max(0, panel.Option-1)
+	case " ", "space":
+		definition := definitions[panel.Facet]
+		options := m.filterOptions(definition.Key, panel.Draft)
+		if panel.Option >= 0 && panel.Option < len(options) {
+			panel.Draft.Toggle(definition.Key, options[panel.Option].Value)
+			panel.Option = min(panel.Option, max(0, len(m.filterOptions(definition.Key, panel.Draft))-1))
+		}
+	case "x":
+		delete(panel.Draft, definitions[panel.Facet].Key)
+		panel.Option = 0
+	case "c":
+		panel.Draft = FilterSet{}
+		panel.Option = 0
+	}
+	m.filterPanel = panel
+	return m, nil
+}

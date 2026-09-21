@@ -194,8 +194,8 @@ func (m Model) newContextualCreateForm() (*createForm, error) {
 			return m.newIssueForm(r.Project, epicIDForRef(m.epics, r.Parent), milestoneIDForRef(m.milestones, r.Milestone)), nil
 		}
 		parent := ""
-		if m.issueEpicFilter != "" {
-			parent = m.issueEpicFilter
+		if epic := m.currentEpicFilter(); epic != "" {
+			parent = epic
 		}
 		return m.newIssueForm("", parent, ""), nil
 	case PagePortfolio:

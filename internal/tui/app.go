@@ -52,6 +52,7 @@ type viewState struct {
 	Cursor       int
 	Query        string
 	DetailOffset int
+	Filters      FilterSet
 }
 
 type Model struct {
@@ -84,8 +85,10 @@ type Model struct {
 	detailOffset int
 	diffView     bool
 
-	searching bool
-	query     string
+	searching   bool
+	query       string
+	filters     FilterSet
+	filterPanel *filterPanel
 
 	syncChanges       []portfoliosync.Change
 	collectionChanges []portfoliosync.CollectionChange
@@ -114,8 +117,7 @@ type Model struct {
 	boardCursor    int
 	boardStatuses  []gitlabremote.WorkItemStatus
 
-	viewStates      map[Page]viewState
-	issueEpicFilter string
+	viewStates map[Page]viewState
 
 	logger *tuilog.Logger
 	debug  bool
@@ -136,6 +138,7 @@ type row struct {
 	Parent           string
 	Milestone        string
 	Labels           []string
+	Assignees        []string
 	RemoteRef        string
 	RemoteURL        string
 	Action           portfoliosync.Action
@@ -324,6 +327,7 @@ func Run(opts Options) error {
 		expanded:         map[string]bool{},
 		resolutions:      map[string]portfoliosync.ConflictPolicy{},
 		viewStates:       map[Page]viewState{},
+		filters:          FilterSet{},
 		status:           "Loading portfolio…",
 		theme:            themeByName(opts.Theme),
 		markdownMode:     markdownMode,
@@ -725,40 +729,42 @@ func (m *Model) switchPage(page Page) {
 		Cursor:       m.cursor,
 		Query:        m.query,
 		DetailOffset: m.detailOffset,
+		Filters:      m.filters.Clone(),
 	}
 	m.page = page
 	state := m.viewStates[page]
 	m.cursor = state.Cursor
 	m.query = state.Query
 	m.detailOffset = state.DetailOffset
+	m.filters = state.Filters.Clone()
+	if m.filters == nil {
+		m.filters = FilterSet{}
+	}
 	m.searching = false
+	m.filterPanel = nil
 	m.narrowDetail = false
 	m.diffView = false
 	m.rebuildRows()
 }
 
 func (m *Model) showIssuesForEpic(epicID string) {
-	m.issueEpicFilter = epicID
 	m.switchPage(PageIssues)
 	m.cursor = 0
 	m.query = ""
+	if m.filters == nil {
+		m.filters = FilterSet{}
+	}
+	m.filters[FilterEpic] = []string{epicID}
 	m.rebuildRows()
 	if epic := m.findWorkItem(epicID); epic != nil {
 		m.status = "Issues for epic: " + epic.Title
 	}
 }
 
-func (m *Model) clearIssueEpicFilter() {
-	if m.issueEpicFilter == "" {
-		return
-	}
-	m.issueEpicFilter = ""
-	m.cursor = 0
-	m.rebuildRows()
-	m.status = "Showing all issues"
-}
-
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.filterPanel != nil {
+		return m.handleFilterKey(msg)
+	}
 	if m.projectImport != nil {
 		return m.handleProjectImportKey(msg)
 	}
@@ -921,14 +927,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		m.searching = true
 		m.query = ""
+	case "f":
+		m.filterPanel = &filterPanel{Draft: m.filters.Clone()}
+		m.status = "Edit filters"
+	case "F", "shift+f":
+		m.filters = FilterSet{}
+		m.cursor, m.boardColumn, m.boardCursor = 0, 0, 0
+		m.rebuildRows()
+		m.status = "Filters cleared"
 	case "esc":
 		if m.diffView {
 			m.diffView = false
 			m.detailOffset = 0
 		} else if m.narrowDetail {
 			m.narrowDetail = false
-		} else if m.page == PageIssues && m.issueEpicFilter != "" {
-			m.clearIssueEpicFilter()
 		} else if m.query != "" {
 			m.query = ""
 			m.rebuildRows()
@@ -2014,7 +2026,9 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if m.page == PageBoard && m.milestoneImport == nil && m.workItemImport == nil && m.projectImport == nil && m.createForm == nil && m.justCreated == nil {
+	if m.filterPanel != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderFilterPanel(max(18, w-6), bodyH-2))
+	} else if m.page == PageBoard && m.milestoneImport == nil && m.workItemImport == nil && m.projectImport == nil && m.createForm == nil && m.justCreated == nil {
 		body = m.renderBoard(w, bodyH)
 	} else if m.projectImport != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderProjectImport(max(18, w-6), bodyH-2))
@@ -2120,12 +2134,8 @@ func (m Model) renderHeader(width int) string {
 
 func (m Model) renderList(width, height int) string {
 	prefix := ""
-	if m.page == PageIssues && m.issueEpicFilter != "" {
-		label := m.issueEpicFilter
-		if epic := m.findWorkItem(m.issueEpicFilter); epic != nil {
-			label = epic.Title
-		}
-		prefix = m.styles.Muted.Render("Epic: "+label+"  [esc all issues]") + "\n"
+	if summary := m.filterSummary(m.filters); summary != "" {
+		prefix = m.styles.Muted.Render("Filters: "+summary+"  [F clear]") + "\n"
 		height--
 	}
 	if m.searching {
@@ -2419,11 +2429,11 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageSync && m.diffView {
 		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"f", "filters"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
 
 	chunks := make([]string, 0, len(pairs))
@@ -2458,16 +2468,7 @@ func (m *Model) rebuildRows() {
 	case PageBoard:
 		rows = nil
 	}
-	if q := strings.ToLower(strings.TrimSpace(m.query)); q != "" {
-		filtered := rows[:0]
-		for _, r := range rows {
-			hay := strings.ToLower(strings.Join([]string{r.Title, r.ID, r.Description, r.Project, r.Milestone, strings.Join(r.Labels, " "), strings.Join(r.Fields, " ")}, " "))
-			if strings.Contains(hay, q) {
-				filtered = append(filtered, r)
-			}
-		}
-		rows = filtered
-	}
+	rows = m.filterRows(rows, m.filters, m.query)
 	m.rows = rows
 	if m.cursor >= len(m.rows) {
 		m.cursor = max(0, len(m.rows)-1)
@@ -2484,7 +2485,7 @@ func (m Model) portfolioRows() []row {
 	var walk func(*portfolio.EpicNode, int)
 	walk = func(n *portfolio.EpicNode, depth int) {
 		key := "epic:" + n.Epic.ID
-		expanded := m.expandedValue(key, true)
+		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		hasChildren := len(n.Children)+len(n.Issues) > 0
 		out = append(out, m.workItemRow(n.Epic, depth, hasChildren, expanded))
 		if !expanded {
@@ -2509,7 +2510,7 @@ func (m Model) portfolioRows() []row {
 	}
 	if len(orphan) > 0 {
 		key := "synthetic:orphan"
-		expanded := m.expandedValue(key, true)
+		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		out = append(out, row{ID: key, Title: "Unparented issues", Expandable: true, Expanded: expanded, Synthetic: true})
 		if expanded {
 			for _, issue := range orphan {
@@ -2529,7 +2530,7 @@ func (m Model) epicRows() []row {
 	var walk func(*portfolio.EpicNode, int)
 	walk = func(n *portfolio.EpicNode, depth int) {
 		key := "epics-view:" + n.Epic.ID
-		expanded := m.expandedValue(key, true)
+		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		hasChildren := len(n.Children) > 0
 		out = append(out, m.workItemRow(n.Epic, depth, hasChildren, expanded))
 		if !expanded {
@@ -2548,9 +2549,6 @@ func (m Model) epicRows() []row {
 func (m Model) issueRows() []row {
 	out := make([]row, 0, len(m.issues))
 	for _, issue := range m.issues {
-		if m.issueEpicFilter != "" && !m.issueBelongsToEpic(issue, m.issueEpicFilter) {
-			continue
-		}
 		out = append(out, m.workItemRow(issue, 0, false, false))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -2592,7 +2590,7 @@ func (m Model) milestoneRows() []row {
 				children = append(children, item)
 			}
 		}
-		expanded := m.expandedValue(key, true)
+		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		r := milestoneRow(milestone, 0, len(children) > 0, expanded, m.remote)
 		out = append(out, r)
 		if expanded {
@@ -2614,9 +2612,9 @@ func (m Model) projectRows() []row {
 				issues = append(issues, issue)
 			}
 		}
-		expanded := m.expandedValue(key, true)
+		expanded := m.expandedValue(key, true) || m.filters.Active() || strings.TrimSpace(m.query) != "" || m.filterPanel != nil
 		remoteURL := m.gitLabProjectURL(project)
-		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.GitLab.Path, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded})
+		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.ID, Labels: project.Defaults.Labels, Assignees: project.Defaults.Assignees, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded})
 		if expanded {
 			for _, issue := range issues {
 				out = append(out, m.workItemRow(issue, 1, false, false))
@@ -2920,7 +2918,7 @@ func (m Model) workItemRow(item *domain.WorkItem, depth int, expandable, expande
 		Expandable: expandable, Expanded: expanded,
 		Path: item.Path, Description: item.Description, State: item.State,
 		Status: item.Status, Project: item.Project, Parent: item.Parent,
-		Milestone: item.Milestone, Labels: item.Labels,
+		Milestone: item.Milestone, Labels: item.Labels, Assignees: item.Assignees,
 		RemoteRef: ref.Reference,
 		RemoteURL: m.gitLabWorkItemURL(item, ref),
 	}

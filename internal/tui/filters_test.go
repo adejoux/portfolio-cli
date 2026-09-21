@@ -1,0 +1,113 @@
+package tui
+
+import (
+	"testing"
+
+	"github.com/example/portfolio-cli/internal/domain"
+)
+
+func TestStructuredFiltersUseANDForLabelsAndORForOtherFacets(t *testing.T) {
+	m := Model{
+		projects: []*domain.Project{{ID: "api", Name: "API"}, {ID: "worker", Name: "Worker"}},
+	}
+	rows := []row{
+		{ID: "one", Kind: domain.KindIssue, Project: "api", Labels: []string{"backend", "oauth"}},
+		{ID: "two", Kind: domain.KindIssue, Project: "worker", Labels: []string{"backend"}},
+		{ID: "three", Kind: domain.KindIssue, Project: "web", Labels: []string{"frontend", "oauth"}},
+	}
+	filters := FilterSet{
+		FilterProject: []string{"api", "worker"},
+		FilterLabel:   []string{"backend", "oauth"},
+	}
+	got := m.filterRows(rows, filters, "")
+	if len(got) != 1 || got[0].ID != "one" {
+		t.Fatalf("filtered rows = %#v, want only one", got)
+	}
+}
+
+func TestEpicFilterIncludesNestedEpicIssues(t *testing.T) {
+	parent := &domain.WorkItem{ID: "parent", Kind: domain.KindEpic, Title: "Parent"}
+	child := &domain.WorkItem{ID: "child", Kind: domain.KindEpic, Title: "Child", Parent: "parent"}
+	m := Model{
+		page:   PageIssues,
+		epics:  []*domain.WorkItem{parent, child},
+		issues: []*domain.WorkItem{{ID: "nested", Kind: domain.KindIssue, Parent: "child"}, {ID: "other", Kind: domain.KindIssue}},
+	}
+	filters := FilterSet{FilterEpic: []string{"parent"}}
+	got := m.filterRows(m.issueRows(), filters, "")
+	if len(got) != 1 || got[0].ID != "nested" {
+		t.Fatalf("filtered rows = %#v, want nested issue", got)
+	}
+}
+
+func TestHierarchicalFilteringKeepsParentContext(t *testing.T) {
+	m := Model{page: PagePortfolio}
+	rows := []row{
+		{ID: "epic", Kind: domain.KindEpic, Title: "Parent", Depth: 0},
+		{ID: "issue", Kind: domain.KindIssue, Title: "OAuth callback", Depth: 1},
+		{ID: "other", Kind: domain.KindIssue, Title: "Unrelated", Depth: 1},
+	}
+	got := m.filterRows(rows, FilterSet{}, "oauth")
+	if len(got) != 2 || got[0].ID != "epic" || got[1].ID != "issue" {
+		t.Fatalf("context rows = %#v", got)
+	}
+}
+
+func TestFilterOptionsRespectOtherFacets(t *testing.T) {
+	m := Model{
+		page: PageIssues,
+		issues: []*domain.WorkItem{
+			{ID: "one", Kind: domain.KindIssue, State: "open", Project: "api", Labels: []string{"backend"}},
+			{ID: "two", Kind: domain.KindIssue, State: "closed", Project: "api", Labels: []string{"backend"}},
+			{ID: "three", Kind: domain.KindIssue, State: "open", Project: "web", Labels: []string{"frontend"}},
+		},
+	}
+	options := m.filterOptions(FilterProject, FilterSet{FilterByState: []string{"open"}})
+	counts := map[string]int{}
+	for _, option := range options {
+		counts[option.Value] = option.Count
+	}
+	if counts["api"] != 1 || counts["web"] != 1 {
+		t.Fatalf("project facet counts = %#v", counts)
+	}
+}
+
+func TestBoardAppliesStructuredAndTextFilters(t *testing.T) {
+	m := Model{
+		page:           PageBoard,
+		boardMilestone: "m1",
+		milestones:     []*domain.Milestone{{ID: "m1", Title: "Q4"}},
+		filters:        FilterSet{FilterLabel: []string{"backend"}},
+		query:          "oauth",
+		issues: []*domain.WorkItem{
+			{ID: "one", Kind: domain.KindIssue, Title: "OAuth callback", Milestone: "m1", Status: "To do", Labels: []string{"backend"}},
+			{ID: "two", Kind: domain.KindIssue, Title: "OAuth UI", Milestone: "m1", Status: "To do", Labels: []string{"frontend"}},
+			{ID: "three", Kind: domain.KindIssue, Title: "Database", Milestone: "m1", Status: "To do", Labels: []string{"backend"}},
+		},
+	}
+	cols := m.boardColumns()
+	for _, col := range cols {
+		if col.Name == "To do" {
+			if len(col.Items) != 1 || col.Items[0].ID != "one" {
+				t.Fatalf("board items = %#v", col.Items)
+			}
+			return
+		}
+	}
+	t.Fatal("To do column not found")
+}
+
+func TestSwitchPageRestoresStructuredFilters(t *testing.T) {
+	m := Model{
+		page:       PageIssues,
+		filters:    FilterSet{FilterProject: []string{"api"}},
+		viewStates: map[Page]viewState{},
+		expanded:   map[string]bool{},
+	}
+	m.switchPage(PageEpics)
+	m.filters = FilterSet{FilterByState: []string{"open"}}
+	m.switchPage(PageIssues)
+	if !m.filters.Has(FilterProject, "api") || m.filters.Has(FilterByState, "open") {
+		t.Fatalf("restored filters = %#v", m.filters)
+	}
+}

@@ -984,13 +984,31 @@ The TUI now separates hierarchy browsing from day-to-day work-item management:
   `Enter` on an epic opens **Issues** scoped to that epic, including issues
   belonging to descendant epics.
 - **Issues** is a flat operational list sorted by project then title. `n`
-  always creates an issue. When opened from an epic, a scope banner is shown;
-  `Esc` removes that scope and returns to all issues.
-- Each regular view remembers its cursor, search query and detail scroll offset
-  when switching tabs.
+  always creates an issue. When opened from an epic, the generic Epic filter is
+  selected automatically and includes issues belonging to descendant epics.
+- Each regular view remembers its cursor, search query, structured filters and
+  detail scroll offset when switching tabs.
 
 The existing Milestones, Projects, Sync and Milestone Board behavior is kept,
 but their numeric shortcuts move to 4, 5, 6 and 7 respectively.
+
+### Structured TUI filters
+
+Press `f` from any regular view to open its contextual filter panel. Use `h/l`
+to move between facets, `j/k` to select a value, `Space` to toggle it and
+`Enter` to apply. `x` clears the current facet, `c` clears the draft and `Esc`
+closes the panel without changing the applied filters. `F` clears all applied
+structured filters for the current view.
+
+Available facets depend on the view and include state, status, project, epic
+subtree, milestone, labels, assignees, mapping state, work-item kind, sync
+action and changed field. Values show live result counts calculated with the
+other facets applied. Multiple labels use AND semantics; multiple values in
+all other facets use OR semantics. Facets are combined with AND.
+
+`/` remains the fast free-text search and is combined with the structured
+filters. Hierarchical views retain matching ancestors for context. The Board
+uses the same structured filters and text search after its milestone selector.
 
 
 ### Contextual GitLab import in the TUI
