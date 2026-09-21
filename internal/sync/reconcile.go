@@ -123,7 +123,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 		Description string
 		State       string
 		Status      string
-		Weight      *int
+		Weight      *int `json:",omitempty"`
 		ParentID    string
 		MilestoneID string
 		Labels      []string

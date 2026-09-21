@@ -314,7 +314,7 @@ func Checksum(item *domain.WorkItem) string {
 		Description string
 		State       string
 		Status      string
-		Weight      *int
+		Weight      *int `json:",omitempty"`
 		Parent      string
 		Milestone   string
 		Labels      []string
