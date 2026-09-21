@@ -54,12 +54,21 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 		`id="view-board"`,
 		`id="board-view"`,
 		`id="work-items-view"`,
-		`id="include-imported"`,
 		`Sync plan`,
 		`Milestones`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Fatalf("embedded UI missing %q", expected)
 		}
+	}
+
+	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	jsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK {
+		t.Fatalf("app.js status=%d body=%s", jsRec.Code, jsRec.Body.String())
+	}
+	if !strings.Contains(jsRec.Body.String(), `id="include-imported"`) {
+		t.Fatal(`embedded app.js missing id="include-imported"`)
 	}
 }

@@ -651,7 +651,7 @@ func newImportMilestoneCmd() *cobra.Command {
 					if linked[fmt.Sprint(rm.ID)] || linked["iid:"+fmt.Sprint(rm.IID)] {
 						imported = "yes"
 					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%%-7d  %-8s  %-8s  %s\n", rm.IID, rm.State, imported, rm.Title)
+					fmt.Fprintf(cmd.OutOrStdout(), "%-7d  %-8s  %-8s  %s\n", rm.IID, rm.State, imported, rm.Title)
 				}
 				return nil
 			}

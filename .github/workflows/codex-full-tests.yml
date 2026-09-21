@@ -1,0 +1,30 @@
+name: Codex full test validation
+on:
+  push:
+    branches:
+      - codex/fix-main-tests
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.0'
+          cache: true
+      - name: Format changed Go files
+        run: |
+          gofmt -w internal/cli/root.go internal/remote/gitlab/batch_test.go internal/server/manage_ui_test.go internal/tui/app.go
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add internal
+            git commit -m "gofmt test repairs"
+            git push
+          fi
+      - name: Run full test suite
+        run: go test ./...

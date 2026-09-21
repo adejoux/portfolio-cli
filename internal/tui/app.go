@@ -2160,6 +2160,7 @@ func (m Model) renderRows(width, height int) string {
 
 	const selectionGutter = 2
 	contentWidth := max(1, width-selectionGutter)
+	showStatus := m.canShowStatusForAllRows(contentWidth)
 
 	for i := start; i < end; i++ {
 		r := m.rows[i]
@@ -2178,13 +2179,22 @@ func (m Model) renderRows(width, height int) string {
 
 		kind := m.kindSymbol(r)
 		prefix := indent + branch + " " + kind + " "
-		titleWidth := max(1, contentWidth-lipgloss.Width(prefix))
+		status := ""
+		statusWidth := 0
+		if showStatus && strings.TrimSpace(r.State) != "" {
+			status = m.stateBadge(r.State)
+			statusWidth = lipgloss.Width(status) + 2
+		}
+		titleWidth := max(1, contentWidth-lipgloss.Width(prefix)-statusWidth)
 		title := truncate(r.Title, titleWidth)
 		title = m.stateTitleStyle(r.State).Render(title)
 
 		line := prefix + title
-		pad := max(0, contentWidth-lipgloss.Width(line))
+		pad := max(0, contentWidth-lipgloss.Width(line)-statusWidth)
 		line += strings.Repeat(" ", pad)
+		if status != "" {
+			line += "  " + status
+		}
 
 		gutter := "  "
 		if i == m.cursor {
@@ -2198,6 +2208,26 @@ func (m Model) renderRows(width, height int) string {
 		lines = append(lines, full)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) canShowStatusForAllRows(width int) bool {
+	const minTitleWidth = 24
+	for _, r := range m.rows {
+		if strings.TrimSpace(r.State) == "" {
+			continue
+		}
+		indent := strings.Repeat("  ", r.Depth)
+		branch := "  "
+		if r.Expandable || r.Depth > 0 {
+			branch = "▸ "
+		}
+		prefix := indent + branch + " " + m.kindSymbol(r) + " "
+		reserved := lipgloss.Width(prefix) + lipgloss.Width(m.stateBadge(r.State)) + 2
+		if width-reserved < minTitleWidth {
+			return false
+		}
+	}
+	return true
 }
 
 func (m Model) stateTitleStyle(state string) lipgloss.Style {
