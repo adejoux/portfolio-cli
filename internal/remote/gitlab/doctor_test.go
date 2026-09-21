@@ -91,7 +91,7 @@ func TestDiagnoseGraphQLReportsMissingMutation(t *testing.T) {
 	}
 	found := false
 	for _, check := range got.Checks {
-		if check.ID == "graphql.operation.workitemcreate" && check.Status == "error" {
+		if check.ID == "graphql.operation.createworkitem" && check.Status == "error" {
 			found = true
 		}
 	}
