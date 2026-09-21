@@ -141,7 +141,7 @@ func (s *Server) handleCreateWorkItem(w http.ResponseWriter, r *http.Request, ki
 	item, err := s.service.Create(service.CreateInput{
 		Kind: kind, Title: input.Title, Project: input.Project,
 		Parent: input.Parent, Milestone: input.Milestone, Template: input.Template,
-		Description: input.Description, Status: input.Status, Labels: input.Labels,
+		Description: input.Description, Status: input.Status, Weight: input.Weight, Labels: input.Labels,
 		Assignees: input.Assignees, DependsOn: input.DependsOn,
 	})
 	if err != nil {
@@ -189,7 +189,7 @@ func (s *Server) handlePatchWorkItem(w http.ResponseWriter, r *http.Request, kin
 	item, err := s.service.UpdateWorkItem(kind, r.PathValue("id"), service.UpdateWorkItemInput{
 		Title: input.Title, Project: input.Project, Parent: input.Parent,
 		Milestone: input.Milestone, Description: input.Description,
-		State: input.State, Status: input.Status, Labels: input.Labels,
+		State: input.State, Status: input.Status, Weight: input.Weight.Value, WeightSet: input.Weight.Set, Labels: input.Labels,
 		Assignees: input.Assignees, DependsOn: input.DependsOn,
 	})
 	if err != nil {
@@ -235,6 +235,9 @@ func patchedWorkItemFields(input PatchWorkItemRequest) []string {
 	}
 	if input.Status != nil {
 		fields = append(fields, "status")
+	}
+	if input.Weight.Set {
+		fields = append(fields, "weight")
 	}
 	if input.Labels != nil {
 		fields = append(fields, "labels")

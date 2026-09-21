@@ -25,6 +25,7 @@ type WorkItem struct {
 	Project     string               `yaml:"project,omitempty"`
 	State       string               `yaml:"state"`
 	Status      string               `yaml:"status,omitempty"`
+	Weight      *int                 `yaml:"weight,omitempty"`
 	Parent      string               `yaml:"parent,omitempty"`
 	Milestone   string               `yaml:"milestone,omitempty"`
 	Template    string               `yaml:"template,omitempty"`

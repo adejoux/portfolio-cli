@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -45,30 +46,23 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, expected := range []string{
-		`id="create-item"`,
-		`id="import-gitlab"`,
-		`id="view-issues"`,
-		`id="view-epics"`,
-		`id="view-projects"`,
-		`id="view-board"`,
-		`id="board-view"`,
-		`id="work-items-view"`,
-		`Sync plan`,
-		`Milestones`,
-	} {
-		if !strings.Contains(body, expected) {
-			t.Fatalf("embedded UI missing %q", expected)
-		}
+	if !strings.Contains(body, `id="app"`) {
+		t.Fatal("embedded UI is missing the Svelte mount point")
 	}
 
-	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	match := regexp.MustCompile(`<script[^>]+src="([^"]+\.js)"`).FindStringSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("embedded UI has no JavaScript asset: %s", body)
+	}
+	jsReq := httptest.NewRequest(http.MethodGet, match[1], nil)
 	jsRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(jsRec, jsReq)
 	if jsRec.Code != http.StatusOK {
-		t.Fatalf("app.js status=%d body=%s", jsRec.Code, jsRec.Body.String())
+		t.Fatalf("UI JavaScript status=%d body=%s", jsRec.Code, jsRec.Body.String())
 	}
-	if !strings.Contains(jsRec.Body.String(), `id="include-imported"`) {
-		t.Fatal(`embedded app.js missing id="include-imported"`)
+	for _, expected := range []string{"Import GitLab", "Sync plan", "Milestones", "Weight"} {
+		if !strings.Contains(jsRec.Body.String(), expected) {
+			t.Fatalf("embedded UI JavaScript missing %q", expected)
+		}
 	}
 }

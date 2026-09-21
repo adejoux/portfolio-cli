@@ -1,53 +1,14 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="theme-color" content="#111318" />
-  <title>Portfolio</title>
-  <link rel="stylesheet" href="/app.css" />
-</head>
-<body>
-  <div id="app">
-    <header>
-      <div class="brand"><span class="logo">P</span><div><b>Portfolio</b><small id="revision">loading</small></div></div>
-      <div id="counts"></div>
-      <div id="connection"><i></i><span>loading</span></div>
-    </header>
-    <div class="toolbar">
-      <div class="view-tabs">
-        <button id="view-portfolio" class="active">Portfolio</button>
-        <button id="view-board">Board</button>
-        <button id="view-issues">Issues</button>
-        <button id="view-epics">Epics</button>
-        <button id="view-projects">Projects</button>
-        <button id="view-milestones">Milestones</button>
-      </div>
-      <label>⌕ <input id="search" placeholder="Filter title, project, status or label…" /></label>
-      <button id="fit">Fit</button>
-      <button id="create-item" class="primary-action">+ Create</button>
-      <button id="import-gitlab">Import GitLab</button>
-      <button id="sync-plan">Sync plan</button>
-      <button id="operations">Operations</button>
-      <small id="last-event"></small>
-    </div>
-    <main>
-      <section id="canvas"><svg id="graph"><g id="viewport"><g id="edges"></g><g id="nodes"></g></g></svg></section>
-      <section id="board-view" hidden>
-        <div id="board-shell"></div>
-      </section>
-      <section id="work-items-view" hidden>
-        <div id="work-items-shell"></div>
-      </section>
-      <section id="projects-view" hidden>
-        <div id="projects-shell"></div>
-      </section>
-      <section id="milestones-view" hidden>
-        <div id="milestone-grid"></div>
-      </section>
-      <aside id="drawer"><button id="close">×</button><div id="detail"></div></aside>
-    </main>
-  </div>
-  <script src="/app.js"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111318" />
+    <title>Portfolio</title>
+    <script type="module" crossorigin src="/assets/index-BUspqUPu.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CIh735vl.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>

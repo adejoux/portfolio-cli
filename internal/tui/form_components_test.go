@@ -72,3 +72,32 @@ func TestTextFieldsUseBubblesTextInput(t *testing.T) {
 		t.Fatal("active text field should be focused so cursor is visible")
 	}
 }
+
+func TestIssueAndEpicFormsExposeWeight(t *testing.T) {
+	m := Model{projects: []*domain.Project{{ID: "api", Name: "API"}}}
+	for _, form := range []*createForm{m.newIssueForm("api", "", ""), m.newEpicForm("", "")} {
+		found := false
+		for _, field := range form.Fields {
+			if field.Key == "weight" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("weight field missing from %s form", form.Kind)
+		}
+	}
+}
+
+func TestParseWeight(t *testing.T) {
+	weight, err := parseWeight("0")
+	if err != nil || weight == nil || *weight != 0 {
+		t.Fatalf("zero weight: weight=%v err=%v", weight, err)
+	}
+	if weight, err := parseWeight(""); err != nil || weight != nil {
+		t.Fatalf("empty weight: weight=%v err=%v", weight, err)
+	}
+	if _, err := parseWeight("-1"); err == nil {
+		t.Fatal("negative weight should fail")
+	}
+}

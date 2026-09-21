@@ -26,8 +26,8 @@ func TestStatusBadgeAndRowRemainSingleLine(t *testing.T) {
 	if strings.Count(out, "\n") != 0 {
 		t.Fatalf("row contains a newline: %q", out)
 	}
-	if !strings.Contains(out, "OPEN") {
-		t.Fatalf("OPEN missing: %q", out)
+	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
+		t.Fatalf("textual status should not be rendered: %q", out)
 	}
 	if got := lipgloss.Width(out); got > width {
 		t.Fatalf("rendered width %d > %d", got, width)

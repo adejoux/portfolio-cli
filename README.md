@@ -16,6 +16,7 @@ make build
 go run ./cmd/portfolio issue create \
   --title "Implement state manager" \
   --project platform/api \
+  --weight 5 \
   --template feature
 ```
 
@@ -37,6 +38,8 @@ go run ./cmd/portfolio issue create \
 ```
 
 `VISUAL` is preferred over `EDITOR`. Values containing arguments such as `code --wait` are supported.
+
+Issues and epics accept an optional non-negative `--weight`. The value is stored in YAML, displayed and editable in the TUI and web UI, included in rendered portfolio reports, and synchronized with the GitLab work-item weight widget. Removing the YAML field (or clearing it in an editor) clears the remote weight on the next sync.
 
 ## Template format
 

@@ -20,7 +20,7 @@ func TestPanelFrameSizeComesFromLipGloss(t *testing.T) {
 	}
 }
 
-func TestRightAlignedStatusFitsExactContentWidth(t *testing.T) {
+func TestListRowFitsExactContentWidth(t *testing.T) {
 	m := Model{
 		theme: themeByName("dark"),
 		rows: []row{{
@@ -39,15 +39,15 @@ func TestRightAlignedStatusFitsExactContentWidth(t *testing.T) {
 	if strings.Count(out, "\n") != 0 {
 		t.Fatalf("row wrapped: %q", out)
 	}
-	if !strings.Contains(out, "OPEN") {
-		t.Fatalf("OPEN missing: %q", out)
+	if !strings.Contains(out, "myepic") {
+		t.Fatalf("title missing: %q", out)
 	}
 	if got := lipgloss.Width(out); got != innerWidth {
 		t.Fatalf("rendered row width = %d, want exact inner width %d", got, innerWidth)
 	}
 }
 
-func TestStatusStaysRightAlignedWhenThereIsPlentyOfSpace(t *testing.T) {
+func TestListTitleUsesAvailableWidth(t *testing.T) {
 	m := Model{
 		theme: themeByName("dark"),
 		rows: []row{{
@@ -61,8 +61,7 @@ func TestStatusStaysRightAlignedWhenThereIsPlentyOfSpace(t *testing.T) {
 
 	out := m.renderRows(80, 5)
 	posTitle := strings.Index(out, "myepic")
-	posOpen := strings.Index(out, "OPEN")
-	if posTitle < 0 || posOpen < 0 || posOpen-posTitle < 20 {
-		t.Fatalf("OPEN should remain right-aligned with available space: %q", out)
+	if posTitle < 0 {
+		t.Fatalf("title missing: %q", out)
 	}
 }

@@ -324,6 +324,7 @@
       item.project,
       projectName(item.project),
       item.status,
+      item.weight,
       item.state,
       item.milestone,
       milestoneName(item.milestone),
@@ -470,6 +471,7 @@
       case 'milestone': return milestoneName(item.milestone);
       case 'labels': return (item.labels ?? []).join(', ');
       case 'assignees': return assigneeDisplayList(item.assignees).join(', ');
+      case 'weight': return item.weight ?? -1;
       case 'updatedAt': return item.updatedAt ?? '';
       default: return item[key] ?? '';
     }
@@ -1026,6 +1028,7 @@
       title: selected.title ?? '',
       state: selected.state ?? 'open',
       status: selected.status ?? '',
+      weight: selected.weight ?? '',
       project: selected.project ?? '',
       parent: selectedReference(portfolioData.epics ?? [], selected.parent),
       milestone: selectedReference(portfolioData.milestones ?? [], selected.milestone),
@@ -1043,6 +1046,7 @@
     const body = {
       title: editDraft.title.trim(),
       state: editDraft.state,
+      weight: editDraft.weight === '' || editDraft.weight == null ? null : Number(editDraft.weight),
       parent: editDraft.parent,
       milestone: editDraft.milestone,
       labels: [...(editDraft.labels ?? [])],
@@ -1097,6 +1101,7 @@
       title: '',
       project: defaults.project ?? '',
       status: defaults.status ?? 'To do',
+      weight: defaults.weight ?? '',
       parent: defaults.parent ?? '',
       milestone: defaults.milestone ?? '',
       template: defaults.template ?? '',
@@ -1112,6 +1117,7 @@
     const isIssue = createKind === 'issue';
     const body = {
       title: createDraft.title.trim(),
+      weight: createDraft.weight === '' || createDraft.weight == null ? null : Number(createDraft.weight),
       parent: createDraft.parent,
       milestone: createDraft.milestone,
       template: createDraft.template,
@@ -1871,6 +1877,7 @@
                     <th onclick={() => toggleTableSort('project')}>Project{sortIndicator('project')}</th>
                     <th onclick={() => toggleTableSort('status')}>Status{sortIndicator('status')}</th>
                   {/if}
+                  <th onclick={() => toggleTableSort('weight')}>Weight{sortIndicator('weight')}</th>
                   <th onclick={() => toggleTableSort('state')}>State{sortIndicator('state')}</th>
                   <th onclick={() => toggleTableSort('milestone')}>Milestone{sortIndicator('milestone')}</th>
                   <th onclick={() => toggleTableSort('labels')}>Labels{sortIndicator('labels')}</th>
@@ -1898,6 +1905,7 @@
                       <td>{projectName(item.project) || '—'}</td>
                       <td><span class="wi-status">{item.status || '—'}</span></td>
                     {/if}
+                    <td>{item.weight ?? '—'}</td>
                     <td><span class="wi-state {item.state?.toLowerCase() ?? ''}">{item.state || '—'}</span></td>
                     <td>{milestoneName(item.milestone) || '—'}</td>
                     <td>
@@ -1910,7 +1918,7 @@
                     <td>{item.updatedAt?.slice(0, 10) || '—'}</td>
                   </tr>
                 {:else}
-                  <tr><td class="work-items-empty" colspan={currentView === 'issues' ? 8 : 6}>No {currentView} match the current filters.</td></tr>
+                  <tr><td class="work-items-empty" colspan={currentView === 'issues' ? 9 : 7}>No {currentView} match the current filters.</td></tr>
                 {/each}
               </tbody>
             </table>
@@ -2007,6 +2015,7 @@
         <dl>
           <div><dt>State</dt><dd>{selected.state}</dd></div>
           {#if selected.status}<div><dt>Status</dt><dd>{selected.status}</dd></div>{/if}
+          {#if selected.weight !== null && selected.weight !== undefined}<div><dt>Weight</dt><dd>{selected.weight}</dd></div>{/if}
           {#if selected.projectName || selected.project}
             <div><dt>Project</dt><dd>{selected.projectName || selected.project}</dd></div>
           {/if}
@@ -2067,10 +2076,11 @@
                 <option value="closed">Closed</option>
               </select>
             </label>
-            {#if selected.kind === 'issue'}
-              <CompletionCombobox label="Status" placeholder="Search or enter status…" options={completions.statuses} allowCustom bind:value={editDraft.status} />
-            {/if}
+            <label>Weight <small>optional</small><input type="number" min="0" step="1" bind:value={editDraft.weight}></label>
           </div>
+          {#if selected.kind === 'issue'}
+            <CompletionCombobox label="Status" placeholder="Search or enter status…" options={completions.statuses} allowCustom bind:value={editDraft.status} />
+          {/if}
 
           {#if selected.kind === 'issue'}
             <CompletionCombobox label="Project" placeholder="Search project…" options={completions.projects} bind:value={editDraft.project} required />
@@ -2123,6 +2133,8 @@
               <CompletionCombobox label="Status" placeholder="Search or enter status…" options={completions.statuses} allowCustom bind:value={createDraft.status} />
             </div>
           {/if}
+
+          <label>Weight <small>optional</small><input type="number" min="0" step="1" bind:value={createDraft.weight}></label>
 
           <div class="form-row">
             <CompletionCombobox label="Parent epic" placeholder="Search epic…" emptyLabel="No parent" options={completions.epics} bind:value={createDraft.parent} />

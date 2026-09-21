@@ -35,12 +35,12 @@ func TestDiagnoseGraphQLDetectsPortfolioOperationsAndStatusVariant(t *testing.T)
 		  "createInput":{"inputFields":[
 		    {"name":"namespacePath"},{"name":"workItemTypeId"},{"name":"title"},
 		    {"name":"descriptionWidget"},{"name":"hierarchyWidget"},{"name":"labelsWidget"},
-		    {"name":"assigneesWidget"},{"name":"milestoneWidget"}
+		    {"name":"assigneesWidget"},{"name":"milestoneWidget"},{"name":"weightWidget"}
 		  ]},
 		  "updateInput":{"inputFields":[
 		    {"name":"id"},{"name":"title"},{"name":"descriptionWidget"},{"name":"stateEvent"},
 		    {"name":"hierarchyWidget"},{"name":"labelsWidget"},{"name":"assigneesWidget"},
-		    {"name":"milestoneWidget"},{"name":"statusWidget"}
+		    {"name":"milestoneWidget"},{"name":"statusWidget"},{"name":"weightWidget"}
 		  ]},
 		  "statusInput":{"inputFields":[{"name":"status"}]},
 		  "legacyStatusInput":null,

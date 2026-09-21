@@ -39,6 +39,7 @@ func TestBuildWorkItemUpdateInputCanExplicitlyClearWidgets(t *testing.T) {
 	input := buildWorkItemUpdateInput("gid://gitlab/WorkItem/1", UpdateInput{
 		ParentID:    &empty,
 		MilestoneID: &empty,
+		SetWeight:   true,
 	})
 	hierarchy := input["hierarchyWidget"].(map[string]any)
 	if hierarchy["parentId"] != nil {
@@ -47,5 +48,9 @@ func TestBuildWorkItemUpdateInputCanExplicitlyClearWidgets(t *testing.T) {
 	milestone := input["milestoneWidget"].(map[string]any)
 	if milestone["milestoneId"] != nil {
 		t.Fatalf("expected explicit milestone clear, got %#v", milestone)
+	}
+	weight := input["weightWidget"].(map[string]any)
+	if weight["weight"] != nil {
+		t.Fatalf("expected explicit weight clear, got %#v", weight)
 	}
 }

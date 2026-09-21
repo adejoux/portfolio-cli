@@ -18,15 +18,11 @@ func testListModel(rows []row) Model {
 	return m
 }
 
-func TestStatusVisibilityIsGlobalForList(t *testing.T) {
+func TestListDoesNotRenderTextualStatuses(t *testing.T) {
 	m := testListModel([]row{
 		{ID: "epc_1", Kind: domain.KindEpic, Title: "Short epic", State: "open"},
 		{ID: "iss_1", Kind: domain.KindIssue, Title: "Issue", State: "closed", Depth: 8},
 	})
-
-	if m.canShowStatusForAllRows(50) {
-		t.Fatal("expected statuses to be hidden globally when one row cannot reserve enough title space")
-	}
 
 	out := m.renderRows(50, 10)
 	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
@@ -34,19 +30,15 @@ func TestStatusVisibilityIsGlobalForList(t *testing.T) {
 	}
 }
 
-func TestStatusShownForEntireListWhenThereIsRoom(t *testing.T) {
+func TestListDoesNotReserveSpaceForTextualStatuses(t *testing.T) {
 	m := testListModel([]row{
 		{ID: "epc_1", Kind: domain.KindEpic, Title: "Short epic", State: "open"},
 		{ID: "iss_1", Kind: domain.KindIssue, Title: "Issue", State: "closed", Depth: 1},
 	})
 
-	if !m.canShowStatusForAllRows(80) {
-		t.Fatal("expected statuses to be shown globally")
-	}
-
 	out := m.renderRows(80, 10)
-	if !strings.Contains(out, "OPEN") || !strings.Contains(out, "CLOSED") {
-		t.Fatalf("expected all textual statuses, got %q", out)
+	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
+		t.Fatalf("textual status should not be rendered, got %q", out)
 	}
 }
 

@@ -10,11 +10,12 @@ import (
 )
 
 func TestRenderFriendlyMarkdown(t *testing.T) {
+	weight := 3
 	tree := &portfolio.Tree{TotalEpics: 2, TotalIssues: 1, Roots: []*portfolio.EpicNode{{
-		Epic: &domain.WorkItem{Title: "Platform", State: "open", Path: "portfolio/epics/platform.md"},
+		Epic: &domain.WorkItem{Title: "Platform", State: "open", Path: "portfolio/epics/platform.md", Weight: &weight},
 		Children: []*portfolio.EpicNode{{
 			Epic:   &domain.WorkItem{Title: "Provider", State: "open", Path: "portfolio/epics/provider.md"},
-			Issues: []*domain.WorkItem{{Title: "Implement API", State: "open", Path: "portfolio/issues/api.md", Labels: []string{"backend"}}},
+			Issues: []*domain.WorkItem{{Title: "Implement API", State: "open", Path: "portfolio/issues/api.md", Labels: []string{"backend"}, Weight: &weight}},
 		}},
 	}}}
 	content, err := New(Options{Title: "Delivery portfolio", GeneratedAt: time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)}).Render(tree)
@@ -22,7 +23,7 @@ func TestRenderFriendlyMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(content)
-	for _, expected := range []string{"# Delivery portfolio", "## 🟢 Platform", "**Child epics (1)**", "### 🟢 Provider", "[Implement API](portfolio/issues/api.md)"} {
+	for _, expected := range []string{"# Delivery portfolio", "## 🟢 Platform", "**Weight:** 3", "**Child epics (1)**", "### 🟢 Provider", "| 🟢 | [Implement API](portfolio/issues/api.md) | 3 |"} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("missing %q in:\n%s", expected, text)
 		}
@@ -31,10 +32,11 @@ func TestRenderFriendlyMarkdown(t *testing.T) {
 
 func TestRenderFullMarkdown(t *testing.T) {
 	created := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	weight := 5
 	tree := &portfolio.Tree{TotalEpics: 1, TotalIssues: 1, Roots: []*portfolio.EpicNode{{
 		Epic: &domain.WorkItem{
 			ID: "epc_1", Slug: "platform", Kind: domain.KindEpic, Title: "Platform", State: "open",
-			Project: "platform-api", Description: "Epic **description**.", CreatedAt: created,
+			Project: "platform-api", Description: "Epic **description**.", CreatedAt: created, Weight: &weight,
 			Path: "portfolio/epics/platform.md",
 		},
 		Issues: []*domain.WorkItem{{
@@ -50,6 +52,7 @@ func TestRenderFullMarkdown(t *testing.T) {
 	text := string(content)
 	for _, expected := range []string{
 		"| ID | epc_1 |",
+		"| Weight | 5 |",
 		"**Description**\n\nEpic **description**.",
 		"### 🟢 [Implement API](portfolio/issues/api.md)",
 		"| Parent | epc_1 |",

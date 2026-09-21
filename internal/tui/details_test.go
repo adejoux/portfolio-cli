@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/usercache"
 )
@@ -19,11 +21,12 @@ func TestIssueDetailsRenderAllStructuredMetadata(t *testing.T) {
 
 	createdAt := time.Date(2026, time.September, 1, 8, 30, 0, 0, time.UTC)
 	updatedAt := time.Date(2026, time.September, 20, 17, 45, 0, 0, time.UTC)
+	weight := 8
 	parent := &domain.WorkItem{ID: "epic-checkout", Kind: domain.KindEpic, Title: "Checkout"}
 	dependency := &domain.WorkItem{ID: "issue-auth", Kind: domain.KindIssue, Title: "Authentication"}
 	issue := &domain.WorkItem{
 		ID: "issue-payment", Kind: domain.KindIssue, Title: "Payment",
-		State: "open", Status: "In progress", Project: "api", Parent: parent.ID,
+		State: "open", Status: "In progress", Weight: &weight, Project: "api", Parent: parent.ID,
 		Milestone: "q4", Template: "backend", Labels: []string{"payments", "backend"},
 		Assignees: []string{"alice", "unknown"}, DependsOn: []string{dependency.ID},
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
@@ -44,6 +47,7 @@ func TestIssueDetailsRenderAllStructuredMetadata(t *testing.T) {
 	details := m.renderDetails(120, 80)
 	for _, expected := range []string{
 		"Status", "In progress",
+		"Weight", "8",
 		"Project", "Platform API (api)",
 		"Epic", "Checkout (epic-checkout)",
 		"Q4 release (q4)",
@@ -64,5 +68,22 @@ func TestAssigneeDisplayLabelAcceptsStoredAtPrefix(t *testing.T) {
 	m := Model{assigneeNames: map[string]string{"alice": "Alice Martin"}}
 	if got := m.assigneeDisplayLabel("@Alice"); got != "Alice Martin (@Alice)" {
 		t.Fatalf("label=%q", got)
+	}
+}
+
+func TestDetailChipLinesRespectAvailableWidth(t *testing.T) {
+	lines := detailChipLines([]string{"a-very-long-assignee", "another-assignee", "third-assignee"}, 24, func(value string) string {
+		return "[" + value + "]"
+	})
+	if len(lines) < 2 {
+		t.Fatalf("expected chips to wrap, got %#v", lines)
+	}
+	for _, line := range lines {
+		if got := lipgloss.Width(line); got > 24 {
+			t.Fatalf("line width=%d > 24: %q", got, line)
+		}
+	}
+	if got := lipgloss.Width(detailFieldLine("Project  ", "a-very-long-project-name", 24, lipgloss.NewStyle())); got > 24 {
+		t.Fatalf("field width=%d > 24", got)
 	}
 }

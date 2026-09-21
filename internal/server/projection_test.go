@@ -107,3 +107,12 @@ func TestWorkItemDTOEnrichesAssigneeNameFromCache(t *testing.T) {
 		t.Fatalf("fallback=%#v", dto.Assignees[1])
 	}
 }
+
+func TestWorkItemDTOIncludesWeight(t *testing.T) {
+	weight := 13
+	item := &domain.WorkItem{ID: "epc_1", Kind: domain.KindEpic, Title: "Epic", Weight: &weight}
+	dto := workItemDTO(config.Default(), service.Snapshot{}, item)
+	if dto.Weight == nil || *dto.Weight != 13 {
+		t.Fatalf("weight=%v", dto.Weight)
+	}
+}

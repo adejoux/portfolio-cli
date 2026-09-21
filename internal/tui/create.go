@@ -224,6 +224,7 @@ func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm
 
 	fields := []createField{
 		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Issue title"},
+		{Key: "weight", Label: "Weight", Kind: createText, Hint: "optional non-negative integer"},
 		pickerField("project", "Project", projects, projectID, true),
 		pickerField("parent", "Parent epic", parents, parentID, false),
 		pickerField("milestone", "Milestone", milestones, milestoneID, false),
@@ -241,6 +242,7 @@ func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
 	templates := append([]createOption{{Label: "— global default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.EpicsDir)...)
 	fields := []createField{
 		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Epic title"},
+		{Key: "weight", Label: "Weight", Kind: createText, Hint: "optional non-negative integer"},
 		pickerField("parent", "Parent epic", parents, parentID, false),
 		pickerField("milestone", "Milestone", milestones, milestoneID, false),
 		selectField("template", "Template", templates, "", false),
@@ -880,6 +882,9 @@ func (f *createForm) validate() error {
 			return fmt.Errorf("%s is required", field.Label)
 		}
 	}
+	if _, err := parseWeight(f.fieldValue("weight")); err != nil {
+		return err
+	}
 	if f.Kind == domain.KindMilestone {
 		for _, key := range []string{"start_date", "due_date"} {
 			value := f.fieldValue(key)
@@ -1199,7 +1204,7 @@ func (m Model) createCmd(form createForm) tea.Cmd {
 		item, err := m.itemService.Create(service.CreateInput{
 			Kind: form.Kind, Title: form.fieldValue("title"), Project: form.fieldValue("project"),
 			Parent: form.fieldValue("parent"), Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
-			Labels: splitCSV(form.fieldValue("labels")),
+			Weight: mustWeight(form.fieldValue("weight")), Labels: splitCSV(form.fieldValue("labels")),
 		})
 		if err != nil {
 			return createResultMsg{Err: err}
@@ -1282,6 +1287,7 @@ func (m Model) newContextualEditForm() (*createForm, error) {
 	setFormValue(f, "parent", epicIDForRef(m.epics, item.Parent))
 	setFormValue(f, "milestone", milestoneIDForRef(m.milestones, item.Milestone))
 	setFormValue(f, "status", item.Status)
+	setFormValue(f, "weight", weightValue(item.Weight))
 	setFormValue(f, "template", item.Template)
 	setFormValue(f, "labels", strings.Join(item.Labels, ", "))
 	setFormValue(f, "assignees", strings.Join(item.Assignees, ", "))
@@ -1398,6 +1404,7 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 		item.Parent = parent
 		item.Milestone = form.fieldValue("milestone")
 		item.Template = form.fieldValue("template")
+		item.Weight = mustWeight(form.fieldValue("weight"))
 		item.Labels = splitCSV(form.fieldValue("labels"))
 		item.Assignees = splitCSV(form.fieldValue("assignees"))
 		item.DependsOn = splitCSV(form.fieldValue("depends_on"))
@@ -1408,6 +1415,30 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 		}
 		return editResultMsg{ID: item.ID, Kind: item.Kind, Title: item.Title, Path: item.Path}
 	}
+}
+
+func parseWeight(raw string) (*int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	weight, err := strconv.Atoi(raw)
+	if err != nil || weight < 0 {
+		return nil, fmt.Errorf("weight must be a non-negative integer")
+	}
+	return &weight, nil
+}
+
+func mustWeight(raw string) *int {
+	weight, _ := parseWeight(raw)
+	return weight
+}
+
+func weightValue(weight *int) string {
+	if weight == nil {
+		return ""
+	}
+	return strconv.Itoa(*weight)
 }
 
 func splitCSV(s string) []string {

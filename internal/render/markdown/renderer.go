@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,10 +129,10 @@ func (r *Renderer) renderEpic(out *bytes.Buffer, node *portfolio.EpicNode, level
 				r.renderFullIssue(out, issue, min(level+1, 6))
 			}
 		} else {
-			out.WriteString("| Status | Issue | Assignees | Labels |\n|:---:|---|---|---|\n")
+			out.WriteString("| Status | Issue | Weight | Assignees | Labels |\n|:---:|---|---:|---|---|\n")
 			for _, issue := range node.Issues {
-				fmt.Fprintf(out, "| %s | %s | %s | %s |\n",
-					stateIcon(issue.State), itemLink(issue), joinOrDash(issue.Assignees), joinOrDash(issue.Labels))
+				fmt.Fprintf(out, "| %s | %s | %s | %s | %s |\n",
+					stateIcon(issue.State), itemLink(issue), weightOrDash(issue.Weight), joinOrDash(issue.Assignees), joinOrDash(issue.Labels))
 			}
 			out.WriteByte('\n')
 		}
@@ -163,7 +164,7 @@ func (r *Renderer) renderFullIssue(out *bytes.Buffer, item *domain.WorkItem, lev
 }
 
 func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
-	fields := make([]string, 0, 4)
+	fields := make([]string, 0, 5)
 	if item.Project != "" {
 		fields = append(fields, "**Project:** "+escape(item.Project))
 	}
@@ -175,6 +176,9 @@ func writeMetadata(out *bytes.Buffer, item *domain.WorkItem) {
 	}
 	if len(item.Assignees) > 0 {
 		fields = append(fields, "**Assignees:** "+strings.Join(sorted(item.Assignees), ", "))
+	}
+	if item.Weight != nil {
+		fields = append(fields, "**Weight:** "+strconv.Itoa(*item.Weight))
 	}
 	if len(fields) > 0 {
 		out.WriteString(strings.Join(fields, " · "))
@@ -194,6 +198,9 @@ func (r *Renderer) writeFullItem(out *bytes.Buffer, item *domain.WorkItem, itemL
 	writeRow(out, "Template", valueOrDash(item.Template))
 	writeRow(out, "Labels", joinOrDash(item.Labels))
 	writeRow(out, "Assignees", joinOrDash(item.Assignees))
+	if item.Weight != nil {
+		writeRow(out, "Weight", strconv.Itoa(*item.Weight))
+	}
 	writeRow(out, "Depends on", joinOrDash(item.DependsOn))
 	if !item.CreatedAt.IsZero() {
 		writeRow(out, "Created", item.CreatedAt.Format(time.RFC3339))
@@ -410,6 +417,12 @@ func valueOrDash(value string) string {
 		return "—"
 	}
 	return value
+}
+func weightOrDash(weight *int) string {
+	if weight == nil {
+		return "—"
+	}
+	return strconv.Itoa(*weight)
 }
 func stateIcon(state string) string {
 	if strings.EqualFold(state, "closed") {

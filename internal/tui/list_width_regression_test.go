@@ -39,13 +39,11 @@ func TestListStatusDecisionIncludesSelectionGutter(t *testing.T) {
 	}
 	m.styles = stylesFor(m.theme)
 
-	// renderRows reserves the selection gutter and right safety margin before
-	// calling canShowStatusForAllRows.
-	// A borderline width must therefore hide statuses globally rather than
-	// allowing the selected row to wrap.
+	// Statuses are conveyed by title color, so no textual badge can affect
+	// width or wrapping.
 	out := m.renderRows(48, 10)
-	if strings.Contains(out, "OPEN") != strings.Contains(out, "CLOSED") {
-		t.Fatalf("status visibility must be global: %q", out)
+	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
+		t.Fatalf("textual status should not be rendered: %q", out)
 	}
 }
 

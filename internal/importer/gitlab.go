@@ -184,6 +184,7 @@ func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote
 	item.Description = remote.Description
 	item.State = normalizeState(remote.State)
 	item.Status = remote.Status
+	item.Weight = cloneWeight(remote.Weight)
 	item.Labels = append([]string(nil), remote.Labels...)
 	item.Assignees = append([]string(nil), remote.Assignees...)
 	item.UpdatedAt = remote.UpdatedAt.UTC()
@@ -217,6 +218,14 @@ func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote
 	}
 	*results = append(*results, Result{Kind: remote.Kind, Action: action, RemoteID: remote.ID, LocalID: item.ID, Title: item.Title, Path: item.Path})
 	return item, nil
+}
+
+func cloneWeight(weight *int) *int {
+	if weight == nil {
+		return nil
+	}
+	value := *weight
+	return &value
 }
 
 func (i *GitLabImporter) importChildren(ctx context.Context, remote gitlabremote.WorkItem, local *domain.WorkItem, opts GitLabOptions, results *[]Result, visiting map[string]bool) error {

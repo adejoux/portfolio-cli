@@ -479,6 +479,10 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				status := statusID
 				update.StatusID = &status
 			}
+			if !sameWeight(item.Weight, current.Weight) {
+				update.SetWeight = true
+				update.Weight = cloneWeight(item.Weight)
+			}
 
 			remoteItem, err := client.Update(ctx, ref.ID, update)
 			if err != nil {
@@ -544,6 +548,7 @@ func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remot
 	item.Description = remoteItem.Description
 	item.State = strings.ToLower(remoteItem.State)
 	item.Status = remoteItem.Status
+	item.Weight = cloneWeight(remoteItem.Weight)
 	item.Labels = append([]string(nil), remoteItem.Labels...)
 	item.Assignees = append([]string(nil), remoteItem.Assignees...)
 	item.UpdatedAt = time.Now().UTC()
@@ -584,6 +589,21 @@ func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remot
 	}
 	item.Remotes[remoteName] = ref
 	return nil
+}
+
+func sameWeight(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func cloneWeight(weight *int) *int {
+	if weight == nil {
+		return nil
+	}
+	value := *weight
+	return &value
 }
 
 func sameStringsFold(a, b []string) bool {

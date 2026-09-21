@@ -265,6 +265,17 @@ func (m Model) importVisibleCount(kind importFilterKind) int {
 	}
 }
 
+func (m Model) importMatchingCount(kind importFilterKind, filters FilterSet) int {
+	now := time.Now()
+	count := 0
+	for index := 0; index < m.importItemCount(kind); index++ {
+		if m.importItemMatches(kind, index, filters, "", now) {
+			count++
+		}
+	}
+	return count
+}
+
 func (m Model) importItemMatches(kind importFilterKind, index int, filters FilterSet, except FilterKey, now time.Time) bool {
 	switch kind {
 	case importFilterProjects:
@@ -340,16 +351,16 @@ func importFilterValueLabel(key FilterKey, value string) string {
 		return "(none)"
 	}
 	labels := map[string]string{
-		"new":            "New",
-		"imported":       "Already imported",
-		"last-7-days":    "Last 7 days",
-		"last-30-days":   "Last 30 days",
-		"last-90-days":   "Last 90 days",
-		"older":          "Older",
-		"overdue":        "Overdue",
-		"next-7-days":    "Next 7 days",
-		"next-30-days":   "Next 30 days",
-		"later":          "Later",
+		"new":          "New",
+		"imported":     "Already imported",
+		"last-7-days":  "Last 7 days",
+		"last-30-days": "Last 30 days",
+		"last-90-days": "Last 90 days",
+		"older":        "Older",
+		"overdue":      "Overdue",
+		"next-7-days":  "Next 7 days",
+		"next-30-days": "Next 30 days",
+		"later":        "Later",
 	}
 	if label := labels[value]; label != "" {
 		return label
@@ -435,7 +446,7 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 			lines = append(lines, line)
 		}
 	}
-	counts := fmt.Sprintf("Loaded: %d · Matching: %d", m.importItemCount(kind), m.importVisibleCount(kind))
+	counts := fmt.Sprintf("Loaded: %d · Matching: %d", m.importItemCount(kind), m.importMatchingCount(kind, panel.Draft))
 	if kind == importFilterIssues && m.workItemImport != nil {
 		counts += fmt.Sprintf(" · Selected: %d (%d visible)", m.workItemImport.selectedCount(), m.workItemImport.selectedVisibleCount())
 	}
