@@ -479,6 +479,24 @@ func (m Model) localAssigneeCandidates() []createOption {
 	return completionCreateOptions(completion.UserOptions(snap))
 }
 
+func (m *Model) reloadCachedAssigneeNames() {
+	m.assigneeNames = map[string]string{}
+	directory, err := usercache.NewStore(m.cfg.Storage.Root).Load(m.remote)
+	if err != nil {
+		return
+	}
+	for key, user := range directory.Users {
+		username := strings.TrimSpace(user.Username)
+		if username == "" {
+			username = strings.TrimSpace(key)
+		}
+		if username == "" {
+			continue
+		}
+		m.assigneeNames[strings.ToLower(username)] = strings.TrimSpace(user.Name)
+	}
+}
+
 func completionCreateOptions(options []completion.Option) []createOption {
 	out := make([]createOption, 0, len(options))
 	for _, option := range options {
