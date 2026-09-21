@@ -2459,11 +2459,15 @@ func (m Model) renderDetails(width, height int) string {
 			assignees = append(assignees, m.assigneeDisplayLabel(assignee))
 		}
 		lines = append(lines, "", m.styles.Heading.Render("Assignees"))
-		lines = append(lines, detailChipLines(assignees, width, m.styles.Chip.Render)...)
+		lines = append(lines, detailChipLines(assignees, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if len(r.Labels) > 0 {
 		lines = append(lines, "", m.styles.Heading.Render("Labels"))
-		lines = append(lines, detailChipLines(r.Labels, width, m.styles.Chip.Render)...)
+		lines = append(lines, detailChipLines(r.Labels, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if len(r.DependsOn) > 0 {
 		dependencies := make([]string, 0, len(r.DependsOn))
@@ -2475,7 +2479,9 @@ func (m Model) renderDetails(width, height int) string {
 			dependencies = append(dependencies, dependency)
 		}
 		lines = append(lines, "", m.styles.Heading.Render("Depends on"))
-		lines = append(lines, detailChipLines(dependencies, width, m.styles.Chip.Render)...)
+		lines = append(lines, detailChipLines(dependencies, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if r.RemoteRef != "" {
 		label := "↗ " + r.RemoteRef
