@@ -8,19 +8,7 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 )
 
-func TestStateBadgeContainsNoStatusIcon(t *testing.T) {
-	m := Model{theme: themeByName("dark")}
-	m.styles = stylesFor(m.theme)
-
-	open := m.stateBadge("open")
-	closed := m.stateBadge("closed")
-
-	if strings.Contains(open, "●") || strings.Contains(closed, "●") || strings.Contains(closed, "✓") {
-		t.Fatalf("status badges must be text-only: open=%q closed=%q", open, closed)
-	}
-}
-
-func TestOpenBadgeStaysOnSamePhysicalRow(t *testing.T) {
+func TestStateColoredTitleStaysOnSamePhysicalRow(t *testing.T) {
 	m := Model{
 		theme: themeByName("dark"),
 		rows: []row{{
@@ -40,7 +28,7 @@ func TestOpenBadgeStaysOnSamePhysicalRow(t *testing.T) {
 	if lipgloss.Width(out) > width {
 		t.Fatalf("row width %d exceeds %d", lipgloss.Width(out), width)
 	}
-	if !strings.Contains(out, "OPEN") {
-		t.Fatalf("OPEN badge missing: %q", out)
+	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
+		t.Fatalf("textual status should not be rendered: %q", out)
 	}
 }

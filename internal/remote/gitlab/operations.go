@@ -99,7 +99,7 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 				{Type: "Mutation", Field: "workItemCreate", Arguments: []string{"input"}},
 				{InputType: "WorkItemCreateInput", InputFields: []string{
 					"namespacePath", "workItemTypeId", "title", "descriptionWidget",
-					"hierarchyWidget", "labelsWidget", "assigneesWidget", "milestoneWidget",
+					"hierarchyWidget", "labelsWidget", "assigneesWidget", "milestoneWidget", "weightWidget",
 				}},
 			},
 		},
@@ -115,7 +115,7 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 				{Type: "Mutation", Field: "workItemUpdate", Arguments: []string{"input"}},
 				{InputType: "WorkItemUpdateInput", InputFields: []string{
 					"id", "title", "descriptionWidget", "stateEvent", "hierarchyWidget",
-					"labelsWidget", "assigneesWidget", "milestoneWidget", "statusWidget",
+					"labelsWidget", "assigneesWidget", "milestoneWidget", "statusWidget", "weightWidget",
 				}},
 			},
 		},

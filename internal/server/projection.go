@@ -46,6 +46,7 @@ type WorkItemDTO struct {
 	Project       string            `json:"project,omitempty"`
 	State         string            `json:"state"`
 	Status        string            `json:"status,omitempty"`
+	Weight        *int              `json:"weight,omitempty"`
 	Parent        string            `json:"parent,omitempty"`
 	Milestone     string            `json:"milestone,omitempty"`
 	Labels        []string          `json:"labels,omitempty"`
@@ -140,6 +141,7 @@ type GraphNode struct {
 	Title         string        `json:"title"`
 	State         string        `json:"state"`
 	Status        string        `json:"status,omitempty"`
+	Weight        *int          `json:"weight,omitempty"`
 	Project       string        `json:"project,omitempty"`
 	ProjectName   string        `json:"projectName,omitempty"`
 	Milestone     string        `json:"milestone,omitempty"`
@@ -212,7 +214,7 @@ func workItemDTO(cfg config.Config, snap service.Snapshot, item *domain.WorkItem
 		ID: item.ID, Slug: item.Slug, Kind: item.Kind, Title: item.Title,
 		Description: item.Description, Content: item.Description, ContentSource: "read-model",
 		Project: item.Project, State: item.State,
-		Status: item.Status, Parent: item.Parent, Milestone: item.Milestone,
+		Status: item.Status, Weight: item.Weight, Parent: item.Parent, Milestone: item.Milestone,
 		Labels:    append([]string(nil), item.Labels...),
 		Assignees: assigneeDTOs(snap, item.Assignees),
 		DependsOn: append([]string(nil), item.DependsOn...),
@@ -368,7 +370,7 @@ func projectGraph(cfg config.Config, snap service.Snapshot) GraphResponse {
 		ref := item.Remotes[snap.Remote]
 		nodes = append(nodes, GraphNode{
 			ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State,
-			Status: item.Status, Project: item.Project, ProjectName: projectNames[item.Project],
+			Status: item.Status, Weight: item.Weight, Project: item.Project, ProjectName: projectNames[item.Project],
 			Milestone:   item.Milestone,
 			Labels:      append([]string(nil), item.Labels...),
 			Assignees:   assigneeDTOs(snap, item.Assignees),

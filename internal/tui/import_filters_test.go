@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -121,5 +122,32 @@ func TestImportFiltersPersistIndependentlyByImporter(t *testing.T) {
 	}
 	if !projects.Has(FilterNamespace, "group/platform") {
 		t.Fatalf("project filters were not restored: %#v", projects)
+	}
+}
+
+func TestImportFilterMatchingCountUsesDraftFilters(t *testing.T) {
+	m := Model{projectImport: &projectImportModel{Items: []projectImportEntry{
+		{Remote: gitlabremote.Project{Name: "API", PathWithNamespace: "group/api"}},
+		{Remote: gitlabremote.Project{Name: "Web", PathWithNamespace: "group/web"}, Imported: true},
+	}}}
+	got := m.importMatchingCount(importFilterProjects, FilterSet{FilterImported: []string{"new"}})
+	if got != 1 {
+		t.Fatalf("draft matching count=%d, want 1", got)
+	}
+}
+
+func TestWorkItemImportReportsUnmappedProjects(t *testing.T) {
+	m := Model{}
+	updatedModel, _ := m.Update(workItemImportListMsg{
+		kind:            domain.KindIssue,
+		items:           []workItemImportEntry{{Kind: domain.KindIssue, IID: "1", Title: "Mapped"}},
+		skippedUnmapped: 3,
+	})
+	updated := updatedModel.(Model)
+	if updated.workItemImport.SkippedUnmapped != 3 {
+		t.Fatalf("skipped unmapped=%d, want 3", updated.workItemImport.SkippedUnmapped)
+	}
+	if !strings.Contains(updated.status, "3 skipped") {
+		t.Fatalf("status=%q", updated.status)
 	}
 }

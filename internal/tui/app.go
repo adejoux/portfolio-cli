@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -85,10 +86,10 @@ type Model struct {
 	detailOffset int
 	diffView     bool
 
-	searching   bool
-	query       string
-	filters     FilterSet
-	filterPanel *filterPanel
+	searching     bool
+	query         string
+	filters       FilterSet
+	filterPanel   *filterPanel
 	importFilters map[importFilterKind]FilterSet
 	assigneeNames map[string]string
 
@@ -136,6 +137,7 @@ type row struct {
 	Description      string
 	State            string
 	Status           string
+	Weight           *int
 	Project          string
 	Parent           string
 	Milestone        string
@@ -209,19 +211,21 @@ type workItemImportModel struct {
 	Selected     map[string]bool
 	Facets       importFilterState
 
-	HasNextPage bool
-	EndCursor   string
-	LoadingMore bool
+	HasNextPage       bool
+	EndCursor         string
+	LoadingMore       bool
 	AutoLoadRemaining int
+	SkippedUnmapped   int
 }
 
 type workItemImportListMsg struct {
-	kind        domain.Kind
-	items       []workItemImportEntry
-	hasNextPage bool
-	endCursor   string
-	appendPage  bool
-	err         error
+	kind            domain.Kind
+	items           []workItemImportEntry
+	hasNextPage     bool
+	endCursor       string
+	appendPage      bool
+	skippedUnmapped int
+	err             error
 }
 
 type workItemImportedMsg struct {
@@ -643,10 +647,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.workItemImport.HasNextPage = msg.hasNextPage
 			m.workItemImport.EndCursor = msg.endCursor
+			m.workItemImport.SkippedUnmapped += msg.skippedUnmapped
 			m.workItemImport.LoadingMore = false
 			m.workItemImport.rebuild()
 			m.err = nil
-			m.status = fmt.Sprintf("Loaded %d GitLab %ss", len(m.workItemImport.Items), msg.kind)
+			m.status = m.workItemImport.loadedStatus(msg.kind)
 			if len(m.workItemImport.Visible) == 0 && m.workItemImport.HasNextPage && m.workItemImport.AutoLoadRemaining > 0 {
 				m.workItemImport.AutoLoadRemaining--
 				m.workItemImport.LoadingMore = true
@@ -664,11 +669,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Kind: msg.kind, Items: msg.items, WithChildren: true,
 			Selected:    make(map[string]bool),
 			HasNextPage: msg.hasNextPage, EndCursor: msg.endCursor,
-			Facets: importFilterState{Filters: m.savedImportFilters(filterKind)},
+			Facets:          importFilterState{Filters: m.savedImportFilters(filterKind)},
+			SkippedUnmapped: msg.skippedUnmapped,
 		}
 		m.workItemImport.rebuild()
 		m.err = nil
-		m.status = fmt.Sprintf("Loaded %d recent GitLab %ss", len(msg.items), msg.kind)
+		m.status = m.workItemImport.loadedStatus(msg.kind)
 		if len(m.workItemImport.Visible) == 0 && m.workItemImport.Facets.Filters.Active() && m.workItemImport.HasNextPage {
 			m.workItemImport.LoadingMore = true
 			m.workItemImport.AutoLoadRemaining = 2
@@ -727,7 +733,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.milestoneImport = &milestoneImportModel{
-			Items: msg.items,
+			Items:  msg.items,
 			Facets: importFilterState{Filters: m.savedImportFilters(importFilterMilestones)},
 		}
 		m.milestoneImport.rebuild()
@@ -1208,7 +1214,7 @@ func (m *Model) openProjectImportBrowser() {
 		items = append(items, entry)
 	}
 	m.projectImport = &projectImportModel{
-		Items: items,
+		Items:  items,
 		Facets: importFilterState{Filters: m.savedImportFilters(importFilterProjects)},
 	}
 	m.projectImport.rebuild()
@@ -1391,6 +1397,14 @@ func (m *workItemImportModel) rebuild() {
 	if m.Cursor >= len(m.Visible) {
 		m.Cursor = max(0, len(m.Visible)-1)
 	}
+}
+
+func (m *workItemImportModel) loadedStatus(kind domain.Kind) string {
+	status := fmt.Sprintf("Loaded %d GitLab %ss", len(m.Items), kind)
+	if m.SkippedUnmapped > 0 {
+		status += fmt.Sprintf(" · %d skipped (unmapped projects)", m.SkippedUnmapped)
+	}
+	return status
 }
 
 func workItemImportKey(entry workItemImportEntry) string {
@@ -1645,7 +1659,11 @@ func (m Model) renderWorkItemImport(width, height int) string {
 
 	listHeight := max(1, height-len(lines)-2)
 	if len(im.Visible) == 0 {
-		lines = append(lines, "", m.styles.Muted.Render("No matching GitLab work items"))
+		message := "No matching GitLab work items"
+		if im.SkippedUnmapped > 0 {
+			message += fmt.Sprintf(" (%d skipped because their project is not mapped locally)", im.SkippedUnmapped)
+		}
+		lines = append(lines, "", m.styles.Muted.Render(message))
 	} else {
 		start := 0
 		if im.Cursor >= listHeight {
@@ -1686,6 +1704,9 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		}
 	}
 	pageState := fmt.Sprintf("%d loaded", len(im.Items))
+	if im.SkippedUnmapped > 0 {
+		pageState += fmt.Sprintf(" · %d skipped (unmapped projects)", im.SkippedUnmapped)
+	}
 	if im.LoadingMore {
 		pageState += " · loading more…"
 	} else if im.HasNextPage {
@@ -1735,6 +1756,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 		entries := make([]workItemImportEntry, 0, 50)
 		hasNextPage := false
 		endCursor := ""
+		skippedUnmapped := 0
 
 		switch kind {
 		case domain.KindIssue:
@@ -1750,6 +1772,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 
 			for _, remote := range page.Items {
 				if index == nil {
+					skippedUnmapped++
 					continue
 				}
 				project := index.ProjectByGitLabPath(remote.ProjectPath)
@@ -1757,6 +1780,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 				// (group/project#IID). Keep only projects represented by this
 				// local portfolio because ImportIssue needs a local project ID.
 				if project == nil {
+					skippedUnmapped++
 					continue
 				}
 				entry := workItemImportEntry{
@@ -1812,11 +1836,12 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 		}
 
 		return workItemImportListMsg{
-			kind:        kind,
-			items:       entries,
-			appendPage:  appendPage,
-			hasNextPage: hasNextPage,
-			endCursor:   endCursor,
+			kind:            kind,
+			items:           entries,
+			appendPage:      appendPage,
+			hasNextPage:     hasNextPage,
+			endCursor:       endCursor,
+			skippedUnmapped: skippedUnmapped,
 		}
 	}
 }
@@ -2311,11 +2336,10 @@ func (m Model) renderRows(width, height int) string {
 	lines := make([]string, 0, end-start)
 
 	const (
-		selectionGutter  = 2
+		selectionGutter   = 2
 		rightSafetyMargin = 3
 	)
 	contentWidth := max(1, width-selectionGutter-rightSafetyMargin)
-	showStatus := m.canShowStatusForAllRows(contentWidth)
 
 	for i := start; i < end; i++ {
 		r := m.rows[i]
@@ -2334,22 +2358,13 @@ func (m Model) renderRows(width, height int) string {
 
 		kind := m.kindSymbol(r)
 		prefix := indent + branch + " " + kind + " "
-		status := ""
-		statusWidth := 0
-		if showStatus && strings.TrimSpace(r.State) != "" {
-			status = m.stateBadge(r.State)
-			statusWidth = lipgloss.Width(status) + 2
-		}
-		titleWidth := max(1, contentWidth-lipgloss.Width(prefix)-statusWidth)
+		titleWidth := max(1, contentWidth-lipgloss.Width(prefix))
 		title := truncate(r.Title, titleWidth)
 		title = m.stateTitleStyle(r.State).Render(title)
 
 		line := prefix + title
-		pad := max(0, contentWidth-lipgloss.Width(line)-statusWidth)
+		pad := max(0, contentWidth-lipgloss.Width(line))
 		line += strings.Repeat(" ", pad)
-		if status != "" {
-			line += "  " + status
-		}
 
 		gutter := "  "
 		if i == m.cursor {
@@ -2364,26 +2379,6 @@ func (m Model) renderRows(width, height int) string {
 		lines = append(lines, full)
 	}
 	return strings.Join(lines, "\n")
-}
-
-func (m Model) canShowStatusForAllRows(width int) bool {
-	const minTitleWidth = 24
-	for _, r := range m.rows {
-		if strings.TrimSpace(r.State) == "" {
-			continue
-		}
-		indent := strings.Repeat("  ", r.Depth)
-		branch := "  "
-		if r.Expandable || r.Depth > 0 {
-			branch = "▸ "
-		}
-		prefix := indent + branch + " " + m.kindSymbol(r) + " "
-		reserved := lipgloss.Width(prefix) + lipgloss.Width(m.stateBadge(r.State)) + 2
-		if width-reserved < minTitleWidth {
-			return false
-		}
-	}
-	return true
 }
 
 func (m Model) stateTitleStyle(state string) lipgloss.Style {
@@ -2409,14 +2404,13 @@ func (m Model) renderDetails(width, height int) string {
 		return m.renderBlockedDetails(r, width, height)
 	}
 	var lines []string
-	lines = append(lines, m.styles.Title.Render(r.Title), strings.Repeat("─", max(4, min(width, 44))))
+	lines = append(lines, m.stateTitleStyle(r.State).Render(truncate(r.Title, max(1, width))), strings.Repeat("─", max(4, min(width, 44))))
 	meta := []string{}
 	if r.Kind != "" {
 		meta = append(meta, m.kindLabel(r.Kind))
 	}
-	if r.State != "" {
-		meta = append(meta, m.stateBadge(r.State))
-	}
+	// The title is rendered with the state color; repeating OPEN/CLOSED here
+	// adds noise without conveying additional information.
 	if r.Milestone != "" {
 		milestone := r.Milestone
 		if item := m.findMilestone(r.Milestone); item != nil {
@@ -2428,47 +2422,52 @@ func (m Model) renderDetails(width, height int) string {
 		lines = append(lines, strings.Join(meta, "  "))
 	}
 	if r.ID != "" {
-		lines = append(lines, m.styles.Muted.Render("ID  ")+r.ID)
+		lines = append(lines, detailFieldLine("ID  ", r.ID, width, m.styles.Muted))
 	}
 	if r.Kind == domain.KindIssue && r.Status != "" {
-		lines = append(lines, m.styles.Muted.Render("Status  ")+r.Status)
+		lines = append(lines, detailFieldLine("Status  ", r.Status, width, m.styles.Muted))
+	}
+	if r.Weight != nil {
+		lines = append(lines, detailFieldLine("Weight  ", strconv.Itoa(*r.Weight), width, m.styles.Muted))
 	}
 	if r.Project != "" {
 		project := r.Project
 		if item := m.findProject(r.Project); item != nil {
 			project = detailReference(item.Name, item.ID)
 		}
-		lines = append(lines, m.styles.Muted.Render("Project  ")+project)
+		lines = append(lines, detailFieldLine("Project  ", project, width, m.styles.Muted))
 	}
 	if r.Parent != "" {
 		parent := r.Parent
 		if item := m.findWorkItem(r.Parent); item != nil {
 			parent = detailReference(item.Title, item.ID)
 		}
-		lines = append(lines, m.styles.Muted.Render("Epic  ")+parent)
+		lines = append(lines, detailFieldLine("Epic  ", parent, width, m.styles.Muted))
 	}
 	if r.Template != "" {
-		lines = append(lines, m.styles.Muted.Render("Template  ")+r.Template)
+		lines = append(lines, detailFieldLine("Template  ", r.Template, width, m.styles.Muted))
 	}
 	if !r.CreatedAt.IsZero() {
-		lines = append(lines, m.styles.Muted.Render("Created  ")+formatDetailTime(r.CreatedAt))
+		lines = append(lines, detailFieldLine("Created  ", formatDetailTime(r.CreatedAt), width, m.styles.Muted))
 	}
 	if !r.UpdatedAt.IsZero() {
-		lines = append(lines, m.styles.Muted.Render("Updated  ")+formatDetailTime(r.UpdatedAt))
+		lines = append(lines, detailFieldLine("Updated  ", formatDetailTime(r.UpdatedAt), width, m.styles.Muted))
 	}
 	if len(r.Assignees) > 0 {
-		chips := make([]string, 0, len(r.Assignees))
+		assignees := make([]string, 0, len(r.Assignees))
 		for _, assignee := range r.Assignees {
-			chips = append(chips, m.styles.Chip.Render(m.assigneeDisplayLabel(assignee)))
+			assignees = append(assignees, m.assigneeDisplayLabel(assignee))
 		}
-		lines = append(lines, "", m.styles.Heading.Render("Assignees"), strings.Join(chips, " "))
+		lines = append(lines, "", m.styles.Heading.Render("Assignees"))
+		lines = append(lines, detailChipLines(assignees, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if len(r.Labels) > 0 {
-		chips := make([]string, 0, len(r.Labels))
-		for _, l := range r.Labels {
-			chips = append(chips, m.styles.Chip.Render(l))
-		}
-		lines = append(lines, "", m.styles.Heading.Render("Labels"), strings.Join(chips, " "))
+		lines = append(lines, "", m.styles.Heading.Render("Labels"))
+		lines = append(lines, detailChipLines(r.Labels, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if len(r.DependsOn) > 0 {
 		dependencies := make([]string, 0, len(r.DependsOn))
@@ -2477,9 +2476,12 @@ func (m Model) renderDetails(width, height int) string {
 			if item := m.findWorkItem(dependencyID); item != nil {
 				dependency = detailReference(item.Title, item.ID)
 			}
-			dependencies = append(dependencies, m.styles.Chip.Render(dependency))
+			dependencies = append(dependencies, dependency)
 		}
-		lines = append(lines, "", m.styles.Heading.Render("Depends on"), strings.Join(dependencies, " "))
+		lines = append(lines, "", m.styles.Heading.Render("Depends on"))
+		lines = append(lines, detailChipLines(dependencies, width, func(value string) string {
+			return m.styles.Chip.Render(value)
+		})...)
 	}
 	if r.RemoteRef != "" {
 		label := "↗ " + r.RemoteRef
@@ -2518,6 +2520,39 @@ func detailReference(title, id string) string {
 		return title
 	}
 	return fmt.Sprintf("%s (%s)", title, id)
+}
+
+func detailChipLines(values []string, width int, render func(string) string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	width = max(4, width)
+	lines := make([]string, 0, len(values))
+	current := ""
+	for _, value := range values {
+		value = truncate(value, max(1, width-4))
+		chip := render(value)
+		if current != "" && lipgloss.Width(current)+1+lipgloss.Width(chip) > width {
+			lines = append(lines, current)
+			current = chip
+			continue
+		}
+		if current == "" {
+			current = chip
+		} else {
+			current += " " + chip
+		}
+	}
+	if current != "" {
+		lines = append(lines, current)
+	}
+	return lines
+}
+
+func detailFieldLine(label, value string, width int, style lipgloss.Style) string {
+	prefix := style.Render(label)
+	available := max(1, width-lipgloss.Width(prefix))
+	return prefix + truncate(value, available)
 }
 
 func formatDetailTime(value time.Time) string {
@@ -2697,13 +2732,6 @@ func (m Model) renderFooter(width int) string {
 		chunks = append(chunks, m.styles.FooterKey.Render(p[0])+" "+m.styles.FooterText.Render(p[1]))
 	}
 	return truncateANSI(strings.Join(chunks, "   "), width)
-}
-
-func (m Model) stateBadge(state string) string {
-	if strings.EqualFold(state, "closed") {
-		return m.styles.Closed.Inline(true).Render("CLOSED")
-	}
-	return m.styles.Open.Inline(true).Render("OPEN")
 }
 
 func (m *Model) rebuildRows() {
@@ -2896,7 +2924,7 @@ func (m Model) syncRows() []row {
 		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState}
 		if item := m.findWorkItem(c.ID); item != nil {
 			base := m.workItemRow(item, 0, false, false)
-			r.Path, r.Description, r.State, r.Status = base.Path, base.Description, base.State, base.Status
+			r.Path, r.Description, r.State, r.Status, r.Weight = base.Path, base.Description, base.State, base.Status, base.Weight
 			r.Project, r.Parent, r.Milestone, r.Template = base.Project, base.Parent, base.Milestone, base.Template
 			r.Labels, r.Assignees, r.DependsOn = base.Labels, base.Assignees, base.DependsOn
 			r.CreatedAt, r.UpdatedAt = base.CreatedAt, base.UpdatedAt
@@ -3177,7 +3205,7 @@ func (m Model) workItemRow(item *domain.WorkItem, depth int, expandable, expande
 		ID: item.ID, Kind: item.Kind, Title: item.Title, Depth: depth,
 		Expandable: expandable, Expanded: expanded,
 		Path: item.Path, Description: item.Description, State: item.State,
-		Status: item.Status, Project: item.Project, Parent: item.Parent,
+		Status: item.Status, Weight: item.Weight, Project: item.Project, Parent: item.Parent,
 		Milestone: item.Milestone, Template: item.Template,
 		Labels: item.Labels, Assignees: item.Assignees, DependsOn: item.DependsOn,
 		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,

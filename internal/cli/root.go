@@ -227,6 +227,7 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 }
 func newCreateCmd(kind domain.Kind) *cobra.Command {
 	var title, project, parent, milestone, tmpl, desc, status string
+	var weight int
 	var labels []string
 	var edit bool
 	c := &cobra.Command{Use: "create", RunE: func(cmd *cobra.Command, args []string) error {
@@ -237,7 +238,11 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 		if title == "" {
 			return fmt.Errorf("--title is required")
 		}
-		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Milestone: milestone, Template: tmpl, Description: desc, Labels: labels})
+		var weightValue *int
+		if cmd.Flags().Changed("weight") {
+			weightValue = &weight
+		}
+		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Milestone: milestone, Template: tmpl, Description: desc, Status: status, Weight: weightValue, Labels: labels})
 		if err != nil {
 			return err
 		}
@@ -258,6 +263,7 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 	c.Flags().StringVar(&project, "project", "", "project ID or name (required for issues; not allowed for epics)")
 	c.Flags().StringVar(&parent, "parent", "", "local parent ID or slug")
 	c.Flags().StringVar(&milestone, "milestone", "", "global milestone ID, slug, or exact title")
+	c.Flags().IntVar(&weight, "weight", 0, "weight (zero or greater)")
 	if kind == domain.KindIssue {
 		c.Flags().StringVar(&status, "status", "To do", "work item status, for example To do or In progress")
 	}
@@ -331,7 +337,11 @@ func newShowCmd(kind domain.Kind) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("ID: %s\nTitle: %s\nState: %s\nPath: %s\n\n%s\n", i.ID, i.Title, i.State, i.Path, i.Description)
+		fmt.Printf("ID: %s\nTitle: %s\nState: %s\n", i.ID, i.Title, i.State)
+		if i.Weight != nil {
+			fmt.Printf("Weight: %d\n", *i.Weight)
+		}
+		fmt.Printf("Path: %s\n\n%s\n", i.Path, i.Description)
 		return nil
 	}}
 }

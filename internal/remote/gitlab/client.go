@@ -69,6 +69,7 @@ type WorkItem struct {
 	State           string
 	StatusID        string
 	Status          string
+	Weight          *int
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	WebURL          string
@@ -415,6 +416,7 @@ const workItemGraphQLFields = `
           ... on WorkItemWidgetHierarchy { parent { id } children { nodes { id } } }
           ... on WorkItemWidgetMilestone { milestone { id title } }
           ... on WorkItemWidgetStatus { status { id name } }
+          ... on WorkItemWidgetWeight { weight }
         }`
 
 func buildWorkItemBatchQuery(ids []string, fields string) (string, map[string]any) {
@@ -651,6 +653,7 @@ type gqlWorkItem struct {
 		} `json:"children"`
 		Milestone *struct{ ID, Title string } `json:"milestone"`
 		Status    *struct{ ID, Name string }  `json:"status"`
+		Weight    *int                        `json:"weight"`
 	} `json:"widgets"`
 }
 
@@ -696,6 +699,10 @@ func convertWorkItem(raw *gqlWorkItem) WorkItem {
 		if w.Status != nil {
 			wi.StatusID = w.Status.ID
 			wi.Status = w.Status.Name
+		}
+		if w.Weight != nil {
+			weight := *w.Weight
+			wi.Weight = &weight
 		}
 	}
 	sort.Strings(wi.Labels)
@@ -784,6 +791,9 @@ func buildWorkItemCreateInput(in CreateInput) map[string]any {
 	if in.MilestoneID != "" {
 		input["milestoneWidget"] = map[string]any{"milestoneId": in.MilestoneID}
 	}
+	if in.Item.Weight != nil {
+		input["weightWidget"] = map[string]any{"weight": *in.Item.Weight}
+	}
 	return input
 }
 
@@ -823,6 +833,8 @@ type UpdateInput struct {
 	StateEvent  string
 	MilestoneID *string
 	StatusID    *string
+	Weight      *int
+	SetWeight   bool
 }
 
 func buildWorkItemUpdateInput(remoteID string, in UpdateInput) map[string]any {
@@ -863,6 +875,13 @@ func buildWorkItemUpdateInput(remoteID string, in UpdateInput) map[string]any {
 		} else {
 			input["milestoneWidget"] = map[string]any{"milestoneId": *in.MilestoneID}
 		}
+	}
+	if in.SetWeight {
+		var weight any
+		if in.Weight != nil {
+			weight = *in.Weight
+		}
+		input["weightWidget"] = map[string]any{"weight": weight}
 	}
 	return input
 }

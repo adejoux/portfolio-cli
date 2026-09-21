@@ -27,8 +27,8 @@ func TestSelectedRowKeepsStatusOnSameLine(t *testing.T) {
 	if strings.Count(out, "\n") != 0 {
 		t.Fatalf("selected row wrapped: %q", out)
 	}
-	if !strings.Contains(out, "myepic") || !strings.Contains(out, "OPEN") {
-		t.Fatalf("expected title and OPEN on same row: %q", out)
+	if !strings.Contains(out, "myepic") || strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
+		t.Fatalf("expected title without textual status on same row: %q", out)
 	}
 	if got := lipgloss.Width(out); got > width {
 		t.Fatalf("row width %d exceeds %d: %q", got, width, out)

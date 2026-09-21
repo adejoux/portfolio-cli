@@ -105,3 +105,38 @@ func TestSlugForRename(t *testing.T) {
 		t.Fatalf("unexpected slug: %s", got)
 	}
 }
+
+func TestCreateAndClearWorkItemWeight(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Storage.Root = root
+	cfg.Templates.EpicDefault = ""
+	svc := New(markdown.New(cfg), markdown.NewProjectRepository(cfg), tpl.New(cfg))
+
+	weight := 8
+	item, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Weighted epic", Weight: &weight})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Weight == nil || *item.Weight != 8 {
+		t.Fatalf("weight=%v", item.Weight)
+	}
+
+	item, err = svc.UpdateWorkItem(domain.KindEpic, item.ID, UpdateWorkItemInput{WeightSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Weight != nil {
+		t.Fatalf("weight was not cleared: %v", item.Weight)
+	}
+}
+
+func TestCreateRejectsNegativeWeight(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.Root = t.TempDir()
+	svc := New(markdown.New(cfg), markdown.NewProjectRepository(cfg), tpl.New(cfg))
+	weight := -1
+	if _, err := svc.Create(CreateInput{Kind: domain.KindEpic, Title: "Invalid", Weight: &weight}); err == nil {
+		t.Fatal("expected negative weight to be rejected")
+	}
+}

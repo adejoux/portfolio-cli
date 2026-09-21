@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/example/portfolio-cli/internal/domain"
@@ -15,22 +16,45 @@ type CreateWorkItemRequest struct {
 	Template    string   `json:"template,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Status      string   `json:"status,omitempty"`
+	Weight      *int     `json:"weight,omitempty"`
 	Labels      []string `json:"labels,omitempty"`
 	Assignees   []string `json:"assignees,omitempty"`
 	DependsOn   []string `json:"dependsOn,omitempty"`
 }
 
 type PatchWorkItemRequest struct {
-	Title       *string   `json:"title,omitempty"`
-	Project     *string   `json:"project,omitempty"`
-	Parent      *string   `json:"parent,omitempty"`
-	Milestone   *string   `json:"milestone,omitempty"`
-	Description *string   `json:"description,omitempty"`
-	State       *string   `json:"state,omitempty"`
-	Status      *string   `json:"status,omitempty"`
-	Labels      *[]string `json:"labels,omitempty"`
-	Assignees   *[]string `json:"assignees,omitempty"`
-	DependsOn   *[]string `json:"dependsOn,omitempty"`
+	Title       *string     `json:"title,omitempty"`
+	Project     *string     `json:"project,omitempty"`
+	Parent      *string     `json:"parent,omitempty"`
+	Milestone   *string     `json:"milestone,omitempty"`
+	Description *string     `json:"description,omitempty"`
+	State       *string     `json:"state,omitempty"`
+	Status      *string     `json:"status,omitempty"`
+	Weight      OptionalInt `json:"weight"`
+	Labels      *[]string   `json:"labels,omitempty"`
+	Assignees   *[]string   `json:"assignees,omitempty"`
+	DependsOn   *[]string   `json:"dependsOn,omitempty"`
+}
+
+// OptionalInt preserves the distinction between an omitted property and an
+// explicit JSON null, which clears a work item's weight.
+type OptionalInt struct {
+	Value *int
+	Set   bool
+}
+
+func (o *OptionalInt) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var value int
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	o.Value = &value
+	return nil
 }
 
 type CreateProjectRequest struct {

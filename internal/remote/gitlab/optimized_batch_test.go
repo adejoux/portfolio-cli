@@ -24,6 +24,9 @@ func TestSummaryBatchOmitsExpensiveWidgets(t *testing.T) {
 }
 
 func TestDetailBatchUsesSmallProactiveChunk(t *testing.T) {
+	if !strings.Contains(workItemGraphQLFields, "WorkItemWidgetWeight") {
+		t.Fatal("detail query should include weight")
+	}
 	if workItemDetailBatchMaxItems > 4 {
 		t.Fatalf("detail batch max = %d, want <= 4 for low GraphQL complexity", workItemDetailBatchMaxItems)
 	}

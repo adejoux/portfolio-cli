@@ -65,12 +65,16 @@ type CreateInput struct {
 	Kind                                                     domain.Kind
 	Title, Project, Parent, Milestone, Template, Description string
 	Status                                                   string
+	Weight                                                   *int
 	Labels                                                   []string
 	Assignees                                                []string
 	DependsOn                                                []string
 }
 
 func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
+	if err := validateWeight(in.Weight); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	templateName := in.Template
 
@@ -101,7 +105,7 @@ func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 		ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title,
 		Project: in.Project, Parent: in.Parent, Milestone: in.Milestone,
 		Template: templateName, Labels: in.Labels, Assignees: in.Assignees,
-		DependsOn: in.DependsOn, State: "open", CreatedAt: now, UpdatedAt: now,
+		DependsOn: in.DependsOn, Weight: cloneInt(in.Weight), State: "open", CreatedAt: now, UpdatedAt: now,
 		Description: in.Description,
 	}
 	if in.Kind == domain.KindIssue {
@@ -160,6 +164,8 @@ type UpdateWorkItemInput struct {
 	Description *string
 	State       *string
 	Status      *string
+	Weight      *int
+	WeightSet   bool
 	Labels      *[]string
 	Assignees   *[]string
 	DependsOn   *[]string
@@ -223,6 +229,12 @@ func (s *Service) UpdateWorkItem(kind domain.Kind, ref string, in UpdateWorkItem
 		}
 		item.Status = strings.TrimSpace(*in.Status)
 	}
+	if in.WeightSet {
+		if err := validateWeight(in.Weight); err != nil {
+			return nil, err
+		}
+		item.Weight = cloneInt(in.Weight)
+	}
 	if in.Labels != nil {
 		item.Labels = append([]string(nil), (*in.Labels)...)
 	}
@@ -238,6 +250,21 @@ func (s *Service) UpdateWorkItem(kind domain.Kind, ref string, in UpdateWorkItem
 		return nil, err
 	}
 	return item, nil
+}
+
+func validateWeight(weight *int) error {
+	if weight != nil && *weight < 0 {
+		return errors.New("weight must be zero or greater")
+	}
+	return nil
+}
+
+func cloneInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
 }
 
 type CreateProjectInput struct {

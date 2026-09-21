@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,11 +27,11 @@ func workItemStates(item *domain.WorkItem, remote gitlabremote.WorkItem, index *
 		remoteMilestone = remote.MilestoneID
 	}
 	local := ItemState{
-		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Project: item.Project,
+		Title: item.Title, Description: normalizeManagedDescription(item.Description), State: strings.ToLower(item.State), Status: item.Status, Weight: item.Weight, Project: item.Project,
 		Parent: localParent, Milestone: localMilestone, Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees),
 	}
 	remoteState := ItemState{
-		Title: remote.Title, Description: normalizeManagedDescription(remote.Description), State: strings.ToLower(remote.State), Status: remote.Status, Project: remote.NamespacePath,
+		Title: remote.Title, Description: normalizeManagedDescription(remote.Description), State: strings.ToLower(remote.State), Status: remote.Status, Weight: remote.Weight, Project: remote.NamespacePath,
 		Parent: remoteParent, Milestone: remoteMilestone, Labels: sortedCopy(remote.Labels), Assignees: sortedCopy(remote.Assignees),
 	}
 	return local, remoteState
@@ -55,6 +56,7 @@ func DiffStates(local, remote ItemState, kind domain.Kind) []FieldDiff {
 		add("status", local.Status, remote.Status)
 	}
 	if kind != domain.KindMilestone {
+		add("weight", formatWeight(local.Weight), formatWeight(remote.Weight))
 		add("parent", local.Parent, remote.Parent)
 		add("milestone", local.Milestone, remote.Milestone)
 		add("labels", strings.Join(local.Labels, ", "), strings.Join(remote.Labels, ", "))
@@ -121,6 +123,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 		Description string
 		State       string
 		Status      string
+		Weight      *int
 		ParentID    string
 		MilestoneID string
 		Labels      []string
@@ -130,6 +133,7 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 		Description: normalizeManagedDescription(item.Description),
 		State:       strings.ToLower(item.State),
 		Status:      item.Status,
+		Weight:      item.Weight,
 		ParentID:    item.ParentID,
 		MilestoneID: item.MilestoneID,
 		Labels:      labels,
@@ -138,6 +142,13 @@ func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 	b, _ := json.Marshal(managed)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func formatWeight(weight *int) string {
+	if weight == nil {
+		return ""
+	}
+	return strconv.Itoa(*weight)
 }
 
 func RemoteMilestoneChecksum(item gitlabremote.Milestone) string {
