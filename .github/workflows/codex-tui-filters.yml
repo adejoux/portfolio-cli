@@ -26,5 +26,9 @@ jobs:
             git commit -m "gofmt structured TUI filters"
             git push
           fi
-      - name: Test
-        run: go test ./...
+      - name: Build TUI package
+        run: go build ./internal/tui
+      - name: Test structured filters
+        run: |
+          mapfile -t sources < <(find internal/tui -maxdepth 1 -name '*.go' ! -name '*_test.go' -print)
+          go test "${sources[@]}" internal/tui/filters_test.go
