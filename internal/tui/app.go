@@ -2159,7 +2159,7 @@ func (m Model) renderRows(width, height int) string {
 	lines := make([]string, 0, end-start)
 
 	const (
-		selectionGutter  = 2
+		selectionGutter   = 2
 		rightSafetyMargin = 3
 	)
 	contentWidth := max(1, width-selectionGutter-rightSafetyMargin)
