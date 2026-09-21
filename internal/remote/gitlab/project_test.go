@@ -9,8 +9,8 @@ import (
 
 func TestGetProjectByFullPath(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v4/projects/group%2Fsubgroup%2Fapi" {
-			t.Fatalf("unexpected path %q", r.URL.Path)
+		if r.URL.EscapedPath() != "/api/v4/projects/group%2Fsubgroup%2Fapi" {
+			t.Fatalf("unexpected escaped path %q", r.URL.EscapedPath())
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{

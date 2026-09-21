@@ -2158,8 +2158,11 @@ func (m Model) renderRows(width, height int) string {
 	end := min(len(m.rows), start+height)
 	lines := make([]string, 0, end-start)
 
-	const selectionGutter = 2
-	contentWidth := max(1, width-selectionGutter)
+	const (
+		selectionGutter  = 2
+		rightSafetyMargin = 3
+	)
+	contentWidth := max(1, width-selectionGutter-rightSafetyMargin)
 	showStatus := m.canShowStatusForAllRows(contentWidth)
 
 	for i := start; i < end; i++ {
@@ -2205,6 +2208,7 @@ func (m Model) renderRows(width, height int) string {
 		if i == m.cursor {
 			full = m.styles.SelectedBackground.Inline(true).Render(full)
 		}
+		full += strings.Repeat(" ", rightSafetyMargin)
 		lines = append(lines, full)
 	}
 	return strings.Join(lines, "\n")
