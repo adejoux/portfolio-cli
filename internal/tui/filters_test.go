@@ -3,8 +3,40 @@ package tui
 import (
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/example/portfolio-cli/internal/domain"
 )
+
+func TestFilterPanelCanBeClosed(t *testing.T) {
+	tests := []struct {
+		name string
+		key  rune
+	}{
+		{name: "cancel", key: tea.KeyEscape},
+		{name: "apply", key: tea.KeyEnter},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Model{
+				page:        PageIssues,
+				filters:     FilterSet{},
+				filterPanel: &filterPanel{Draft: FilterSet{FilterByState: []string{"open"}}},
+			}
+			updated, _ := m.handleKey(tea.KeyPressMsg{Code: tt.key})
+			got := updated.(Model)
+			if got.filterPanel != nil {
+				t.Fatal("filter panel remained open")
+			}
+			if tt.name == "apply" && !got.filters.Has(FilterByState, "open") {
+				t.Fatalf("applied filters = %#v", got.filters)
+			}
+			if tt.name == "cancel" && got.filters.Active() {
+				t.Fatalf("cancel changed filters to %#v", got.filters)
+			}
+		})
+	}
+}
 
 func TestStructuredFiltersUseANDForLabelsAndORForOtherFacets(t *testing.T) {
 	m := Model{
