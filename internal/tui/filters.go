@@ -460,6 +460,7 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.filterPanel = nil
 		m.status = "Filters unchanged"
+		return m, nil
 	case "enter":
 		m.filters = panel.Draft.Clone()
 		m.filterPanel = nil
@@ -470,6 +471,7 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.status = "Filters cleared"
 		}
+		return m, nil
 	case "h", "left":
 		panel.Facet = (panel.Facet - 1 + len(definitions)) % len(definitions)
 		panel.Option = 0
