@@ -24,6 +24,10 @@ const (
 	FilterRemote    FilterKey = "remote"
 	FilterAction    FilterKey = "action"
 	FilterField     FilterKey = "field"
+	FilterImported  FilterKey = "imported"
+	FilterNamespace FilterKey = "namespace"
+	FilterAge       FilterKey = "age"
+	FilterDue       FilterKey = "due"
 )
 
 const emptyFilterValue = "__none__"

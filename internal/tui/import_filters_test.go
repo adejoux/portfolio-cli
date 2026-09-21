@@ -1,0 +1,125 @@
+package tui
+
+import (
+	"testing"
+	"time"
+
+	"github.com/example/portfolio-cli/internal/domain"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+)
+
+func TestProjectImportFacetsCombineAndKeepDynamicCounts(t *testing.T) {
+	im := &projectImportModel{
+		Items: []projectImportEntry{
+			{Remote: gitlabremote.Project{Name: "API", PathWithNamespace: "group/platform/api"}},
+			{Remote: gitlabremote.Project{Name: "Worker", PathWithNamespace: "group/platform/worker"}, Imported: true},
+			{Remote: gitlabremote.Project{Name: "Web", PathWithNamespace: "group/product/web"}},
+		},
+		Facets: importFilterState{Filters: FilterSet{
+			FilterImported:  []string{"new"},
+			FilterNamespace: []string{"group/platform"},
+		}},
+	}
+	im.rebuild()
+	if len(im.Visible) != 1 || im.Items[im.Visible[0]].Remote.Name != "API" {
+		t.Fatalf("visible projects = %#v, want API only", im.Visible)
+	}
+
+	m := Model{projectImport: im}
+	options := m.importFilterOptions(importFilterProjects, FilterImported, im.Facets.Filters)
+	counts := map[string]int{}
+	for _, option := range options {
+		counts[option.Value] = option.Count
+	}
+	if counts["new"] != 1 || counts["imported"] != 1 {
+		t.Fatalf("import-state counts = %#v, want one new and one imported in namespace", counts)
+	}
+}
+
+func TestIssueImportFacetsPreserveHiddenSelections(t *testing.T) {
+	now := time.Now()
+	im := &workItemImportModel{
+		Kind: domain.KindIssue,
+		Items: []workItemImportEntry{
+			{Kind: domain.KindIssue, ProjectID: "api", Project: "API", ProjectPath: "group/platform/api", IID: "1", Title: "Open", State: "opened", CreatedAt: now.Add(-24 * time.Hour)},
+			{Kind: domain.KindIssue, ProjectID: "api", Project: "API", ProjectPath: "group/platform/api", IID: "2", Title: "Closed", State: "closed", CreatedAt: now.Add(-40 * 24 * time.Hour)},
+		},
+		Selected: map[string]bool{"api:2": true},
+		Facets: importFilterState{Filters: FilterSet{
+			FilterByState: []string{"opened"},
+			FilterAge:     []string{"last-7-days"},
+		}},
+	}
+	im.rebuild()
+	if len(im.Visible) != 1 || im.Items[im.Visible[0]].IID != "1" {
+		t.Fatalf("visible issues = %#v, want issue 1 only", im.Visible)
+	}
+	if im.selectedCount() != 1 || im.selectedVisibleCount() != 0 {
+		t.Fatalf("selection counts = %d total, %d visible", im.selectedCount(), im.selectedVisibleCount())
+	}
+}
+
+func TestMilestoneImportFacetsIncludeImportedAndDueBuckets(t *testing.T) {
+	now := time.Now().UTC()
+	tomorrow := now.Add(24 * time.Hour).Format("2006-01-02")
+	overdue := now.Add(-24 * time.Hour).Format("2006-01-02")
+	im := &milestoneImportModel{
+		Items: []milestoneImportEntry{
+			{Remote: gitlabremote.Milestone{IID: 1, Title: "Next", State: "active", DueDate: tomorrow}},
+			{Remote: gitlabremote.Milestone{IID: 2, Title: "Old", State: "closed", DueDate: overdue}, Imported: true},
+		},
+		Facets: importFilterState{Filters: FilterSet{
+			FilterImported: []string{"imported"},
+			FilterDue:      []string{"overdue"},
+		}},
+	}
+	im.rebuild()
+	if len(im.Visible) != 1 || im.Items[im.Visible[0]].Remote.IID != 2 {
+		t.Fatalf("visible milestones = %#v, want imported overdue milestone", im.Visible)
+	}
+}
+
+func TestImportFilterAutoPaginationStopsAfterBudget(t *testing.T) {
+	im := &workItemImportModel{
+		Kind:              domain.KindIssue,
+		Items:             []workItemImportEntry{{Kind: domain.KindIssue, ProjectID: "api", IID: "1", State: "closed"}},
+		HasNextPage:       true,
+		EndCursor:         "2",
+		AutoLoadRemaining: 1,
+		Facets: importFilterState{Filters: FilterSet{
+			FilterByState: []string{"opened"},
+		}},
+	}
+	im.rebuild()
+	m := Model{workItemImport: im}
+
+	updatedModel, cmd := m.Update(workItemImportListMsg{
+		kind:        domain.KindIssue,
+		appendPage:  true,
+		items:       []workItemImportEntry{{Kind: domain.KindIssue, ProjectID: "api", IID: "2", State: "closed"}},
+		hasNextPage: true,
+		endCursor:   "3",
+	})
+	updated := updatedModel.(Model)
+	if cmd == nil || !updated.workItemImport.LoadingMore {
+		t.Fatal("expected another page to be scheduled while the auto-load budget remains")
+	}
+	if updated.workItemImport.AutoLoadRemaining != 0 {
+		t.Fatalf("auto-load budget = %d, want 0", updated.workItemImport.AutoLoadRemaining)
+	}
+}
+
+func TestImportFiltersPersistIndependentlyByImporter(t *testing.T) {
+	m := Model{importFilters: map[importFilterKind]FilterSet{}}
+	m.rememberImportFilters(importFilterIssues, FilterSet{FilterByState: []string{"opened"}})
+	m.rememberImportFilters(importFilterProjects, FilterSet{FilterNamespace: []string{"group/platform"}})
+
+	issues := m.savedImportFilters(importFilterIssues)
+	projects := m.savedImportFilters(importFilterProjects)
+	if !issues.Has(FilterByState, "opened") || projects.Has(FilterByState, "opened") {
+		t.Fatalf("import filters leaked between importers: issues=%#v projects=%#v", issues, projects)
+	}
+	if !projects.Has(FilterNamespace, "group/platform") {
+		t.Fatalf("project filters were not restored: %#v", projects)
+	}
+}
