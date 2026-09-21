@@ -36,8 +36,8 @@ func TestListRowFitsExactContentWidth(t *testing.T) {
 	const innerWidth = 70
 	out := m.renderRows(innerWidth, 5)
 
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("row wrapped: %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("row should use exactly two lines: %q", out)
 	}
 	if !strings.Contains(out, "myepic") {
 		t.Fatalf("title missing: %q", out)

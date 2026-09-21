@@ -23,8 +23,8 @@ func TestStatusBadgeAndRowRemainSingleLine(t *testing.T) {
 	const width = 58
 	out := m.renderRows(width, 5)
 
-	if strings.Count(out, "\n") != 0 {
-		t.Fatalf("row contains a newline: %q", out)
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("row should use exactly two lines: %q", out)
 	}
 	if strings.Contains(out, "OPEN") || strings.Contains(out, "CLOSED") {
 		t.Fatalf("textual status should not be rendered: %q", out)
@@ -34,7 +34,7 @@ func TestStatusBadgeAndRowRemainSingleLine(t *testing.T) {
 	}
 }
 
-func TestRowsKeepSafetyMarginAfterStatus(t *testing.T) {
+func TestRowsFillAvailableWidth(t *testing.T) {
 	m := Model{
 		theme: themeByName("dark"),
 		rows: []row{{
@@ -43,7 +43,9 @@ func TestRowsKeepSafetyMarginAfterStatus(t *testing.T) {
 	}
 	m.styles = stylesFor(m.theme)
 	out := m.renderRows(80, 5)
-	if !strings.HasSuffix(out, "   ") {
-		t.Fatalf("expected three-cell right safety margin: %q", out)
+	for _, line := range strings.Split(out, "\n") {
+		if got := lipgloss.Width(line); got != 80 {
+			t.Fatalf("line width=%d, want 80: %q", got, line)
+		}
 	}
 }
