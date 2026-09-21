@@ -239,7 +239,7 @@ func newCreateCmd(kind domain.Kind) *cobra.Command {
 			return fmt.Errorf("--title is required")
 		}
 		var weightValue *int
-		if c.Flags().Changed("weight") {
+		if cmd.Flags().Changed("weight") {
 			weightValue = &weight
 		}
 		item, err := svc.Create(service.CreateInput{Kind: kind, Title: title, Project: project, Parent: parent, Milestone: milestone, Template: tmpl, Description: desc, Status: status, Weight: weightValue, Labels: labels})
