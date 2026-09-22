@@ -183,30 +183,62 @@ func importItemMatchesFilters(filters FilterSet, except FilterKey, values func(F
 }
 
 func projectImportMatchesQuery(entry projectImportEntry, query string) bool {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return true
-	}
-	haystack := strings.ToLower(strings.Join([]string{entry.Remote.Name, entry.Remote.Path, entry.Remote.PathWithNamespace}, " "))
-	return strings.Contains(haystack, query) || fuzzyContains(haystack, query)
+	_, matched := projectImportSearchScore(entry, query)
+	return matched
+}
+
+func projectImportSearchScore(entry projectImportEntry, query string) (int, bool) {
+	return fuzzyScoreFields(query,
+		fuzzyField{Value: entry.Remote.Name, Weight: 3},
+		fuzzyField{Value: entry.Remote.Path, Weight: 2},
+		fuzzyField{Value: entry.Remote.PathWithNamespace, Weight: 2},
+	)
 }
 
 func workItemImportMatchesQuery(entry workItemImportEntry, query string) bool {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return true
-	}
-	haystack := strings.ToLower(strings.Join([]string{entry.IID, entry.Title, entry.State, entry.Project, entry.ProjectID, entry.ProjectPath}, " "))
-	return strings.Contains(haystack, query) || fuzzyContains(haystack, query)
+	_, matched := workItemImportSearchScore(entry, query)
+	return matched
+}
+
+func workItemImportSearchScore(entry workItemImportEntry, query string) (int, bool) {
+	return fuzzyScoreFields(query,
+		fuzzyField{Value: entry.Title, Weight: 3},
+		fuzzyField{Value: entry.IID, Weight: 2},
+		fuzzyField{Value: entry.Project, Weight: 2},
+		fuzzyField{Value: entry.ProjectID, Weight: 2},
+		fuzzyField{Value: entry.ProjectPath, Weight: 2},
+		fuzzyField{Value: entry.State, Weight: 1},
+	)
 }
 
 func milestoneImportMatchesQuery(entry milestoneImportEntry, query string) bool {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return true
+	_, matched := milestoneImportSearchScore(entry, query)
+	return matched
+}
+
+func milestoneImportSearchScore(entry milestoneImportEntry, query string) (int, bool) {
+	return fuzzyScoreFields(query,
+		fuzzyField{Value: entry.Remote.Title, Weight: 3},
+		fuzzyField{Value: fmt.Sprint(entry.Remote.IID), Weight: 2},
+		fuzzyField{Value: entry.Remote.State, Weight: 1},
+		fuzzyField{Value: entry.Remote.DueDate, Weight: 1},
+	)
+}
+
+func projectImportUpdatedAt(entry projectImportEntry) time.Time {
+	return entry.Remote.LastActivityAt
+}
+
+func workItemImportUpdatedAt(entry workItemImportEntry) time.Time {
+	if !entry.UpdatedAt.IsZero() {
+		return entry.UpdatedAt
 	}
-	haystack := strings.ToLower(strings.Join([]string{entry.Remote.Title, fmt.Sprint(entry.Remote.IID), entry.Remote.State, entry.Remote.DueDate}, " "))
-	return strings.Contains(haystack, query)
+	return entry.CreatedAt
+}
+
+func milestoneImportUpdatedAt(entry milestoneImportEntry) time.Time {
+	updated, _ := time.Parse(time.RFC3339, entry.Remote.UpdatedAt)
+	return updated
 }
 
 func (m Model) activeImportFilterState() (*importFilterState, importFilterKind) {

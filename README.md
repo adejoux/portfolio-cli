@@ -610,6 +610,7 @@ h/l             collapse / expand
 esc             clear search
 ctrl+d / ctrl+u scroll the detail pane
 e               open the selected Markdown/YAML file in $VISUAL/$EDITOR
+o               open the selected item in the configured web browser
 R               reload local files
 s               build the remote GitLab sync plan
 S               apply synchronization
@@ -669,6 +670,7 @@ Navigation and actions:
 - `Esc`: return to the list in narrow terminals
 - `/`: filter/search
 - `e`: edit the selected local Markdown file in `$VISUAL` / `$EDITOR`
+- `o`: open the selected item in the configured web browser
 - `Ctrl+D` / `Ctrl+U`: scroll details
 - `s`: refresh the GitLab sync plan
 - `Enter` / `d` in Sync: open a full local/GitLab field diff for the selected change
@@ -990,11 +992,20 @@ The TUI now separates hierarchy browsing from day-to-day work-item management:
 - **Epics** shows only the epic hierarchy. `n` always creates an epic.
   `Enter` on an epic opens **Issues** scoped to that epic, including issues
   belonging to descendant epics.
-- **Issues** is a flat operational list sorted by project then title. `n`
+- **Issues** is a flat operational list sorted by last modification (newest
+  first), then title. `n`
   always creates an issue. When opened from an epic, the generic Epic filter is
   selected automatically and includes issues belonging to descendant epics.
 - Each regular view remembers its cursor, search query, structured filters and
   detail scroll offset when switching tabs.
+
+Without an active search, lists and import browsers use `UpdatedAt` descending
+with a title fallback. Boards keep their status columns and apply the same date
+ordering inside each column; Sync keeps action priority and orders items by
+modification date inside each priority. When `/` is active, fuzzy relevance
+takes precedence and modification date breaks ties. Hierarchical Portfolio and
+Epic views preserve their parent/child structure while applying the date order
+to siblings.
 
 The existing Milestones, Projects, Sync and Milestone Board behavior is kept,
 but their numeric shortcuts move to 4, 5, 6 and 7 respectively.
@@ -1262,9 +1273,19 @@ Labels     backend, sec█
 
 `Up/Down` changes the highlighted suggestion. `Tab` or `Enter` accepts it.
 Normal Bubbles text editing, cursor movement and terminal paste remain active.
-Suggestions are prefix-ranked first, then substring/fuzzy matches, limited to
-six entries, deduplicated case-insensitively, and values already present earlier
-in the field are excluded.
+Suggestions use the same scored fuzzy matcher as TUI lists, pickers, boards and
+GitLab import browsers. Exact values and prefixes rank first, followed by
+contiguous substrings. Consecutive characters receive a quadratic bonus, while
+gaps and late starts are penalized; title/label fields also weigh more than IDs
+and descriptive metadata. Multi-word queries require every token but allow the
+tokens to match different fields. Suggestions remain limited to six entries,
+deduplicated case-insensitively, and values already present earlier in the field
+are excluded.
+
+Flat issue/sync lists are reordered by relevance while search is active. The
+Portfolio, Epic, Project and Milestone trees preserve their hierarchy and
+ancestor context. Boards preserve status columns and rank matches only inside
+each column.
 
 
 ### GitLab status widget schema compatibility
@@ -1293,11 +1314,12 @@ From **Epics**, press `i` to load the 30 newest epics directly in the configured
 are namespace-local and the importer resolves the selected IID against the
 configured group.
 
-The browser shows the GitLab reference, creation date, project for issues,
-title, and a `✓` marker when the object is already linked locally. `Enter`
-imports a new object or refreshes an already imported one from GitLab. `/`
-filters by title, IID, state or project. Epic import is recursive by default;
-`c` toggles descendant import before pressing `Enter`.
+The browser shows the GitLab reference, open/closed state, creation date,
+project for issues, title, and a `✓` marker when the object is already linked
+locally. `Space` selects issues or epics and `a` selects all visible rows;
+`Enter` imports or refreshes the whole selection. `/` filters by title, IID,
+state or project. Epic import is recursive by default; `c` toggles descendant
+import before pressing `Enter`.
 
 The list uses lightweight REST summary endpoints only for discovery. The
 selected issue or epic is still imported through the existing Work Item GraphQL
@@ -1309,7 +1331,7 @@ centralized.
 
 Recent issue/epic discovery is now performed with one lightweight group-level
 GraphQL Work Item query instead of one REST request per mapped project. The
-query requests only `id`, `iid`, `title`, `state`, `createdAt`,
+query requests only `id`, `iid`, `title`, `state`, `createdAt`, `updatedAt`,
 `workItemType.name`, and `namespace.fullPath`, with `CREATED_DESC` ordering.
 
 Issues returned for projects outside the local portfolio are discarded by
@@ -1648,21 +1670,21 @@ A dependency-free prebuilt fallback UI is committed under
 frontend toolchain is not installed.
 
 
-### Multi-select issue import
+### Multi-select issue and epic import
 
-The TUI issue import browser supports importing several GitLab issues in one
-operation:
+The TUI issue and epic import browsers support importing several GitLab work
+items in one operation:
 
 ```text
-Space   select/deselect current issue
-a       select/deselect all currently visible issues
-Enter   import/refresh all selected issues
+Space   select/deselect current issue or epic
+a       select/deselect all currently visible items
+Enter   import/refresh all selected items
 /       filter/search
 ```
 
-Selections are keyed by `project + IID`, so two projects may safely contain the
-same issue IID. Selection survives search filters and progressive pagination.
-If no issue is selected, `Enter` keeps the previous single-item import behavior.
+Selections are keyed by `project + IID` for issues and by IID for epics.
+Selection survives search filters and progressive pagination. If no item is
+selected, `Enter` keeps the previous single-item import behavior.
 
 Batch imports run sequentially through one GitLab client/importer instance.
 Already imported rows are refreshed (`Update=true`); new rows are imported.

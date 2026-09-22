@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/example/portfolio-cli/internal/domain"
 )
@@ -117,6 +118,7 @@ type filterDefinition struct {
 type filterOption struct {
 	Value string
 	Label string
+	Alias string
 	Count int
 }
 
@@ -177,6 +179,10 @@ func (m Model) filterValueLabel(key FilterKey, value string) string {
 		if milestone := m.findMilestone(value); milestone != nil {
 			return milestone.Title
 		}
+	case FilterAssignee:
+		if name := strings.TrimSpace(m.assigneeNames[strings.ToLower(value)]); name != "" {
+			return name
+		}
 	case FilterRemote:
 		if value == "mapped" {
 			return "Mapped"
@@ -188,6 +194,41 @@ func (m Model) filterValueLabel(key FilterKey, value string) string {
 		return strings.ToUpper(value[:1]) + value[1:]
 	}
 	return value
+}
+
+func (m Model) filterValueAlias(key FilterKey, value string) string {
+	if value == emptyFilterValue {
+		return ""
+	}
+	alias := ""
+	switch key {
+	case FilterProject:
+		if project := m.findProject(value); project != nil {
+			alias = project.ID
+		}
+	case FilterEpic:
+		if epic := m.findWorkItem(value); epic != nil {
+			alias = strings.TrimSpace(epic.Slug)
+			if alias == "" {
+				alias = epic.ID
+			}
+		}
+	case FilterMilestone:
+		if milestone := m.findMilestone(value); milestone != nil {
+			alias = strings.TrimSpace(milestone.Slug)
+			if alias == "" {
+				alias = milestone.ID
+			}
+		}
+	case FilterAssignee:
+		if strings.TrimSpace(m.assigneeNames[strings.ToLower(value)]) != "" {
+			alias = "@" + strings.TrimPrefix(strings.TrimSpace(value), "@")
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(alias), strings.TrimSpace(m.filterValueLabel(key, value))) {
+		return ""
+	}
+	return alias
 }
 
 func normalizeFilterValue(value string) string {
@@ -309,12 +350,32 @@ func (m Model) rowMatchesFiltersWithModes(r row, filters FilterSet, modes Filter
 }
 
 func rowMatchesQuery(r row, query string) bool {
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return true
+	_, matched := rowSearchScore(r, query)
+	return matched
+}
+
+func rowSearchScore(r row, query string) (int, bool) {
+	fields := []fuzzyField{
+		fuzzyField{Value: r.Title, Weight: 3},
+		fuzzyField{Value: r.ID, Weight: 2},
+		fuzzyField{Value: r.RemoteRef, Weight: 2},
+		fuzzyField{Value: r.Project, Weight: 2},
+		fuzzyField{Value: r.Parent, Weight: 2},
+		fuzzyField{Value: r.Milestone, Weight: 2},
+		fuzzyField{Value: r.Status, Weight: 1},
+		fuzzyField{Value: r.State, Weight: 1},
+		fuzzyField{Value: r.Description, Weight: 1},
 	}
-	haystack := strings.ToLower(strings.Join([]string{r.Title, r.ID, r.Description, r.Project, r.Milestone, strings.Join(r.Labels, " "), strings.Join(r.Assignees, " "), strings.Join(r.Fields, " ")}, " "))
-	return strings.Contains(haystack, query)
+	for _, value := range r.Labels {
+		fields = append(fields, fuzzyField{Value: value, Weight: 2})
+	}
+	for _, value := range r.Assignees {
+		fields = append(fields, fuzzyField{Value: value, Weight: 2})
+	}
+	for _, value := range r.Fields {
+		fields = append(fields, fuzzyField{Value: value, Weight: 1})
+	}
+	return fuzzyScoreFields(query, fields...)
 }
 
 func (m Model) filterRows(rows []row, filters FilterSet, query string) []row {
@@ -323,13 +384,16 @@ func (m Model) filterRows(rows []row, filters FilterSet, query string) []row {
 	}
 	contextual := m.page == PagePortfolio || m.page == PageEpics || m.page == PageMilestones || m.page == PageProjects
 	keep := make([]bool, len(rows))
+	scores := make([]int, len(rows))
 	stack := []int{}
 	for i, r := range rows {
 		for len(stack) > r.Depth {
 			stack = stack[:len(stack)-1]
 		}
-		if m.rowMatchesFilters(r, filters, "") && rowMatchesQuery(r, query) {
+		score, queryMatch := rowSearchScore(r, query)
+		if m.rowMatchesFilters(r, filters, "") && queryMatch {
 			keep[i] = true
+			scores[i] = score
 			if contextual {
 				for _, ancestor := range stack {
 					keep[ancestor] = true
@@ -340,13 +404,42 @@ func (m Model) filterRows(rows []row, filters FilterSet, query string) []row {
 			stack = append(stack, i)
 		}
 	}
-	out := make([]row, 0, len(rows))
+	type scoredRow struct {
+		row   row
+		score int
+	}
+	matched := make([]scoredRow, 0, len(rows))
 	for i, r := range rows {
 		if keep[i] {
-			out = append(out, r)
+			matched = append(matched, scoredRow{row: r, score: scores[i]})
 		}
 	}
+	if !contextual && strings.TrimSpace(query) != "" {
+		sort.SliceStable(matched, func(i, j int) bool {
+			if matched[i].score != matched[j].score {
+				return matched[i].score > matched[j].score
+			}
+			return rowUpdatedBefore(matched[i].row, matched[j].row)
+		})
+	}
+	out := make([]row, 0, len(matched))
+	for _, match := range matched {
+		out = append(out, match.row)
+	}
 	return out
+}
+
+func rowUpdatedBefore(a, b row) bool {
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		if a.UpdatedAt.IsZero() {
+			return false
+		}
+		if b.UpdatedAt.IsZero() {
+			return true
+		}
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	return strings.ToLower(a.Title) < strings.ToLower(b.Title)
 }
 
 func (m Model) rowsForFilterOptions() []row {
@@ -399,7 +492,7 @@ func (m Model) filterOptions(key FilterKey, draft FilterSet, modes ...FilterMode
 	}
 	options := make([]filterOption, 0, len(counts))
 	for value, count := range counts {
-		options = append(options, filterOption{Value: value, Label: m.filterValueLabel(key, value), Count: count})
+		options = append(options, filterOption{Value: value, Label: m.filterValueLabel(key, value), Alias: m.filterValueAlias(key, value), Count: count})
 	}
 	sort.SliceStable(options, func(i, j int) bool {
 		if options[i].Count != options[j].Count {
@@ -544,6 +637,11 @@ func (m Model) renderFilterPanel(width, height int) string {
 			label := truncate(option.Label, labelWidth)
 			if definition.Key == FilterLabel {
 				label = truncateANSI(m.renderLabel(option.Label), labelWidth)
+			} else if option.Alias != "" {
+				aliasWidth := min(lipgloss.Width(option.Alias), max(3, labelWidth/2))
+				nameWidth := max(1, labelWidth-aliasWidth-3)
+				alias := m.styles.Muted.Render(truncate(option.Alias, aliasWidth))
+				label = padToWidth(truncate(option.Label, nameWidth), nameWidth) + m.styles.Muted.Render(" · ") + alias
 			}
 			line := mark + " " + padToWidth(label, labelWidth) + fmt.Sprintf(" %d", option.Count)
 			if i == panel.Option {

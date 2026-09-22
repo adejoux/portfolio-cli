@@ -108,14 +108,27 @@ func resolveEpic(aliases map[string][]*EpicNode, ref string) (*EpicNode, error) 
 
 func sortNodes(nodes []*EpicNode) {
 	sort.Slice(nodes, func(i, j int) bool {
-		return strings.ToLower(nodes[i].Epic.Title) < strings.ToLower(nodes[j].Epic.Title)
+		return workItemBefore(nodes[i].Epic, nodes[j].Epic)
 	})
 	for _, node := range nodes {
 		sort.Slice(node.Issues, func(i, j int) bool {
-			return strings.ToLower(node.Issues[i].Title) < strings.ToLower(node.Issues[j].Title)
+			return workItemBefore(node.Issues[i], node.Issues[j])
 		})
 		sortNodes(node.Children)
 	}
+}
+
+func workItemBefore(a, b *domain.WorkItem) bool {
+	if a.UpdatedAt != b.UpdatedAt {
+		if a.UpdatedAt.IsZero() {
+			return false
+		}
+		if b.UpdatedAt.IsZero() {
+			return true
+		}
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	return strings.ToLower(a.Title) < strings.ToLower(b.Title)
 }
 
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }

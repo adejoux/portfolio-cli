@@ -103,3 +103,23 @@ func TestBoardCardsShowResponsiveLabels(t *testing.T) {
 		t.Fatalf("board card does not show its labels: %q", got)
 	}
 }
+
+func TestBoardSearchRanksMatchesWithinEachColumn(t *testing.T) {
+	m := Model{
+		page:  PageBoard,
+		query: "plat",
+		issues: []*domain.WorkItem{
+			{ID: "scattered", Kind: domain.KindIssue, Title: "A product labels and templates", Status: "To do"},
+			{ID: "consecutive", Kind: domain.KindIssue, Title: "Z platform API", Status: "To do"},
+		},
+	}
+	for _, column := range m.boardColumns() {
+		if column.Name == "To do" {
+			if len(column.Items) != 2 || column.Items[0].ID != "consecutive" {
+				t.Fatalf("ranked board items = %#v", column.Items)
+			}
+			return
+		}
+	}
+	t.Fatal("To do column not found")
+}

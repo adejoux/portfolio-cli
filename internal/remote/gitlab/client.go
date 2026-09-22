@@ -1297,6 +1297,7 @@ type RecentWorkItem struct {
 	Title         string
 	State         string
 	CreatedAt     time.Time
+	UpdatedAt     time.Time
 	NamespacePath string
 	Type          string
 }
@@ -1307,6 +1308,7 @@ type RecentIssueSummary struct {
 	Title       string
 	State       string
 	CreatedAt   time.Time
+	UpdatedAt   time.Time
 	ProjectPath string
 	ProjectName string
 }
@@ -1341,6 +1343,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 		Title      string    `json:"title"`
 		State      string    `json:"state"`
 		CreatedAt  time.Time `json:"created_at"`
+		UpdatedAt  time.Time `json:"updated_at"`
 		WebURL     string    `json:"web_url"`
 		References struct {
 			Full string `json:"full"`
@@ -1406,6 +1409,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 			Title:       issue.Title,
 			State:       issue.State,
 			CreatedAt:   issue.CreatedAt,
+			UpdatedAt:   issue.UpdatedAt,
 			ProjectPath: projectPath,
 			ProjectName: projectName,
 		})
@@ -1435,6 +1439,7 @@ func (c *Client) ListProjectIssues(ctx context.Context, projectPath string, incl
 			Title     string    `json:"title"`
 			State     string    `json:"state"`
 			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
 		}
 		if err := c.restJSON(ctx, http.MethodGet, path, nil, &batch); err != nil {
 			return nil, err
@@ -1446,6 +1451,7 @@ func (c *Client) ListProjectIssues(ctx context.Context, projectPath string, incl
 				Title:       issue.Title,
 				State:       issue.State,
 				CreatedAt:   issue.CreatedAt,
+				UpdatedAt:   issue.UpdatedAt,
 				ProjectPath: projectPath,
 				ProjectName: pathBase(projectPath),
 			})
@@ -1483,6 +1489,7 @@ func (c *Client) ListGroupMilestoneIssues(ctx context.Context, groupPath, milest
 			Title      string    `json:"title"`
 			State      string    `json:"state"`
 			CreatedAt  time.Time `json:"created_at"`
+			UpdatedAt  time.Time `json:"updated_at"`
 			WebURL     string    `json:"web_url"`
 			References struct {
 				Full string `json:"full"`
@@ -1502,6 +1509,7 @@ func (c *Client) ListGroupMilestoneIssues(ctx context.Context, groupPath, milest
 				Title:       issue.Title,
 				State:       issue.State,
 				CreatedAt:   issue.CreatedAt,
+				UpdatedAt:   issue.UpdatedAt,
 				ProjectPath: projectPath,
 				ProjectName: pathBase(projectPath),
 			})
@@ -1585,6 +1593,7 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 					Title        string    `json:"title"`
 					State        string    `json:"state"`
 					CreatedAt    time.Time `json:"createdAt"`
+					UpdatedAt    time.Time `json:"updatedAt"`
 					WorkItemType *struct {
 						Name string `json:"name"`
 					} `json:"workItemType"`
@@ -1624,7 +1633,7 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 	for _, node := range data.Group.WorkItems.Nodes {
 		item := RecentWorkItem{
 			ID: node.ID, IID: node.IID, Title: node.Title, State: node.State,
-			CreatedAt: node.CreatedAt, Type: workItemType,
+			CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt, Type: workItemType,
 		}
 		if node.WorkItemType != nil && node.WorkItemType.Name != "" {
 			item.Type = node.WorkItemType.Name
@@ -1674,12 +1683,13 @@ func (c *Client) RecentEpics(ctx context.Context, groupPath string, limit int) (
 }
 
 type Project struct {
-	ID                int    `json:"id"`
-	Name              string `json:"name"`
-	Path              string `json:"path"`
-	PathWithNamespace string `json:"path_with_namespace"`
-	Description       string `json:"description"`
-	WebURL            string `json:"web_url"`
+	ID                int       `json:"id"`
+	Name              string    `json:"name"`
+	Path              string    `json:"path"`
+	PathWithNamespace string    `json:"path_with_namespace"`
+	Description       string    `json:"description"`
+	WebURL            string    `json:"web_url"`
+	LastActivityAt    time.Time `json:"last_activity_at"`
 }
 
 // ListGroupProjects returns all projects below a group, including projects in

@@ -554,7 +554,7 @@ func refreshCompletion(field *createField) {
 
 	type ranked struct {
 		option createOption
-		rank   int
+		score  int
 	}
 	var matches []ranked
 	tokenLower := strings.ToLower(token)
@@ -570,25 +570,20 @@ func refreshCompletion(field *createField) {
 		if searchText == "" {
 			searchText = candidate.Label + " " + candidate.Value
 		}
-		searchLower := strings.ToLower(searchText)
-		labelLower := strings.ToLower(candidate.Label)
-		valueLower := strings.ToLower(candidate.Value)
-		rank := 2
-		switch {
-		case strings.HasPrefix(labelLower, tokenLower), strings.HasPrefix(valueLower, tokenLower), strings.HasPrefix(searchLower, tokenLower):
-			rank = 0
-		case strings.Contains(labelLower, tokenLower), strings.Contains(valueLower, tokenLower), strings.Contains(searchLower, tokenLower):
-			rank = 1
-		case fuzzyContains(searchLower, tokenLower):
-			rank = 2
-		default:
+		score, matched := fuzzyScoreFields(tokenLower,
+			fuzzyField{Value: candidate.Label, Weight: 3},
+			fuzzyField{Value: candidate.Value, Weight: 2},
+			fuzzyField{Value: candidate.Description, Weight: 1},
+			fuzzyField{Value: searchText, Weight: 1},
+		)
+		if !matched {
 			continue
 		}
-		matches = append(matches, ranked{option: candidate, rank: rank})
+		matches = append(matches, ranked{option: candidate, score: score})
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].rank != matches[j].rank {
-			return matches[i].rank < matches[j].rank
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
 		}
 		return strings.ToLower(matches[i].option.Label) < strings.ToLower(matches[j].option.Label)
 	})
@@ -756,44 +751,28 @@ func filterPicker(f *createForm) {
 	field := &f.Fields[ps.FieldIndex]
 	query := strings.ToLower(strings.TrimSpace(ps.Query.Value()))
 	ps.Filtered = ps.Filtered[:0]
+	type rankedOption struct{ index, score int }
+	ranked := make([]rankedOption, 0, len(field.Options))
 	for i, option := range field.Options {
-		haystack := strings.ToLower(strings.Join([]string{option.Label, option.Value, option.Description, option.SearchText}, " "))
-		if query == "" || fuzzyContains(haystack, query) {
-			ps.Filtered = append(ps.Filtered, i)
+		score, matched := fuzzyScoreFields(query,
+			fuzzyField{Value: option.Label, Weight: 3},
+			fuzzyField{Value: option.Value, Weight: 2},
+			fuzzyField{Value: option.Description, Weight: 1},
+			fuzzyField{Value: option.SearchText, Weight: 1},
+		)
+		if matched {
+			ranked = append(ranked, rankedOption{index: i, score: score})
 		}
+	}
+	if query != "" {
+		sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	}
+	for _, option := range ranked {
+		ps.Filtered = append(ps.Filtered, option.index)
 	}
 	if ps.Cursor >= len(ps.Filtered) {
 		ps.Cursor = max(0, len(ps.Filtered)-1)
 	}
-}
-
-func fuzzyContains(haystack, needle string) bool {
-	haystack = strings.ToLower(haystack)
-	needle = strings.ToLower(strings.TrimSpace(needle))
-	if needle == "" || strings.Contains(haystack, needle) {
-		return true
-	}
-	// Lightweight subsequence match: "auth api" can still find a long label
-	// without adding another dependency to the TUI.
-	hi := 0
-	for _, r := range needle {
-		if r == ' ' {
-			continue
-		}
-		found := false
-		for hi < len(haystack) {
-			if rune(haystack[hi]) == r {
-				hi++
-				found = true
-				break
-			}
-			hi++
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
 }
 
 func projectOptions(items []*domain.Project, remote string, mappedOnly bool) []createOption {
@@ -1625,6 +1604,33 @@ func (m Model) handleCreatedKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch msg.String() {
 	case "e":
+		path := m.justCreated.Path
+		m.justCreated = nil
+		if path == "" {
+			m.status = "Created item has no local file"
+			return m, nil
+		}
+		return m, editorCmd(path)
+	case "enter":
+		m.justCreated = nil
+		return m, nil
+	case "esc":
+		m.justCreated = nil
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) selectID(id string) {
+	for i, r := range m.rows {
+		if r.ID == id {
+			m.cursor = i
+			m.detailOffset = 0
+			return
+		}
+	}
+}
+ "e":
 		path := m.justCreated.Path
 		m.justCreated = nil
 		if path == "" {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/example/portfolio-cli/internal/domain"
 )
 
@@ -169,6 +170,43 @@ func TestLabelFilterOptionsListWholeVocabularyAlphabetically(t *testing.T) {
 	}
 	if counts["zeta"] != 1 || counts["alpha"] != 0 || counts["beta"] != 0 || counts["gamma"] != 0 {
 		t.Fatalf("contextual label counts = %#v", counts)
+	}
+}
+
+func TestFilterOptionsExposeEntityAliases(t *testing.T) {
+	m := Model{
+		page:          PageIssues,
+		theme:         themeByName("dark"),
+		assigneeNames: map[string]string{"alice": "Alice Martin"},
+		projects:      []*domain.Project{{ID: "api", Name: "Platform API"}},
+		epics:         []*domain.WorkItem{{ID: "epc_1", Slug: "checkout-modernization", Kind: domain.KindEpic, Title: "Checkout"}},
+		milestones:    []*domain.Milestone{{ID: "mil_1", Slug: "q4-2026", Title: "Q4 release"}},
+		issues: []*domain.WorkItem{{
+			ID: "iss_1", Kind: domain.KindIssue, Project: "api", Parent: "epc_1", Milestone: "mil_1", Assignees: []string{"alice"},
+		}},
+	}
+	m.styles = stylesFor(m.theme)
+
+	for _, tt := range []struct {
+		key   FilterKey
+		label string
+		alias string
+	}{
+		{FilterProject, "Platform API", "api"},
+		{FilterEpic, "Checkout", "checkout-modernization"},
+		{FilterMilestone, "Q4 release", "q4-2026"},
+		{FilterAssignee, "Alice Martin", "@alice"},
+	} {
+		options := m.filterOptions(tt.key, FilterSet{})
+		if len(options) != 1 || options[0].Label != tt.label || options[0].Alias != tt.alias {
+			t.Errorf("%s options = %#v, want label %q alias %q", tt.key, options, tt.label, tt.alias)
+		}
+	}
+
+	m.filterPanel = &filterPanel{Draft: FilterSet{}, Modes: FilterModes{}, Facet: 2}
+	panel := ansi.Strip(m.renderFilterPanel(80, 20))
+	if !strings.Contains(panel, "Platform API") || !strings.Contains(panel, "api") {
+		t.Fatalf("project filter does not render its alias: %q", panel)
 	}
 }
 

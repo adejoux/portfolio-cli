@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -209,6 +210,7 @@ type workItemImportEntry struct {
 	Project     string
 	ProjectPath string
 	CreatedAt   time.Time
+	UpdatedAt   time.Time
 	Imported    bool
 	LocalID     string
 }
@@ -250,6 +252,7 @@ type workItemImportedMsg struct {
 }
 
 type workItemsImportedMsg struct {
+	kind      domain.Kind
 	count     int
 	refreshed int
 	failed    int
@@ -318,6 +321,11 @@ type collectionRefreshedMsg struct {
 }
 
 type editorFinishedMsg struct{ err error }
+
+type browserOpenedMsg struct {
+	url string
+	err error
+}
 
 func Run(opts Options) error {
 	logger, err := tuilog.Open(opts.LogFile, opts.Debug)
@@ -735,7 +743,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if msg.count == 0 && msg.err != nil {
 			m.err = msg.err
-			m.status = fmt.Sprintf("Issue import failed (%d failed)", msg.failed)
+			m.status = fmt.Sprintf("%s import failed (%d failed)", importKindLabel(msg.kind), msg.failed)
 			return m, nil
 		}
 		m.workItemImport = nil
@@ -743,18 +751,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.failed > 0 {
 			m.err = msg.err
 			m.status = fmt.Sprintf(
-				"Imported/refreshed %d issue(s) · %d failed",
-				msg.count, msg.failed,
+				"Imported/refreshed %d %s · %d failed",
+				msg.count, importKindPlural(msg.kind), msg.failed,
 			)
 		} else {
 			m.err = nil
 			if msg.refreshed > 0 {
 				m.status = fmt.Sprintf(
-					"Imported/refreshed %d issue(s) (%d refreshed)",
-					msg.count, msg.refreshed,
+					"Imported/refreshed %d %s (%d refreshed)",
+					msg.count, importKindPlural(msg.kind), msg.refreshed,
 				)
 			} else {
-				m.status = fmt.Sprintf("Imported %d issue(s)", msg.count)
+				m.status = fmt.Sprintf("Imported %d %s", msg.count, importKindPlural(msg.kind))
 			}
 		}
 		return m, m.loadCmd()
@@ -797,6 +805,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.status = "Reloading after editor"
 		return m, m.loadCmd()
+	case browserOpenedMsg:
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "Could not open web page"
+			return m, nil
+		}
+		m.err = nil
+		m.status = "Opened web page"
+		return m, nil
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
@@ -907,6 +924,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if r, ok := m.selected(); ok && r.Path != "" {
 				return m, editorCmd(r.Path)
 			}
+		case "o":
+			return m, m.openSelectedInBrowser()
 		}
 		return m, nil
 	}
@@ -1285,6 +1304,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if r, ok := m.selected(); ok && r.Path != "" {
 			return m, editorCmd(r.Path)
 		}
+	case "o":
+		return m, m.openSelectedInBrowser()
 	case "s":
 		if m.remote == "" {
 			m.err = fmt.Errorf("no remote configured")
@@ -1369,12 +1390,48 @@ func (m *Model) openProjectImportBrowser() {
 
 func (m *projectImportModel) rebuild() {
 	m.Visible = m.Visible[:0]
+	scores := map[int]int{}
 	for idx, item := range m.Items {
-		if projectImportMatchesQuery(item, m.Query) && importItemMatchesFilters(m.Facets.Filters, "", func(key FilterKey) []string {
+		score, queryMatch := projectImportSearchScore(item, m.Query)
+		if queryMatch && importItemMatchesFilters(m.Facets.Filters, "", func(key FilterKey) []string {
 			return projectImportFilterValues(item, key)
 		}) {
 			m.Visible = append(m.Visible, idx)
+			scores[idx] = score
 		}
+	}
+	if strings.TrimSpace(m.Query) != "" {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			if scores[m.Visible[i]] != scores[m.Visible[j]] {
+				return scores[m.Visible[i]] > scores[m.Visible[j]]
+			}
+			a, b := m.Items[m.Visible[i]], m.Items[m.Visible[j]]
+			updatedA, updatedB := projectImportUpdatedAt(a), projectImportUpdatedAt(b)
+			if !updatedA.Equal(updatedB) {
+				if updatedA.IsZero() {
+					return false
+				}
+				if updatedB.IsZero() {
+					return true
+				}
+				return updatedA.After(updatedB)
+			}
+			return strings.ToLower(a.Remote.Name) < strings.ToLower(b.Remote.Name)
+		})
+	} else {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			a, b := m.Items[m.Visible[i]], m.Items[m.Visible[j]]
+			if updatedA, updatedB := projectImportUpdatedAt(a), projectImportUpdatedAt(b); !updatedA.Equal(updatedB) {
+				if updatedA.IsZero() {
+					return false
+				}
+				if updatedB.IsZero() {
+					return true
+				}
+				return updatedA.After(updatedB)
+			}
+			return strings.ToLower(a.Remote.Name) < strings.ToLower(b.Remote.Name)
+		})
 	}
 	if m.Cursor >= len(m.Visible) {
 		m.Cursor = max(0, len(m.Visible)-1)
@@ -1534,12 +1591,49 @@ func (m Model) importCachedProjectCmd(entry projectImportEntry) tea.Cmd {
 func (m *workItemImportModel) rebuild() {
 	m.Visible = m.Visible[:0]
 	now := time.Now()
+	scores := map[int]int{}
 	for idx, item := range m.Items {
-		if workItemImportMatchesQuery(item, m.Query) && importItemMatchesFilters(m.Facets.Filters, "", func(key FilterKey) []string {
+		score, queryMatch := workItemImportSearchScore(item, m.Query)
+		if queryMatch && importItemMatchesFilters(m.Facets.Filters, "", func(key FilterKey) []string {
 			return workItemImportFilterValues(item, key, now)
 		}) {
 			m.Visible = append(m.Visible, idx)
+			scores[idx] = score
 		}
+	}
+	if strings.TrimSpace(m.Query) != "" {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			if scores[m.Visible[i]] != scores[m.Visible[j]] {
+				return scores[m.Visible[i]] > scores[m.Visible[j]]
+			}
+			a, b := m.Items[m.Visible[i]], m.Items[m.Visible[j]]
+			updatedA, updatedB := workItemImportUpdatedAt(a), workItemImportUpdatedAt(b)
+			if !updatedA.Equal(updatedB) {
+				if updatedA.IsZero() {
+					return false
+				}
+				if updatedB.IsZero() {
+					return true
+				}
+				return updatedA.After(updatedB)
+			}
+			return strings.ToLower(a.Title) < strings.ToLower(b.Title)
+		})
+	} else {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			a, b := m.Items[m.Visible[i]], m.Items[m.Visible[j]]
+			updatedA, updatedB := workItemImportUpdatedAt(a), workItemImportUpdatedAt(b)
+			if !updatedA.Equal(updatedB) {
+				if updatedA.IsZero() {
+					return false
+				}
+				if updatedB.IsZero() {
+					return true
+				}
+				return updatedA.After(updatedB)
+			}
+			return strings.ToLower(a.Title) < strings.ToLower(b.Title)
+		})
 	}
 	if m.Cursor >= len(m.Visible) {
 		m.Cursor = max(0, len(m.Visible)-1)
@@ -1561,6 +1655,30 @@ func workItemImportKey(entry workItemImportEntry) string {
 	return entry.IID
 }
 
+func importKindPlural(kind domain.Kind) string {
+	if kind == domain.KindEpic {
+		return "epic(s)"
+	}
+	return "issue(s)"
+}
+
+func importKindLabel(kind domain.Kind) string {
+	if kind == domain.KindEpic {
+		return "Epic"
+	}
+	return "Issue"
+}
+
+func importWorkItemReference(entry workItemImportEntry) string {
+	if entry.ProjectPath != "" {
+		return entry.ProjectPath + "#"
+	}
+	if entry.Kind == domain.KindEpic {
+		return "&"
+	}
+	return "#"
+}
+
 func (m *workItemImportModel) ensureSelection() {
 	if m.Selected == nil {
 		m.Selected = make(map[string]bool)
@@ -1568,7 +1686,7 @@ func (m *workItemImportModel) ensureSelection() {
 }
 
 func (m *workItemImportModel) selectedEntries() []workItemImportEntry {
-	if m == nil || m.Kind != domain.KindIssue || len(m.Selected) == 0 {
+	if m == nil || (m.Kind != domain.KindIssue && m.Kind != domain.KindEpic) || len(m.Selected) == 0 {
 		return nil
 	}
 	out := make([]workItemImportEntry, 0, len(m.Selected))
@@ -1585,7 +1703,7 @@ func (m *workItemImportModel) selectedCount() int {
 }
 
 func (m *workItemImportModel) selectedVisibleCount() int {
-	if m == nil || m.Kind != domain.KindIssue || len(m.Selected) == 0 {
+	if m == nil || (m.Kind != domain.KindIssue && m.Kind != domain.KindEpic) || len(m.Selected) == 0 {
 		return 0
 	}
 	count := 0
@@ -1598,7 +1716,7 @@ func (m *workItemImportModel) selectedVisibleCount() int {
 }
 
 func (m *workItemImportModel) toggleCurrentSelection() {
-	if m == nil || m.Kind != domain.KindIssue || len(m.Visible) == 0 {
+	if m == nil || (m.Kind != domain.KindIssue && m.Kind != domain.KindEpic) || len(m.Visible) == 0 {
 		return
 	}
 	m.ensureSelection()
@@ -1612,7 +1730,7 @@ func (m *workItemImportModel) toggleCurrentSelection() {
 }
 
 func (m *workItemImportModel) toggleVisibleSelection() {
-	if m == nil || m.Kind != domain.KindIssue || len(m.Visible) == 0 {
+	if m == nil || (m.Kind != domain.KindIssue && m.Kind != domain.KindEpic) || len(m.Visible) == 0 {
 		return
 	}
 	m.ensureSelection()
@@ -1711,15 +1829,15 @@ func (m Model) handleWorkItemImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		}
 
 	case " ", "space":
-		if im.Kind == domain.KindIssue {
+		if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
 			im.toggleCurrentSelection()
-			m.status = fmt.Sprintf("%d issue(s) selected", im.selectedCount())
+			m.status = fmt.Sprintf("%d %s selected", im.selectedCount(), importKindPlural(im.Kind))
 		}
 
 	case "a":
-		if im.Kind == domain.KindIssue {
+		if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
 			im.toggleVisibleSelection()
-			m.status = fmt.Sprintf("%d issue(s) selected", im.selectedCount())
+			m.status = fmt.Sprintf("%d %s selected", im.selectedCount(), importKindPlural(im.Kind))
 		}
 
 	case "c":
@@ -1738,12 +1856,12 @@ func (m Model) handleWorkItemImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 			return m, nil
 		}
 
-		if im.Kind == domain.KindIssue {
+		if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
 			selected := im.selectedEntries()
 			if len(selected) > 0 {
 				m.busy = true
-				m.status = fmt.Sprintf("Importing %d selected GitLab issue(s)…", len(selected))
-				return m, m.importRecentWorkItemsCmd(selected)
+				m.status = fmt.Sprintf("Importing %d selected GitLab %s…", len(selected), importKindPlural(im.Kind))
+				return m, m.importRecentWorkItemsCmd(selected, im.WithChildren)
 			}
 		}
 
@@ -1780,7 +1898,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		m.styles.Muted.Render("Newest first · already imported items can be refreshed."),
 		"",
 	}
-	if im.Kind == domain.KindIssue {
+	if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
 		lines = append(lines, m.styles.Muted.Render(fmt.Sprintf(
 			"Selected: %d  [Space toggle · a all visible]",
 			im.selectedCount(),
@@ -1828,12 +1946,17 @@ func (m Model) renderWorkItemImport(width, height int) string {
 				imported = "✓"
 			}
 			selection := ""
-			if item.Kind == domain.KindIssue {
+			if item.Kind == domain.KindIssue || item.Kind == domain.KindEpic {
 				selection = "[ ] "
 				if im.Selected[workItemImportKey(item)] {
 					selection = "[x] "
 				}
 			}
+			state := strings.ToUpper(strings.TrimSpace(item.State))
+			if state == "" {
+				state = "UNKNOWN"
+			}
+			stateLabel := m.stateTitleStyle(item.State).Render(fmt.Sprintf("%-7s", state))
 			date := ""
 			if !item.CreatedAt.IsZero() {
 				date = item.CreatedAt.Local().Format("2006-01-02")
@@ -1842,7 +1965,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 			if item.Project != "" {
 				project = "  " + item.Project
 			}
-			line := fmt.Sprintf("%s%s %-7s %-10s%s  %s", selection, imported, ref, date, project, item.Title)
+			line := fmt.Sprintf("%s%s %-7s %s %-10s%s  %s", selection, imported, ref, stateLabel, date, project, item.Title)
 			line = truncate(line, max(10, width-2))
 			if pos == im.Cursor {
 				line = m.renderSelectedLine(line, width)
@@ -1865,13 +1988,16 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		m.styles.FooterKey.Render("f") + " facets   " +
 		m.styles.FooterKey.Render("/") + " search   " +
 		m.styles.FooterKey.Render("Esc") + " cancel"
-	if im.Kind == domain.KindIssue {
+	if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
 		footer = m.styles.FooterKey.Render("Space") + " select   " +
 			m.styles.FooterKey.Render("a") + " all visible   " +
 			m.styles.FooterKey.Render("Enter") + " import selected   " +
 			m.styles.FooterKey.Render("f") + " facets   " +
 			m.styles.FooterKey.Render("/") + " search   " +
 			m.styles.FooterKey.Render("Esc") + " cancel"
+		if im.Kind == domain.KindEpic {
+			footer += "   " + m.styles.FooterKey.Render("c") + " children"
+		}
 	}
 	if im.HasNextPage && !im.LoadingMore {
 		footer = m.styles.FooterKey.Render("m") + " load more   " + footer
@@ -1936,6 +2062,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 					Title:       remote.Title,
 					State:       remote.State,
 					CreatedAt:   remote.CreatedAt,
+					UpdatedAt:   remote.UpdatedAt,
 					ProjectID:   project.ID,
 					Project:     project.Name,
 					ProjectPath: project.GitLab.Path,
@@ -1965,6 +2092,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 					Title:     remote.Title,
 					State:     remote.State,
 					CreatedAt: remote.CreatedAt,
+					UpdatedAt: remote.UpdatedAt,
 				}
 				if index != nil {
 					if local := index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
@@ -2046,21 +2174,26 @@ func (m Model) importRecentWorkItemCmd(entry workItemImportEntry, withChildren b
 	}
 }
 
-func (m Model) importRecentWorkItemsCmd(entries []workItemImportEntry) tea.Cmd {
+func (m Model) importRecentWorkItemsCmd(entries []workItemImportEntry, withChildren bool) tea.Cmd {
 	cfg, remoteName := m.cfg, m.remote
 	entries = append([]workItemImportEntry(nil), entries...)
+	kind := domain.KindIssue
+	if len(entries) > 0 {
+		kind = entries[0].Kind
+	}
 
 	return func() tea.Msg {
 		remoteCfg, ok := cfg.Remotes[remoteName]
 		if !ok {
 			return workItemsImportedMsg{
+				kind:   kind,
 				failed: len(entries),
 				err:    fmt.Errorf("remote %q is not configured", remoteName),
 			}
 		}
 		client, err := gitlabremote.New(remoteCfg)
 		if err != nil {
-			return workItemsImportedMsg{failed: len(entries), err: err}
+			return workItemsImportedMsg{kind: kind, failed: len(entries), err: err}
 		}
 
 		imp := portfolioimport.NewGitLab(
@@ -2069,32 +2202,37 @@ func (m Model) importRecentWorkItemsCmd(entries []workItemImportEntry) tea.Cmd {
 			markdown.NewProjectRepository(cfg),
 			markdown.NewMilestoneRepository(cfg),
 		)
-		msg := workItemsImportedMsg{}
+		msg := workItemsImportedMsg{kind: kind}
 		failures := make([]string, 0)
 
 		for _, entry := range entries {
-			if entry.Kind != domain.KindIssue {
-				msg.failed++
-				failures = append(failures, fmt.Sprintf("%s: unsupported kind %q", entry.IID, entry.Kind))
-				continue
-			}
 			opts := portfolioimport.GitLabOptions{
-				RemoteName:  remoteName,
-				GroupPath:   remoteCfg.GroupPath,
-				Update:      entry.Imported,
-				ProjectID:   entry.ProjectID,
-				ProjectPath: entry.ProjectPath,
+				RemoteName:   remoteName,
+				GroupPath:    remoteCfg.GroupPath,
+				Update:       entry.Imported,
+				ProjectID:    entry.ProjectID,
+				ProjectPath:  entry.ProjectPath,
+				WithChildren: withChildren,
 			}
-			results, err := imp.ImportIssue(context.Background(), entry.IID, opts)
+			var results []portfolioimport.Result
+			var err error
+			switch entry.Kind {
+			case domain.KindIssue:
+				results, err = imp.ImportIssue(context.Background(), entry.IID, opts)
+			case domain.KindEpic:
+				results, err = imp.ImportEpic(context.Background(), entry.IID, opts)
+			default:
+				err = fmt.Errorf("unsupported import kind %q", entry.Kind)
+			}
 			if err != nil {
 				msg.failed++
-				failures = append(failures, fmt.Sprintf("%s#%s: %v", entry.ProjectPath, entry.IID, err))
+				failures = append(failures, fmt.Sprintf("%s%s: %v", importWorkItemReference(entry), entry.IID, err))
 				continue
 			}
 
 			localID := entry.LocalID
 			for _, result := range results {
-				if result.Kind == domain.KindIssue && result.LocalID != "" {
+				if result.Kind == entry.Kind && result.LocalID != "" {
 					localID = result.LocalID
 					break
 				}
@@ -2109,7 +2247,7 @@ func (m Model) importRecentWorkItemsCmd(entries []workItemImportEntry) tea.Cmd {
 		}
 
 		if len(failures) > 0 {
-			msg.err = fmt.Errorf("%d issue import(s) failed: %s", len(failures), strings.Join(failures, "; "))
+			msg.err = fmt.Errorf("%d %s failed: %s", len(failures), importKindPlural(kind), strings.Join(failures, "; "))
 		}
 		return msg
 	}
@@ -2118,12 +2256,49 @@ func (m Model) importRecentWorkItemsCmd(entries []workItemImportEntry) tea.Cmd {
 func (m *milestoneImportModel) rebuild() {
 	m.Visible = m.Visible[:0]
 	now := time.Now()
+	scores := map[int]int{}
 	for idx, item := range m.Items {
-		if milestoneImportMatchesQuery(item, m.Query) && importItemMatchesFilters(m.Facets.Filters, "", func(key FilterKey) []string {
+		score, queryMatch := milestoneImportSearchScore(item, m.Query)
+		if queryMatch && importItemMatchesFilters(m.Facets.Filters, "", func(key FilterKey) []string {
 			return milestoneImportFilterValues(item, key, now)
 		}) {
 			m.Visible = append(m.Visible, idx)
+			scores[idx] = score
 		}
+	}
+	if strings.TrimSpace(m.Query) != "" {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			if scores[m.Visible[i]] != scores[m.Visible[j]] {
+				return scores[m.Visible[i]] > scores[m.Visible[j]]
+			}
+			a, b := m.Items[m.Visible[i]], m.Items[m.Visible[j]]
+			updatedA, updatedB := milestoneImportUpdatedAt(a), milestoneImportUpdatedAt(b)
+			if !updatedA.Equal(updatedB) {
+				if updatedA.IsZero() {
+					return false
+				}
+				if updatedB.IsZero() {
+					return true
+				}
+				return updatedA.After(updatedB)
+			}
+			return strings.ToLower(a.Remote.Title) < strings.ToLower(b.Remote.Title)
+		})
+	} else {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			a, b := m.Items[m.Visible[i]], m.Items[m.Visible[j]]
+			updatedA, updatedB := milestoneImportUpdatedAt(a), milestoneImportUpdatedAt(b)
+			if !updatedA.Equal(updatedB) {
+				if updatedA.IsZero() {
+					return false
+				}
+				if updatedB.IsZero() {
+					return true
+				}
+				return updatedA.After(updatedB)
+			}
+			return strings.ToLower(a.Remote.Title) < strings.ToLower(b.Remote.Title)
+		})
 	}
 	if m.Cursor >= len(m.Visible) {
 		m.Cursor = max(0, len(m.Visible)-1)
@@ -2617,8 +2792,7 @@ func (m Model) renderRowSecondaryContent(metadata string, labels []string, width
 		return m.compactLabels(labels, width)
 	}
 	if lipgloss.Width(metadataText)+2+lipgloss.Width(allLabels) <= width {
-		gap := max(2, width-lipgloss.Width(metadataText)-lipgloss.Width(allLabels))
-		return metadataText + strings.Repeat(" ", gap) + allLabels
+		return allLabels + m.styles.Muted.Render("  ·  ") + metadataText
 	}
 
 	labelWidth := max(10, width*45/100)
@@ -2626,7 +2800,7 @@ func (m Model) renderRowSecondaryContent(metadata string, labels []string, width
 	metadataWidth := max(1, width-labelWidth-2)
 	metadataText = m.styles.Muted.Render(truncate(metadata, metadataWidth))
 	labelText := m.compactLabels(labels, labelWidth)
-	return padToWidth(metadataText, metadataWidth) + "  " + labelText
+	return padToWidth(labelText, labelWidth) + "  " + metadataText
 }
 
 func (m Model) rowPrimaryMetadata(r row, width int) string {
@@ -3168,19 +3342,19 @@ func (m Model) renderFooter(width int) string {
 	} else if m.justCreated != nil {
 		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
 	} else if m.detailView {
-		pairs = [][2]string{{"esc", "list"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+		pairs = [][2]string{{"esc", "list"}, {"o", "open web"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync && m.diffView {
 		pairs = [][2]string{{"esc", "back"}, {"space", "select"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "source"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "source"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
 	} else if m.page == PageBoard {
-		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"tab", "issues/epics"}, {"H/L", "move"}, {"enter", "details"}, {"f", "filters"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"q", "quit"}}
+		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"o", "open web"}, {"tab", "issues/epics"}, {"H/L", "move"}, {"enter", "details"}, {"f", "filters"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"q", "quit"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
-		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else if m.page == PageEpics {
-		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"v", "issues"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh descendants"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"enter", "details"}, {"v", "issues"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh descendants"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
 
 	chunks := make([]string, 0, len(pairs))
@@ -3298,10 +3472,7 @@ func (m Model) issueRows() []row {
 		out = append(out, m.workItemRow(issue, 0, false, false))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Project != out[j].Project {
-			return strings.ToLower(out[i].Project) < strings.ToLower(out[j].Project)
-		}
-		return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title)
+		return rowUpdatedBefore(out[i], out[j])
 	})
 	return out
 }
@@ -3342,8 +3513,21 @@ func (m Model) epicIssueCounts(epicID string) (int, int) {
 }
 
 func (m Model) milestoneRows() []row {
+	milestones := append([]*domain.Milestone(nil), m.milestones...)
+	sort.SliceStable(milestones, func(i, j int) bool {
+		if milestones[i].UpdatedAt != milestones[j].UpdatedAt {
+			if milestones[i].UpdatedAt.IsZero() {
+				return false
+			}
+			if milestones[j].UpdatedAt.IsZero() {
+				return true
+			}
+			return milestones[i].UpdatedAt.After(milestones[j].UpdatedAt)
+		}
+		return strings.ToLower(milestones[i].Title) < strings.ToLower(milestones[j].Title)
+	})
 	var out []row
-	for _, milestone := range m.milestones {
+	for _, milestone := range milestones {
 		key := "milestone:" + milestone.ID
 		var children []*domain.WorkItem
 		for _, item := range append(append([]*domain.WorkItem{}, m.epics...), m.issues...) {
@@ -3356,6 +3540,9 @@ func (m Model) milestoneRows() []row {
 		r.OpenCount, r.ClosedCount = workItemStateCounts(children)
 		out = append(out, r)
 		if expanded {
+			sort.SliceStable(children, func(i, j int) bool {
+				return children[i].UpdatedAt.After(children[j].UpdatedAt)
+			})
 			for _, item := range children {
 				out = append(out, m.workItemRow(item, 1, false, false))
 			}
@@ -3365,8 +3552,21 @@ func (m Model) milestoneRows() []row {
 }
 
 func (m Model) projectRows() []row {
+	projects := append([]*domain.Project(nil), m.projects...)
+	sort.SliceStable(projects, func(i, j int) bool {
+		if projects[i].UpdatedAt != projects[j].UpdatedAt {
+			if projects[i].UpdatedAt.IsZero() {
+				return false
+			}
+			if projects[j].UpdatedAt.IsZero() {
+				return true
+			}
+			return projects[i].UpdatedAt.After(projects[j].UpdatedAt)
+		}
+		return strings.ToLower(projects[i].Name) < strings.ToLower(projects[j].Name)
+	})
 	var out []row
-	for _, project := range m.projects {
+	for _, project := range projects {
 		key := "project:" + project.ID
 		var issues []*domain.WorkItem
 		for _, issue := range m.issues {
@@ -3379,6 +3579,9 @@ func (m Model) projectRows() []row {
 		open, closed := workItemStateCounts(issues)
 		out = append(out, row{ID: project.ID, Title: project.Name, Kind: "project", Description: project.Description, Path: project.Path, Project: project.ID, Labels: project.Defaults.Labels, Assignees: project.Defaults.Assignees, Owners: project.Owners, CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, RemoteRef: project.GitLab.Path, RemoteURL: remoteURL, Expandable: len(issues) > 0, Expanded: expanded, OpenCount: open, ClosedCount: closed})
 		if expanded {
+			sort.SliceStable(issues, func(i, j int) bool {
+				return issues[i].UpdatedAt.After(issues[j].UpdatedAt)
+			})
 			for _, issue := range issues {
 				out = append(out, m.workItemRow(issue, 1, false, false))
 			}
@@ -3404,9 +3607,6 @@ func (m Model) syncRows() []row {
 		return nil
 	}
 	changes := append([]portfoliosync.Change(nil), m.syncChanges...)
-	sort.SliceStable(changes, func(i, j int) bool {
-		return syncRank(changes[i].Action) < syncRank(changes[j].Action)
-	})
 	var out []row
 	for _, c := range changes {
 		if c.Action == portfoliosync.ActionNoop {
@@ -3441,6 +3641,13 @@ func (m Model) syncRows() []row {
 		}
 		out = append(out, row{ID: c.ID, Kind: c.Member.Kind, Title: title, Action: action, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, Parent: c.Member.ParentID, RemoteRef: remoteRef, Description: c.Reason, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := syncRank(out[i].Action), syncRank(out[j].Action)
+		if ri != rj {
+			return ri < rj
+		}
+		return rowUpdatedBefore(out[i], out[j])
+	})
 	return out
 }
 
@@ -3678,6 +3885,40 @@ func editorCmd(path string) tea.Cmd {
 	}
 	cmd := exec.Command("sh", "-c", editor+` "$1"`, "portfolio-editor", path)
 	return tea.ExecProcess(cmd, func(err error) tea.Msg { return editorFinishedMsg{err: err} })
+}
+
+func (m *Model) openSelectedInBrowser() tea.Cmd {
+	r, ok := m.selected()
+	if !ok || r.Synthetic {
+		m.status = "Select an item with a web page first"
+		return nil
+	}
+	url := strings.TrimSpace(r.RemoteURL)
+	if url == "" {
+		m.status = "Selected item has no web page"
+		return nil
+	}
+	m.status = "Opening web page…"
+	return openBrowserCmd(url)
+}
+
+func openBrowserCmd(url string) tea.Cmd {
+	return func() tea.Msg {
+		var command *exec.Cmd
+		switch runtime.GOOS {
+		case "darwin":
+			command = exec.Command("open", url)
+		case "windows":
+			command = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+		default:
+			command = exec.Command("xdg-open", url)
+		}
+		if err := command.Start(); err != nil {
+			return browserOpenedMsg{url: url, err: err}
+		}
+		_ = command.Process.Release()
+		return browserOpenedMsg{url: url}
+	}
 }
 
 func selectRemote(cfg config.Config, requested string) (string, error) {

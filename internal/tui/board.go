@@ -90,11 +90,14 @@ func (m Model) boardColumns() []boardColumn {
 		cols[i].Name = name
 		index[strings.ToLower(name)] = i
 	}
+	scores := map[string]int{}
 	for _, item := range m.boardItems() {
 		row := m.workItemRow(item, 0, false, false)
-		if !m.rowMatchesFilters(row, m.filters, "") || !rowMatchesQuery(row, m.query) {
+		score, queryMatch := rowSearchScore(row, m.query)
+		if !m.rowMatchesFilters(row, m.filters, "") || !queryMatch {
 			continue
 		}
+		scores[item.ID] = score
 		status := strings.TrimSpace(item.Status)
 		if status == "" {
 			status = "To do"
@@ -109,6 +112,22 @@ func (m Model) boardColumns() []boardColumn {
 	}
 	for i := range cols {
 		sort.SliceStable(cols[i].Items, func(a, b int) bool {
+			if strings.TrimSpace(m.query) != "" {
+				aScore := scores[cols[i].Items[a].ID]
+				bScore := scores[cols[i].Items[b].ID]
+				if aScore != bScore {
+					return aScore > bScore
+				}
+			}
+			if !cols[i].Items[a].UpdatedAt.Equal(cols[i].Items[b].UpdatedAt) {
+				if cols[i].Items[a].UpdatedAt.IsZero() {
+					return false
+				}
+				if cols[i].Items[b].UpdatedAt.IsZero() {
+					return true
+				}
+				return cols[i].Items[a].UpdatedAt.After(cols[i].Items[b].UpdatedAt)
+			}
 			return strings.ToLower(cols[i].Items[a].Title) < strings.ToLower(cols[i].Items[b].Title)
 		})
 	}

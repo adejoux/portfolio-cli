@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -75,5 +76,27 @@ func TestListRowsStayTwoLinesAndUseResponsiveLabels(t *testing.T) {
 	narrow := ansi.Strip(strings.Join(m.renderRowBlock(r, 34, false), "\n"))
 	if !strings.Contains(narrow, "+") {
 		t.Fatalf("narrow row should report hidden labels: %q", narrow)
+	}
+}
+
+func TestListLabelsStayUnderTitleInsteadOfMetadataColumns(t *testing.T) {
+	weight := 5
+	m := Model{theme: themeByName("dark"), page: PageIssues}
+	m.styles = stylesFor(m.theme)
+	r := row{
+		ID: "iss_1", Kind: domain.KindIssue, Title: "Payment callback", Status: "In progress",
+		Weight: &weight, UpdatedAt: time.Date(2026, time.September, 22, 12, 0, 0, 0, time.UTC),
+		Project: "api", Labels: []string{"backend", "payments"},
+	}
+
+	lines := m.renderRowBlock(r, 120, false)
+	primary, secondary := ansi.Strip(lines[0]), ansi.Strip(lines[1])
+	labelColumn := visualIndex(secondary, "#backend")
+	statusColumn := visualIndex(primary, "In progress")
+	if labelColumn < 0 || statusColumn < 0 || labelColumn >= statusColumn {
+		t.Fatalf("labels should stay in the title area, not below status columns:\n%s\n%s", primary, secondary)
+	}
+	if metadataColumn := visualIndex(secondary, "project"); metadataColumn <= labelColumn {
+		t.Fatalf("secondary metadata should follow labels:\n%s", secondary)
 	}
 }

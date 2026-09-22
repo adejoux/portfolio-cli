@@ -36,6 +36,23 @@ func TestIssueImportMultiSelectCurrent(t *testing.T) {
 	}
 }
 
+func TestEpicImportMultiSelectCurrent(t *testing.T) {
+	m := &workItemImportModel{
+		Kind:     domain.KindEpic,
+		Items:    []workItemImportEntry{{Kind: domain.KindEpic, IID: "1", Title: "Platform"}, {Kind: domain.KindEpic, IID: "2", Title: "Security"}},
+		Visible:  []int{0, 1},
+		Selected: map[string]bool{},
+	}
+	m.toggleCurrentSelection()
+	if got := m.selectedCount(); got != 1 || !m.Selected["1"] {
+		t.Fatalf("selected=%d map=%#v, want epic 1 selected", got, m.Selected)
+	}
+	m.toggleVisibleSelection()
+	if got := m.selectedCount(); got != 2 {
+		t.Fatalf("selected=%d want 2", got)
+	}
+}
+
 func TestIssueImportSelectAllVisibleOnly(t *testing.T) {
 	m := &workItemImportModel{
 		Kind: domain.KindIssue,

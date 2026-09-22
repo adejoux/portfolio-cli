@@ -80,6 +80,32 @@ func TestMilestoneImportFacetsIncludeImportedAndDueBuckets(t *testing.T) {
 	}
 }
 
+func TestImportSearchRanksConsecutiveMatches(t *testing.T) {
+	projects := &projectImportModel{
+		Items: []projectImportEntry{
+			{Remote: gitlabremote.Project{Name: "A product labels and templates"}},
+			{Remote: gitlabremote.Project{Name: "Z platform API"}},
+		},
+		Query: "plat",
+	}
+	projects.rebuild()
+	if len(projects.Visible) != 2 || projects.Visible[0] != 1 {
+		t.Fatalf("project import order = %#v", projects.Visible)
+	}
+
+	milestones := &milestoneImportModel{
+		Items: []milestoneImportEntry{
+			{Remote: gitlabremote.Milestone{Title: "A product labels and templates"}},
+			{Remote: gitlabremote.Milestone{Title: "Z platform API"}},
+		},
+		Query: "plat",
+	}
+	milestones.rebuild()
+	if len(milestones.Visible) != 2 || milestones.Visible[0] != 1 {
+		t.Fatalf("milestone import order = %#v", milestones.Visible)
+	}
+}
+
 func TestImportFilterAutoPaginationStopsAfterBudget(t *testing.T) {
 	im := &workItemImportModel{
 		Kind:              domain.KindIssue,
