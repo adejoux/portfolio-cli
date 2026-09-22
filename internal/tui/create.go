@@ -1493,7 +1493,7 @@ func (m Model) renderCreateForm(width, height int) string {
 
 		line := fmt.Sprintf("%-18s %s", label, value)
 		if i == f.Cursor {
-			line = m.styles.Selected.Width(contentW).Render("▌ " + truncateANSI(line, contentW-2))
+			line = m.renderSelectedLine(line, contentW)
 		} else {
 			line = "  " + truncateANSI(line, contentW-2)
 		}
@@ -1558,7 +1558,7 @@ func (m Model) renderFieldPicker(width, height int) string {
 			line += "  " + m.styles.Muted.Render(option.Description)
 		}
 		if visibleIndex == ps.Cursor {
-			line = m.styles.Selected.Width(contentW).Render("▌ " + truncateANSI(line, contentW-2))
+			line = m.renderSelectedLine(line, contentW)
 		} else {
 			line = "  " + truncateANSI(line, contentW-2)
 		}
