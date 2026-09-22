@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/example/portfolio-cli/internal/domain"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
@@ -185,40 +185,10 @@ func (s *Server) applyCollectionImports(
 	remoteName string,
 	plan portfoliosync.CollectionPlan,
 ) (imported int, missing int, err error) {
-	remoteCfg := s.cfg.Remotes[remoteName]
-	client, err := gitlabremote.New(remoteCfg)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	for _, change := range plan.Changes {
-		switch change.Action {
-		case portfoliosync.CollectionImport:
-			summary := gitlabremote.RecentIssueSummary{
-				ID:          change.Member.RemoteID,
-				IID:         change.Member.IID,
-				Title:       change.Member.Title,
-				State:       change.Member.State,
-				ProjectPath: change.Member.ProjectPath,
-			}
-			batch := ImportBatchResult{}
-			s.importIssueSummaries(
-				ctx, client, remoteName, remoteCfg.GroupPath,
-				[]gitlabremote.RecentIssueSummary{summary}, true, &batch,
-			)
-			if batch.Failed > 0 {
-				message := fmt.Sprintf("import collection member %s#%s failed", summary.ProjectPath, summary.IID)
-				if len(batch.Errors) > 0 {
-					message += ": " + batch.Errors[0].Error
-				}
-				return imported, missing, fmt.Errorf("%s", message)
-			}
-			imported++
-		case portfoliosync.CollectionMissingRemote:
-			missing++
-		}
-	}
-	return imported, missing, nil
+	result, err := portfolioimport.ApplyCollectionImports(
+		ctx, s.cfg, remoteName, s.items, s.projects, s.milestones, plan, nil,
+	)
+	return result.ImportedMembers, result.MissingRemoteMembers, err
 }
 
 func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remoteName string, input SyncApplyRequest) {

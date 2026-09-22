@@ -2592,12 +2592,25 @@ now contains a backward-compatible `collections` section:
       "localId": "mil_release",
       "remoteId": "123",
       "members": []
+    },
+    "epic:epic_platform": {
+      "kind": "epic",
+      "localId": "epic_platform",
+      "remoteId": "gid://gitlab/WorkItem/456",
+      "members": [
+        {
+          "kind": "issue",
+          "iid": "71",
+          "projectPath": "platform/api",
+          "parentRemoteId": "gid://gitlab/WorkItem/456"
+        }
+      ]
     }
   }
 }
 ```
 
-Membership identity deliberately uses:
+Issue membership identity deliberately uses:
 
 ```text
 projectPath + IID
@@ -2605,6 +2618,8 @@ projectPath + IID
 
 instead of GitLab's REST numeric issue ID or GraphQL WorkItem global ID. This
 bridges the two APIs without confusing different GitLab identifier types.
+Epic members use their GraphQL WorkItem global ID. Epic collections also keep
+each member's remote parent ID so moves within the recursive tree are detected.
 
 ### Sync discovery
 
@@ -2644,6 +2659,11 @@ missing_remote
   the ordinary issue sync reconciles the milestone field; for projects this is
   reported as lifecycle/discovery information because GitLab project
   membership is not a normal editable issue field.
+
+blocked
+  An issue discovered below a tracked epic belongs to a GitLab project that is
+  not mapped locally. The safe members are accepted, but the blocked issue is
+  omitted from the baseline and proposed again after the project is mapped.
 ```
 
 The interactive sync drawer has a dedicated `Tracked collections` section for
@@ -2688,7 +2708,18 @@ portfolio milestone refresh 2026-q3
 portfolio milestone refresh 2026-q3 --dry-run
 ```
 
-The targeted refresh also works for projects/milestones imported before tracked
+Refresh an epic and recursively discover every child epic and issue:
+
+```bash
+portfolio epic refresh platform-modernization
+portfolio epic refresh platform-modernization --dry-run
+```
+
+A recursive epic import automatically establishes this tracked collection.
+Moving a descendant inside the tree is detected through its remote parent. A
+work item removed from the tree is reported but never deleted locally.
+
+The targeted refresh also works for projects, milestones, and epics imported before tracked
 collections existed. In that case Portfolio derives an initial baseline from
 already-linked local issues, discovers remote-only members, imports them through
 the normal GitLab issue importer, reconciles all current collection members,
@@ -2699,8 +2730,8 @@ normal `portfolio sync apply` imports newly discovered collection members before
 running the work-item applier. `sync apply --id ...` remains item-scoped and does
 not implicitly import unrelated collection members.
 
-In the TUI, select the top-level **Project** or **Milestone** row and press `u`
-to refresh its issues. The Sync view also includes collection membership changes;
+In the TUI, select a **Project**, **Milestone**, or **Epic** row and press `u`
+to refresh its issues or recursive descendants. The Sync view also includes collection membership changes;
 `S` applies those together with the normal work-item/milestone synchronization.
 
 ### Svelte form autocompletion

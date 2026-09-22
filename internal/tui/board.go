@@ -276,6 +276,9 @@ func (m Model) renderBoard(width, height int) string {
 			if item.Milestone != "" {
 				card += "\n" + m.styles.Muted.Render("  ◇ "+truncate(m.boardMilestoneName(item.Milestone), max(8, colWidth-6)))
 			}
+			if labels := m.compactLabels(item.Labels, max(8, colWidth-4)); labels != "" {
+				card += "\n  " + labels
+			}
 			if ci == m.boardColumn && ii == m.boardCursor {
 				card = m.renderSelectedBlock(card)
 			} else {

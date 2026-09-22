@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -85,5 +86,20 @@ func TestBoardKeyboardTogglesKindAndOpensDetails(t *testing.T) {
 	got = updated.(Model)
 	if got.boardKindValue() != domain.KindEpic {
 		t.Fatalf("board kind = %q, want epic", got.boardKindValue())
+	}
+}
+
+func TestBoardCardsShowResponsiveLabels(t *testing.T) {
+	m := Model{
+		page:  PageBoard,
+		theme: themeByName("dark"),
+		issues: []*domain.WorkItem{
+			{ID: "i1", Kind: domain.KindIssue, Title: "Issue", Status: "To do", Labels: []string{"backend", "oauth"}},
+		},
+	}
+	m.styles = stylesFor(m.theme)
+	got := m.renderBoard(100, 20)
+	if !strings.Contains(got, "#backend") || !strings.Contains(got, "#oauth") {
+		t.Fatalf("board card does not show its labels: %q", got)
 	}
 }

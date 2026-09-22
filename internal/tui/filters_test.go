@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -136,6 +138,37 @@ func TestFilterOptionsRespectOtherFacets(t *testing.T) {
 	}
 	if counts["api"] != 1 || counts["web"] != 1 {
 		t.Fatalf("project facet counts = %#v", counts)
+	}
+}
+
+func TestLabelFilterOptionsListWholeVocabularyAlphabetically(t *testing.T) {
+	m := Model{
+		page:  PageIssues,
+		query: "oauth",
+		issues: []*domain.WorkItem{
+			{ID: "one", Kind: domain.KindIssue, Title: "OAuth callback", State: "open", Labels: []string{"Zeta"}},
+			{ID: "two", Kind: domain.KindIssue, Title: "Database", State: "closed", Labels: []string{"alpha"}},
+		},
+		epics: []*domain.WorkItem{
+			{ID: "epic", Kind: domain.KindEpic, Labels: []string{"beta", "zeta"}},
+		},
+		projects: []*domain.Project{
+			{ID: "api", Defaults: domain.ProjectDefaults{Labels: []string{"Gamma"}}},
+		},
+	}
+	options := m.filterOptions(FilterLabel, FilterSet{FilterByState: []string{"open"}})
+	got := make([]string, 0, len(options))
+	counts := map[string]int{}
+	for _, option := range options {
+		got = append(got, option.Label)
+		counts[strings.ToLower(option.Value)] = option.Count
+	}
+	want := []string{"alpha", "beta", "Gamma", "zeta"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("label options = %#v, want %#v", got, want)
+	}
+	if counts["zeta"] != 1 || counts["alpha"] != 0 || counts["beta"] != 0 || counts["gamma"] != 0 {
+		t.Fatalf("contextual label counts = %#v", counts)
 	}
 }
 

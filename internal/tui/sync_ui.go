@@ -60,6 +60,10 @@ func (m Model) buildSyncBatch(global bool) syncBatchRequest {
 
 		if r.CollectionAction != "" {
 			if global {
+				if r.CollectionAction == portfoliosync.CollectionBlocked {
+					request.BlockedCount++
+					continue
+				}
 				request.IncludeCollections = true
 				request.RemoteCount++
 				appendUnique(&request.RowIDs, seenRows, r.ID)
@@ -259,7 +263,11 @@ func (m Model) renderSyncSummary(width int) string {
 	ready, unresolved, blocked := 0, 0, 0
 	for _, r := range m.syncRows() {
 		if r.CollectionAction != "" {
-			ready++
+			if r.CollectionAction == portfoliosync.CollectionBlocked {
+				blocked++
+			} else {
+				ready++
+			}
 			continue
 		}
 		switch r.Action {

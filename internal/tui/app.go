@@ -1050,7 +1050,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = "Reloading local files"
 		return m, m.loadCmd()
 	case "u":
-		if m.page == PageProjects || m.page == PageMilestones {
+		if m.page == PageProjects || m.page == PageMilestones || m.page == PageEpics {
 			if m.remote == "" {
 				m.err = fmt.Errorf("no remote configured")
 				m.status = "Cannot refresh collection"
@@ -1058,7 +1058,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			r, ok := m.selected()
 			if !ok {
-				m.status = "Select a project or milestone first"
+				m.status = "Select a project, milestone, or epic first"
 				return m, nil
 			}
 			kind := portfoliosync.CollectionProject
@@ -1067,10 +1067,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					m.status = "Select the project row, not one of its issues"
 					return m, nil
 				}
-			} else {
+			} else if m.page == PageMilestones {
 				kind = portfoliosync.CollectionMilestone
 				if r.Kind != domain.KindMilestone {
 					m.status = "Select the milestone row, not one of its issues"
+					return m, nil
+				}
+			} else {
+				kind = portfoliosync.CollectionEpic
+				if r.Kind != domain.KindEpic {
+					m.status = "Select an epic row, not one of its issues"
 					return m, nil
 				}
 			}
@@ -2593,11 +2599,34 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	if strings.TrimSpace(secondaryText) == "" {
 		secondaryText = r.ID
 	}
-	secondary := secondaryPrefix + m.styles.Muted.Render(truncate(secondaryText, secondaryWidth))
+	secondary := secondaryPrefix + m.renderRowSecondaryContent(secondaryText, r.Labels, secondaryWidth)
 	secondary = padToWidth(secondary, contentWidth)
 
 	gutter := m.selectionGutter(selected)
 	return []string{gutter + primary, gutter + secondary}
+}
+
+func (m Model) renderRowSecondaryContent(metadata string, labels []string, width int) string {
+	metadata = strings.TrimSpace(metadata)
+	metadataText := m.styles.Muted.Render(truncate(metadata, width))
+	if len(sortedUniqueLabels(labels)) == 0 {
+		return metadataText
+	}
+	allLabels := m.compactLabels(labels, 1<<20)
+	if metadata == "" {
+		return m.compactLabels(labels, width)
+	}
+	if lipgloss.Width(metadataText)+2+lipgloss.Width(allLabels) <= width {
+		gap := max(2, width-lipgloss.Width(metadataText)-lipgloss.Width(allLabels))
+		return metadataText + strings.Repeat(" ", gap) + allLabels
+	}
+
+	labelWidth := max(10, width*45/100)
+	labelWidth = min(labelWidth, max(1, width-3))
+	metadataWidth := max(1, width-labelWidth-2)
+	metadataText = m.styles.Muted.Render(truncate(metadata, metadataWidth))
+	labelText := m.compactLabels(labels, labelWidth)
+	return padToWidth(metadataText, metadataWidth) + "  " + labelText
 }
 
 func (m Model) rowPrimaryMetadata(r row, width int) string {
@@ -2724,17 +2753,6 @@ func (m Model) rowSecondaryMetadata(r row) string {
 	}
 	if len(r.Assignees) > 0 {
 		add("assignees " + m.compactAssignees(r.Assignees))
-	}
-	if len(r.Labels) > 0 {
-		labels := r.Labels
-		if len(labels) > 2 {
-			labels = labels[:2]
-		}
-		text := strings.Join(labels, ", ")
-		if len(r.Labels) > len(labels) {
-			text += fmt.Sprintf(" +%d", len(r.Labels)-len(labels))
-		}
-		add("labels " + text)
 	}
 	return strings.Join(parts, " · ")
 }
@@ -2897,8 +2915,8 @@ func (m Model) renderDetails(width, height int) string {
 	}
 	if len(r.Labels) > 0 {
 		lines = append(lines, "", m.styles.Heading.Render("Labels"))
-		lines = append(lines, detailChipLines(r.Labels, width, func(value string) string {
-			return m.styles.Chip.Render(value)
+		lines = append(lines, detailChipLines(sortedUniqueLabels(r.Labels), width, func(value string) string {
+			return m.renderLabel(value)
 		})...)
 	}
 	if len(r.DependsOn) > 0 {
@@ -3160,7 +3178,7 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageProjects || m.page == PageMilestones {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else if m.page == PageEpics {
-		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"v", "issues"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"v", "issues"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh descendants"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	}
@@ -3413,7 +3431,15 @@ func (m Model) syncRows() []row {
 		if strings.TrimSpace(c.CollectionTitle) != "" {
 			title = fmt.Sprintf("%s · %s", c.CollectionTitle, c.Member.Title)
 		}
-		out = append(out, row{ID: c.ID, Kind: domain.KindIssue, Title: title, Action: portfoliosync.ActionPull, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, RemoteRef: "#" + c.Member.IID, Description: c.Reason, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
+		action := portfoliosync.ActionPull
+		if c.Action == portfoliosync.CollectionBlocked {
+			action = portfoliosync.ActionBlocked
+		}
+		remoteRef := "#" + c.Member.IID
+		if c.Member.Kind == domain.KindEpic {
+			remoteRef = "&" + c.Member.IID
+		}
+		out = append(out, row{ID: c.ID, Kind: c.Member.Kind, Title: title, Action: action, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, Parent: c.Member.ParentID, RemoteRef: remoteRef, Description: c.Reason, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
 	}
 	return out
 }
