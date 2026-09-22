@@ -34,6 +34,41 @@ const emptyFilterValue = "__none__"
 
 type FilterSet map[FilterKey][]string
 
+type FilterMatchMode string
+
+const (
+	FilterMatchAny FilterMatchMode = "any"
+	FilterMatchAll FilterMatchMode = "all"
+)
+
+type FilterModes map[FilterKey]FilterMatchMode
+
+func (m FilterModes) Clone() FilterModes {
+	clone := FilterModes{}
+	for key, mode := range m {
+		clone[key] = mode
+	}
+	return clone
+}
+
+func defaultFilterMode(key FilterKey) FilterMatchMode {
+	if key == FilterLabel {
+		return FilterMatchAll
+	}
+	return FilterMatchAny
+}
+
+func filterMode(modes FilterModes, key FilterKey) FilterMatchMode {
+	if mode := modes[key]; mode == FilterMatchAll || mode == FilterMatchAny {
+		return mode
+	}
+	return defaultFilterMode(key)
+}
+
+func supportsFilterMode(key FilterKey) bool {
+	return key == FilterLabel
+}
+
 func (s FilterSet) Clone() FilterSet {
 	clone := FilterSet{}
 	for key, values := range s {
@@ -87,6 +122,7 @@ type filterOption struct {
 
 type filterPanel struct {
 	Draft  FilterSet
+	Modes  FilterModes
 	Facet  int
 	Option int
 }
@@ -106,7 +142,7 @@ func filtersForPage(page Page) []filterDefinition {
 	case PageSync:
 		return []filterDefinition{{FilterAction, "Action"}, {FilterKind, "Kind"}, {FilterByState, "State"}, {FilterProject, "Project"}, {FilterField, "Changed field"}}
 	case PageBoard:
-		return []filterDefinition{{FilterByState, "State"}, {FilterStatus, "Status"}, {FilterProject, "Project"}, {FilterEpic, "Epic subtree"}, {FilterLabel, "Labels"}, {FilterAssignee, "Assignees"}}
+		return []filterDefinition{{FilterByState, "State"}, {FilterStatus, "Status"}, {FilterProject, "Project"}, {FilterEpic, "Epic subtree"}, {FilterMilestone, "Milestone"}, {FilterLabel, "Labels"}, {FilterAssignee, "Assignees"}, {FilterRemote, "Remote"}}
 	default:
 		return nil
 	}
@@ -241,12 +277,16 @@ func containsString(values []string, target string) bool {
 }
 
 func (m Model) rowMatchesFilters(r row, filters FilterSet, except FilterKey) bool {
+	return m.rowMatchesFiltersWithModes(r, filters, m.filterModes, except)
+}
+
+func (m Model) rowMatchesFiltersWithModes(r row, filters FilterSet, modes FilterModes, except FilterKey) bool {
 	for key, selected := range filters {
 		if key == except || len(selected) == 0 {
 			continue
 		}
 		values := m.filterValuesForRow(r, key)
-		if key == FilterLabel {
+		if filterMode(modes, key) == FilterMatchAll {
 			for _, expected := range selected {
 				if !containsString(values, expected) {
 					return false
@@ -324,11 +364,10 @@ func (m Model) rowsForFilterOptions() []row {
 	case PageSync:
 		return m.syncRows()
 	case PageBoard:
-		rows := make([]row, 0, len(m.issues))
-		for _, issue := range m.issues {
-			if milestoneIDForRef(m.milestones, issue.Milestone) == m.boardMilestone {
-				rows = append(rows, m.workItemRow(issue, 0, false, false))
-			}
+		items := m.boardItems()
+		rows := make([]row, 0, len(items))
+		for _, item := range items {
+			rows = append(rows, m.workItemRow(item, 0, false, false))
 		}
 		return rows
 	default:
@@ -336,10 +375,14 @@ func (m Model) rowsForFilterOptions() []row {
 	}
 }
 
-func (m Model) filterOptions(key FilterKey, draft FilterSet) []filterOption {
+func (m Model) filterOptions(key FilterKey, draft FilterSet, modes ...FilterModes) []filterOption {
+	activeModes := m.filterModes
+	if len(modes) > 0 {
+		activeModes = modes[0]
+	}
 	counts := map[string]int{}
 	for _, r := range m.rowsForFilterOptions() {
-		if !m.rowMatchesFilters(r, draft, key) || !rowMatchesQuery(r, m.query) {
+		if !m.rowMatchesFiltersWithModes(r, draft, activeModes, key) || !rowMatchesQuery(r, m.query) {
 			continue
 		}
 		for _, value := range m.filterValuesForRow(r, key) {
@@ -365,6 +408,10 @@ func (m Model) filterOptions(key FilterKey, draft FilterSet) []filterOption {
 }
 
 func (m Model) filterSummary(filters FilterSet) string {
+	return m.filterSummaryWithModes(filters, m.filterModes)
+}
+
+func (m Model) filterSummaryWithModes(filters FilterSet, modes FilterModes) string {
 	parts := []string{}
 	for _, definition := range filtersForPage(m.page) {
 		values := filters[definition.Key]
@@ -376,8 +423,12 @@ func (m Model) filterSummary(filters FilterSet) string {
 			labels = append(labels, m.filterValueLabel(definition.Key, value))
 		}
 		separator := ","
-		if definition.Key == FilterLabel {
-			separator = "+"
+		if supportsFilterMode(definition.Key) {
+			if filterMode(modes, definition.Key) == FilterMatchAll {
+				separator = "+"
+			} else {
+				separator = "|"
+			}
 		}
 		parts = append(parts, strings.ToLower(definition.Label)+"="+strings.Join(labels, separator))
 	}
@@ -392,7 +443,7 @@ func (m Model) renderFilterPanel(width, height int) string {
 	}
 	panel.Facet = min(max(0, panel.Facet), len(definitions)-1)
 	definition := definitions[panel.Facet]
-	options := m.filterOptions(definition.Key, panel.Draft)
+	options := m.filterOptions(definition.Key, panel.Draft, panel.Modes)
 	if len(options) > 0 {
 		panel.Option = min(max(0, panel.Option), len(options)-1)
 	} else {
@@ -414,7 +465,11 @@ func (m Model) renderFilterPanel(width, height int) string {
 		facets = append(facets, label)
 	}
 	lines = append(lines, truncateANSI(strings.Join(facets, " "), width), "")
-	if summary := m.filterSummary(panel.Draft); summary != "" {
+	if supportsFilterMode(definition.Key) {
+		mode := strings.ToUpper(string(filterMode(panel.Modes, definition.Key)))
+		lines = append(lines, m.styles.Muted.Render("Match selected labels: ")+m.styles.ActiveTab.Render(mode)+m.styles.Muted.Render("  [o] change"), "")
+	}
+	if summary := m.filterSummaryWithModes(panel.Draft, panel.Modes); summary != "" {
 		lines = append(lines, m.styles.Muted.Render("Active: "+truncate(summary, max(10, width-8))), "")
 	}
 
@@ -440,7 +495,11 @@ func (m Model) renderFilterPanel(width, height int) string {
 			lines = append(lines, line)
 		}
 	}
-	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("space") + " toggle  " + m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("esc") + " cancel"
+	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("space") + " toggle  "
+	if supportsFilterMode(definition.Key) {
+		footer += m.styles.FooterKey.Render("o") + " any/all  "
+	}
+	footer += m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("esc") + " cancel"
 	lines = append(lines, "", truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -463,6 +522,7 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		m.filters = panel.Draft.Clone()
+		m.filterModes = panel.Modes.Clone()
 		m.filterPanel = nil
 		m.cursor, m.boardColumn, m.boardCursor = 0, 0, 0
 		m.rebuildRows()
@@ -479,7 +539,7 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		panel.Facet = (panel.Facet + 1) % len(definitions)
 		panel.Option = 0
 	case "j", "down":
-		options := m.filterOptions(definitions[panel.Facet].Key, panel.Draft)
+		options := m.filterOptions(definitions[panel.Facet].Key, panel.Draft, panel.Modes)
 		if len(options) > 0 {
 			panel.Option = min(panel.Option+1, len(options)-1)
 		}
@@ -487,10 +547,36 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		panel.Option = max(0, panel.Option-1)
 	case " ", "space":
 		definition := definitions[panel.Facet]
-		options := m.filterOptions(definition.Key, panel.Draft)
+		options := m.filterOptions(definition.Key, panel.Draft, panel.Modes)
 		if panel.Option >= 0 && panel.Option < len(options) {
-			panel.Draft.Toggle(definition.Key, options[panel.Option].Value)
-			panel.Option = min(panel.Option, max(0, len(m.filterOptions(definition.Key, panel.Draft))-1))
+			value := options[panel.Option].Value
+			if value == emptyFilterValue && !panel.Draft.Has(definition.Key, value) {
+				panel.Draft[definition.Key] = []string{value}
+			} else {
+				if value != emptyFilterValue {
+					selected := panel.Draft[definition.Key]
+					panel.Draft[definition.Key] = selected[:0]
+					for _, current := range selected {
+						if current != emptyFilterValue {
+							panel.Draft[definition.Key] = append(panel.Draft[definition.Key], current)
+						}
+					}
+				}
+				panel.Draft.Toggle(definition.Key, value)
+			}
+			panel.Option = min(panel.Option, max(0, len(m.filterOptions(definition.Key, panel.Draft, panel.Modes))-1))
+		}
+	case "o":
+		key := definitions[panel.Facet].Key
+		if supportsFilterMode(key) {
+			if panel.Modes == nil {
+				panel.Modes = FilterModes{}
+			}
+			if filterMode(panel.Modes, key) == FilterMatchAll {
+				panel.Modes[key] = FilterMatchAny
+			} else {
+				panel.Modes[key] = FilterMatchAll
+			}
 		}
 	case "x":
 		delete(panel.Draft, definitions[panel.Facet].Key)
