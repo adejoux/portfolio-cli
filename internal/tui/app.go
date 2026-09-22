@@ -66,7 +66,6 @@ type Model struct {
 	projectRepo   *markdown.ProjectRepository
 	milestoneRepo *markdown.MilestoneRepository
 	store         *portfoliosync.Store
-	applier       *portfoliosync.Applier
 	itemService   *service.Service
 
 	epics          []*domain.WorkItem
@@ -94,9 +93,14 @@ type Model struct {
 	importFilters map[importFilterKind]FilterSet
 	assigneeNames map[string]string
 
-	syncChanges       []portfoliosync.Change
-	collectionChanges []portfoliosync.CollectionChange
-	resolutions       map[string]portfoliosync.ConflictPolicy
+	syncChanges         []portfoliosync.Change
+	collectionChanges   []portfoliosync.CollectionChange
+	resolutions         map[string]portfoliosync.ConflictPolicy
+	syncSelected        map[string]bool
+	syncExecution       map[string]syncExecutionState
+	syncConfirm         *syncBatchRequest
+	syncReplanAfterLoad bool
+	syncPlanGeneration  uint64
 
 	theme            Theme
 	styles           Styles
@@ -294,13 +298,14 @@ type loadedMsg struct {
 type syncPlanMsg struct {
 	changes     []portfoliosync.Change
 	collections []portfoliosync.CollectionChange
+	generation  uint64
 	err         error
 }
 
 type syncApplyMsg struct {
-	result     portfoliosync.ApplyResult
-	selectedID string
-	err        error
+	result  portfoliosync.ApplyResult
+	request syncBatchRequest
+	err     error
 }
 
 type collectionRefreshedMsg struct {
@@ -349,11 +354,12 @@ func Run(opts Options) error {
 		projectRepo:      projects,
 		milestoneRepo:    markdown.NewMilestoneRepository(cfg),
 		store:            store,
-		applier:          portfoliosync.NewApplier(cfg, items, projects, store),
 		itemService:      service.New(items, projects, template.New(cfg)),
 		page:             PagePortfolio,
 		expanded:         map[string]bool{},
 		resolutions:      map[string]portfoliosync.ConflictPolicy{},
+		syncSelected:     map[string]bool{},
+		syncExecution:    map[string]syncExecutionState{},
 		viewStates:       map[Page]viewState{},
 		filters:          FilterSet{},
 		importFilters:    map[importFilterKind]FilterSet{},
@@ -420,6 +426,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectID(m.selectAfterLoad)
 			m.selectAfterLoad = ""
 		}
+		if m.syncReplanAfterLoad {
+			m.syncReplanAfterLoad = false
+			m.busy = true
+			m.status = "Refreshing sync plan…"
+			return m, tea.Batch(m.refreshAssigneeNamesCmd(), m.beginSyncPlan())
+		}
 		return m, m.refreshAssigneeNamesCmd()
 	case assigneeNamesRefreshedMsg:
 		if msg.err != nil {
@@ -443,6 +455,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = fmt.Sprintf("Loaded %d GitLab work item statuses", len(msg.statuses))
 		return m, nil
 	case syncPlanMsg:
+		if msg.generation != m.syncPlanGeneration {
+			m.logDebug("ignored stale sync plan", "generation", msg.generation, "current", m.syncPlanGeneration)
+			return m, nil
+		}
 		m.busy = false
 		if msg.err != nil {
 			m.err = msg.err
@@ -452,11 +468,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncChanges = msg.changes
 		m.collectionChanges = msg.collections
+		m.syncExecution = map[string]syncExecutionState{}
 		m.switchPage(PageSync)
 		m.cursor = 0
 		m.status = fmt.Sprintf("Sync plan: %d changes", countNonNoop(msg.changes)+len(msg.collections))
 		m.err = nil
 		m.rebuildRows()
+		m.pruneSyncSelection()
 		return m, nil
 	case collectionRefreshedMsg:
 		m.busy = false
@@ -468,25 +486,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.err = nil
 		m.status = fmt.Sprintf("Refreshed %s %s: %d imported, %d updated, %d pulled, %d missing remote", msg.kind, msg.id, msg.result.ImportedMembers, msg.result.Updated, msg.result.Pulled, msg.result.MissingRemoteMembers)
-		return m, tea.Batch(m.loadCmd(), m.syncPlanCmd())
+		m.syncReplanAfterLoad = true
+		return m, m.loadCmd()
 	case syncApplyMsg:
 		m.busy = false
 		if msg.err != nil {
+			for _, id := range msg.request.RowIDs {
+				m.syncExecution[id] = syncExecutionState{Status: syncExecutionFailed, Error: msg.err.Error()}
+			}
 			m.err = msg.err
 			m.logError("sync apply failed", msg.err)
-			m.status = "Sync apply failed"
+			m.status = fmt.Sprintf("Sync failed for %d item(s)", msg.request.readyCount())
 			return m, nil
 		}
-		if msg.selectedID != "" {
-			m.status = fmt.Sprintf("Applied %s: %d created, %d updated, %d pulled, %d closed, %d blocked", msg.selectedID, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked)
-			delete(m.resolutions, msg.selectedID)
-		} else {
-			m.status = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
-			m.resolutions = map[string]portfoliosync.ConflictPolicy{}
+		for _, id := range msg.request.RowIDs {
+			m.syncExecution[id] = syncExecutionState{Status: syncExecutionSynced}
+			delete(m.resolutions, id)
+			delete(m.syncSelected, id)
 		}
+		m.status = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
 		m.err = nil
+		m.busy = true
 		m.diffView = false
-		return m, tea.Batch(m.loadCmd(), m.syncPlanCmd())
+		m.syncReplanAfterLoad = true
+		return m, m.loadCmd()
 	case createResultMsg:
 		m.busy = false
 		if msg.Err != nil {
@@ -824,6 +847,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.filterPanel != nil {
 		return m.handleFilterKey(msg)
 	}
+	if m.syncConfirm != nil {
+		return m.handleSyncConfirmKey(msg)
+	}
 	if m.projectImport != nil {
 		return m.handleProjectImportKey(msg)
 	}
@@ -979,13 +1005,31 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.page == PageBoard {
 			m.boardMoveColumn(1)
 		} else if m.page == PageSync && key == "l" {
-			m.resolveSelected(portfoliosync.ConflictLocal)
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			resolved := m.resolveSyncSelection(portfoliosync.ConflictLocal)
+			if resolved == 0 {
+				m.status = "Select one or more conflicts first"
+			} else {
+				m.status = fmt.Sprintf("%d conflict(s): local wins", resolved)
+			}
 		} else {
 			m.setExpanded(true)
 		}
 	case "r":
 		if m.page == PageSync {
-			m.resolveSelected(portfoliosync.ConflictRemote)
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			resolved := m.resolveSyncSelection(portfoliosync.ConflictRemote)
+			if resolved == 0 {
+				m.status = "Select one or more conflicts first"
+			} else {
+				m.status = fmt.Sprintf("%d conflict(s): GitLab wins", resolved)
+			}
 		} else {
 			m.status = "Reloading local files"
 			return m, m.loadCmd()
@@ -1048,28 +1092,48 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.detailOffset = 0
 			}
 		}
+	case " ", "space":
+		if m.page == PageSync {
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			m.toggleSyncSelection()
+		}
+	case "A", "shift+a":
+		if m.page == PageSync {
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			m.selectAllVisibleSyncRows()
+		}
+	case "x":
+		if m.page == PageSync {
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			m.syncSelected = map[string]bool{}
+			m.status = "Sync selection cleared"
+		}
 	case "a":
 		if m.page == PageSync {
-			r, ok := m.selected()
-			if !ok {
-				m.status = "Select a sync item first"
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
 				return m, nil
 			}
-			if r.CollectionAction != "" {
-				m.status = "Collection membership changes are applied together with S, or refresh the project/milestone with u"
+			request := m.buildSyncBatch(false)
+			if request.readyCount() == 0 {
+				m.status = m.syncNothingReadyMessage(request)
 				return m, nil
 			}
-			if r.Action == portfoliosync.ActionConflict && m.resolutions[r.ID] == "" {
-				m.status = "Resolve this conflict with l (local) or r (GitLab) before applying it"
+			if len(m.syncSelected) > 0 || request.readyCount() > 1 {
+				m.syncConfirm = &request
+				m.status = fmt.Sprintf("Review %d selected sync item(s)", request.readyCount())
 				return m, nil
 			}
-			if r.Action == portfoliosync.ActionBlocked {
-				m.status = "This item is blocked by an invalid dependency; press m or e to change its milestone"
-				return m, nil
-			}
-			m.busy = true
-			m.status = "Applying selected item " + r.ID + "…"
-			return m, m.syncApplySelectedCmd(r.ID)
+			return m, m.beginSyncBatch(request)
 		}
 	case "M", "shift+m":
 		if m.page == PageBoard {
@@ -1200,19 +1264,32 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.err = fmt.Errorf("no remote configured")
 			return m, nil
 		}
+		if m.busy {
+			m.status = "Wait for the current sync operation to finish"
+			return m, nil
+		}
 		m.busy = true
+		m.syncExecution = map[string]syncExecutionState{}
 		m.logInfo("sync plan started", "remote", m.remote)
 		m.status = "Building remote sync plan…"
-		return m, m.syncPlanCmd()
+		return m, m.beginSyncPlan()
 	case "S", "shift+s":
 		if m.remote == "" {
 			m.err = fmt.Errorf("no remote configured")
 			return m, nil
 		}
-		m.busy = true
-		m.logInfo("sync apply started", "remote", m.remote)
-		m.status = "Applying sync…"
-		return m, m.syncApplyCmd()
+		if m.busy {
+			m.status = "Wait for the current sync operation to finish"
+			return m, nil
+		}
+		request := m.buildSyncBatch(true)
+		if request.readyCount() == 0 {
+			m.status = m.syncNothingReadyMessage(request)
+			return m, nil
+		}
+		m.logInfo("global sync ready", "remote", m.remote, "items", request.readyCount(), "unresolved", request.UnresolvedCount, "blocked", request.BlockedCount)
+		m.syncConfirm = &request
+		m.status = fmt.Sprintf("Review %d ready sync item(s)", request.readyCount())
 	case "?":
 		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter details · v epic issues · / search · n new · e edit · E description · s plan · S apply · q quit"
 	}
@@ -2249,6 +2326,8 @@ func (m Model) render() string {
 	var body string
 	if m.filterPanel != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderFilterPanel(max(18, w-6), bodyH-2))
+	} else if m.syncConfirm != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderSyncConfirmation(max(18, w-6), bodyH-2))
 	} else if m.page == PageBoard && m.milestoneImport == nil && m.workItemImport == nil && m.projectImport == nil && m.createForm == nil && m.justCreated == nil {
 		body = m.renderBoard(w, bodyH)
 	} else if m.projectImport != nil {
@@ -2322,6 +2401,10 @@ func (m Model) renderHeader(width int) string {
 func (m Model) renderList(width, height int) string {
 	lines := []string{m.renderListHeading(width)}
 	height--
+	if m.page == PageSync {
+		lines = append(lines, m.renderSyncSummary(width))
+		height--
+	}
 	if summary := m.filterSummary(m.filters); summary != "" {
 		lines = append(lines, m.styles.Muted.Render(truncate("Filters: "+summary+"  [F clear]", width)))
 		height--
@@ -2416,7 +2499,7 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	} else if r.Depth > 0 {
 		branch = "└─"
 	}
-	prefix := indent + branch + " " + m.kindSymbol(r) + " "
+	prefix := indent + branch + " " + m.syncSelectionMark(r) + m.kindSymbol(r) + " "
 	right := m.rowPrimaryMetadata(r, width)
 	rightWidth := lipgloss.Width(right)
 	gap := 0
@@ -2461,7 +2544,11 @@ func (m Model) rowPrimaryMetadata(r row, width int) string {
 	}
 	parts := []string{}
 	if r.Action != "" {
-		parts = append(parts, syncBadge(m.styles, r.Action))
+		if badge := m.syncPlanBadge(r); badge != "" {
+			parts = append(parts, badge)
+		} else {
+			parts = append(parts, syncBadge(m.styles, r.Action))
+		}
 	} else if status := m.rowStatusSummary(r); status != "" {
 		parts = append(parts, m.styles.Status.Render(truncate(status, 20)))
 	}
@@ -2505,9 +2592,19 @@ func (m Model) rowSecondaryMetadata(r row) string {
 		case portfoliosync.ActionPull:
 			add("GitLab → local")
 		case portfoliosync.ActionConflict:
-			add("local ↔ GitLab")
+			switch m.resolutions[r.ID] {
+			case portfoliosync.ConflictLocal:
+				add("local → GitLab")
+			case portfoliosync.ConflictRemote:
+				add("GitLab → local")
+			default:
+				add("choice required: local ↔ GitLab")
+			}
 		default:
 			add("local → GitLab")
+		}
+		if state, ok := m.syncExecution[r.ID]; ok && state.Status == syncExecutionFailed && state.Error != "" {
+			add("error: " + state.Error)
 		}
 		if len(r.Fields) > 0 {
 			add("changed: " + strings.Join(r.Fields, ", "))
@@ -2935,7 +3032,9 @@ func (m Model) renderStatusBar(width int) string {
 
 func (m Model) renderFooter(width int) string {
 	var pairs [][2]string
-	if m.projectImport != nil {
+	if m.syncConfirm != nil {
+		pairs = [][2]string{{"enter", "confirm"}, {"esc", "cancel"}, {"q", "quit"}}
+	} else if m.projectImport != nil {
 		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"esc", "cancel"}}
 	} else if m.workItemImport != nil {
 		if m.workItemImport.Kind == domain.KindEpic {
@@ -2967,9 +3066,9 @@ func (m Model) renderFooter(width int) string {
 	} else if m.detailView {
 		pairs = [][2]string{{"esc", "list"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync && m.diffView {
-		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+		pairs = [][2]string{{"esc", "back"}, {"space", "select"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"f", "filters"}, {"enter/d", "diff"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply item"}, {"S", "apply all"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "source"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else if m.page == PageEpics {
@@ -3290,7 +3389,7 @@ func (m Model) loadCmd() tea.Cmd {
 	}
 }
 
-func (m Model) syncPlanCmd() tea.Cmd {
+func (m Model) syncPlanCmd(generation uint64) tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
 	projects := append([]*domain.Project{}, m.projects...)
@@ -3304,22 +3403,22 @@ func (m Model) syncPlanCmd() tea.Cmd {
 		ctx := context.Background()
 		plan, err := portfoliosync.RemotePlan(ctx, cfg, remote, items, store, debug, debugOut)
 		if err != nil {
-			return syncPlanMsg{err: err}
+			return syncPlanMsg{generation: generation, err: err}
 		}
 		mchanges, err := portfoliosync.RemoteMilestonePlan(ctx, cfg, remote, milestones, store, debug, debugOut)
 		if err != nil {
-			return syncPlanMsg{err: err}
+			return syncPlanMsg{generation: generation, err: err}
 		}
 		collectionPlan, err := portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
 		if err != nil {
-			return syncPlanMsg{err: err}
+			return syncPlanMsg{generation: generation, err: err}
 		}
 		changes := append(mchanges, plan.Changes...)
-		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes}
+		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes, generation: generation}
 	}
 }
 
-func (m Model) syncApplyCmd() tea.Cmd {
+func (m Model) syncApplyBatchCmd(request syncBatchRequest) tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	itemsRepo, projectRepo, milestoneRepo := m.itemsRepo, m.projectRepo, m.milestoneRepo
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
@@ -3336,56 +3435,57 @@ func (m Model) syncApplyCmd() tea.Cmd {
 	}
 	return func() tea.Msg {
 		ctx := context.Background()
-		collectionPlan, err := portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
-		if err != nil {
-			return syncApplyMsg{err: fmt.Errorf("collection plan: %w", err)}
+		result := portfoliosync.ApplyResult{}
+		itemIDs := append([]string{}, request.ItemIDs...)
+		var collectionPlan portfoliosync.CollectionPlan
+		var collectionResult portfolioimport.CollectionApplyResult
+		if request.IncludeCollections {
+			var err error
+			collectionPlan, err = portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
+			if err != nil {
+				return syncApplyMsg{request: request, err: fmt.Errorf("collection plan: %w", err)}
+			}
+			collectionResult, err = portfolioimport.ApplyCollectionImports(ctx, cfg, remote, itemsRepo, projectRepo, milestoneRepo, collectionPlan, nil)
+			if err != nil {
+				return syncApplyMsg{request: request, err: err}
+			}
+			epics, err := itemsRepo.List(domain.KindEpic)
+			if err != nil {
+				return syncApplyMsg{request: request, err: err}
+			}
+			issues, err := itemsRepo.List(domain.KindIssue)
+			if err != nil {
+				return syncApplyMsg{request: request, err: err}
+			}
+			items = append(epics, issues...)
+			seen := make(map[string]bool, len(itemIDs)+len(collectionResult.LocalIDs))
+			uniqueIDs := make([]string, 0, len(itemIDs)+len(collectionResult.LocalIDs))
+			for _, id := range append(itemIDs, collectionResult.LocalIDs...) {
+				appendUnique(&uniqueIDs, seen, id)
+			}
+			itemIDs = uniqueIDs
 		}
-		collectionResult, err := portfolioimport.ApplyCollectionImports(ctx, cfg, remote, itemsRepo, projectRepo, milestoneRepo, collectionPlan, nil)
-		if err != nil {
-			return syncApplyMsg{err: err}
+		if len(itemIDs) > 0 {
+			var err error
+			result, err = portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(ctx, remote, items, portfoliosync.ApplyOptions{
+				ConflictPolicy:    portfoliosync.ConflictFail,
+				ConflictOverrides: overrides,
+				ItemIDs:           itemIDs,
+				DebugGraphQL:      debug,
+				DebugOut:          debugOut,
+			})
+			if err != nil {
+				return syncApplyMsg{result: result, request: request, err: err}
+			}
 		}
-		epics, err := itemsRepo.List(domain.KindEpic)
-		if err != nil {
-			return syncApplyMsg{err: err}
+		if request.IncludeCollections {
+			result.ImportedMembers = collectionResult.ImportedMembers
+			result.MissingRemoteMembers = collectionResult.MissingRemoteMembers
+			if err := store.RecordCollectionBaselines(remote, collectionPlan.Current); err != nil {
+				return syncApplyMsg{result: result, request: request, err: fmt.Errorf("record collection baselines: %w", err)}
+			}
 		}
-		issues, err := itemsRepo.List(domain.KindIssue)
-		if err != nil {
-			return syncApplyMsg{err: err}
-		}
-		items = append(epics, issues...)
-		result, err := portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(ctx, remote, items, portfoliosync.ApplyOptions{ConflictPolicy: portfoliosync.ConflictFail, ConflictOverrides: overrides, DebugGraphQL: debug, DebugOut: debugOut})
-		if err != nil {
-			return syncApplyMsg{result: result, err: err}
-		}
-		result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
-		if err := store.RecordCollectionBaselines(remote, collectionPlan.Current); err != nil {
-			return syncApplyMsg{result: result, err: fmt.Errorf("record collection baselines: %w", err)}
-		}
-		return syncApplyMsg{result: result}
-	}
-}
-
-func (m Model) syncApplySelectedCmd(id string) tea.Cmd {
-	remote, applier := m.remote, m.applier
-	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
-	overrides := make(map[string]portfoliosync.ConflictPolicy, len(m.resolutions))
-	for itemID, p := range m.resolutions {
-		overrides[itemID] = p
-	}
-	debug := m.debug
-	debugOut := io.Discard
-	if m.logger != nil {
-		debugOut = m.logger.Writer()
-	}
-	return func() tea.Msg {
-		result, err := applier.Apply(context.Background(), remote, items, portfoliosync.ApplyOptions{
-			ConflictPolicy:    portfoliosync.ConflictFail,
-			ConflictOverrides: overrides,
-			ItemIDs:           []string{id},
-			DebugGraphQL:      debug,
-			DebugOut:          debugOut,
-		})
-		return syncApplyMsg{result: result, selectedID: id, err: err}
+		return syncApplyMsg{result: result, request: request}
 	}
 }
 
