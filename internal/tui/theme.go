@@ -85,8 +85,8 @@ func themeByName(name string) Theme {
 
 func stylesFor(t Theme) Styles {
 	return Styles{
-		Panel:           lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
-		ActivePanel:     lipgloss.NewStyle().Foreground(t.Text).Background(t.Surface).Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(0, 1),
+		Panel:           lipgloss.NewStyle().Foreground(t.Text).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
+		ActivePanel:     lipgloss.NewStyle().Foreground(t.Text).Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(0, 1),
 		Tab:             lipgloss.NewStyle().Foreground(t.Muted).Padding(0, 1),
 		ActiveTab:       lipgloss.NewStyle().Foreground(t.Accent).Bold(true).Padding(0, 1),
 		SelectionMarker: lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
@@ -111,8 +111,8 @@ func stylesFor(t Theme) Styles {
 		HeaderMetric:    lipgloss.NewStyle().Foreground(t.Muted),
 		FooterKey:       lipgloss.NewStyle().Foreground(t.Accent).Bold(true),
 		FooterText:      lipgloss.NewStyle().Foreground(t.Muted),
-		ConflictBox:     lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Conflict).Padding(0, 1),
-		DiffBox:         lipgloss.NewStyle().Foreground(t.Text).Background(t.SurfaceAlt).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
+		ConflictBox:     lipgloss.NewStyle().Foreground(t.Text).Border(lipgloss.RoundedBorder()).BorderForeground(t.Conflict).Padding(0, 1),
+		DiffBox:         lipgloss.NewStyle().Foreground(t.Text).Border(lipgloss.RoundedBorder()).BorderForeground(t.Border).Padding(0, 1),
 		DiffAdd:         lipgloss.NewStyle().Foreground(t.Success),
 		DiffRemove:      lipgloss.NewStyle().Foreground(t.Danger),
 		DiffContext:     lipgloss.NewStyle().Foreground(t.Muted),
