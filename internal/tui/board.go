@@ -302,7 +302,7 @@ func (m Model) renderBoard(width, height int) string {
 				card += "\n" + m.styles.Epic.Render("  ◈ "+truncate(epic, max(8, colWidth-6)))
 			}
 			if ci == m.boardColumn && ii == m.boardCursor {
-				card = m.styles.SelectedBackground.Inline(true).Render("▌ " + card)
+				card = m.renderSelectedBlock(card)
 			} else {
 				card = "  " + card
 			}
