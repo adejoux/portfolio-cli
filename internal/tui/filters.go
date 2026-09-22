@@ -435,7 +435,7 @@ func (m Model) renderFilterPanel(width, height int) string {
 			}
 			line := fmt.Sprintf("%s %-*s %d", mark, max(8, width-12), truncate(option.Label, max(8, width-12)), option.Count)
 			if i == panel.Option {
-				line = m.styles.Selected.Width(max(10, width-2)).Render("▌ " + line)
+				line = m.renderSelectedLine(line, max(10, width-2))
 			}
 			lines = append(lines, line)
 		}
