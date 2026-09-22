@@ -176,7 +176,24 @@ func (m Model) newContextualCreateForm() (*createForm, error) {
 	case PageSync:
 		return nil, fmt.Errorf("creation is not available from the Sync view")
 	case PageBoard:
-		f := m.newIssueForm("", "", m.boardMilestone)
+		milestone := ""
+		if len(m.filters[FilterMilestone]) == 1 && m.filters[FilterMilestone][0] != emptyFilterValue {
+			milestone = m.filters[FilterMilestone][0]
+		}
+		parent := ""
+		if len(m.filters[FilterEpic]) == 1 && m.filters[FilterEpic][0] != emptyFilterValue {
+			parent = m.filters[FilterEpic][0]
+		}
+		project := ""
+		if len(m.filters[FilterProject]) == 1 && m.filters[FilterProject][0] != emptyFilterValue {
+			project = m.filters[FilterProject][0]
+		}
+		var f *createForm
+		if m.boardKindValue() == domain.KindEpic {
+			f = m.newEpicForm(parent, milestone)
+		} else {
+			f = m.newIssueForm(project, parent, milestone)
+		}
 		cols := m.boardColumns()
 		if m.boardColumn >= 0 && m.boardColumn < len(cols) {
 			setFormValue(f, "status", cols[m.boardColumn].Name)
