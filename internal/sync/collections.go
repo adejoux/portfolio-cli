@@ -18,6 +18,7 @@ type CollectionKind string
 const (
 	CollectionProject   CollectionKind = "project"
 	CollectionMilestone CollectionKind = "milestone"
+	CollectionEpic      CollectionKind = "epic"
 )
 
 type CollectionMember struct {
@@ -25,6 +26,7 @@ type CollectionMember struct {
 	RemoteID    string      `json:"remoteId"`
 	IID         string      `json:"iid,omitempty"`
 	ProjectPath string      `json:"projectPath,omitempty"`
+	ParentID    string      `json:"parentRemoteId,omitempty"`
 	LocalID     string      `json:"localId,omitempty"`
 	Title       string      `json:"title,omitempty"`
 	State       string      `json:"state,omitempty"`
@@ -48,6 +50,7 @@ const (
 	CollectionImport        CollectionAction = "import"
 	CollectionMissingRemote CollectionAction = "missing_remote"
 	CollectionRemoteChange  CollectionAction = "remote_membership"
+	CollectionBlocked       CollectionAction = "blocked"
 )
 
 type CollectionChange struct {
@@ -93,7 +96,7 @@ func (s *Store) RecordCollectionBaseline(remoteName string, collection Collectio
 	if strings.TrimSpace(collection.Key) == "" {
 		collection.Key = CollectionKey(collection.Kind, collection.LocalID)
 	}
-	if collection.Kind != CollectionProject && collection.Kind != CollectionMilestone {
+	if collection.Kind != CollectionProject && collection.Kind != CollectionMilestone && collection.Kind != CollectionEpic {
 		return fmt.Errorf("unsupported collection kind %q", collection.Kind)
 	}
 	if strings.TrimSpace(collection.LocalID) == "" {
@@ -192,6 +195,12 @@ func LocalCollectionSnapshot(
 			milestoneByID[milestone.ID] = milestone
 		}
 	}
+	itemByID := make(map[string]*domain.WorkItem, len(items))
+	for _, item := range items {
+		if item != nil {
+			itemByID[item.ID] = item
+		}
+	}
 
 	tracked := CollectionSnapshot{Key: CollectionKey(kind, localID), Kind: kind, LocalID: strings.TrimSpace(localID), IncludeClosed: includeClosed}
 	switch kind {
@@ -219,36 +228,75 @@ func LocalCollectionSnapshot(
 		}
 		tracked.Title = milestone.Title
 		tracked.RemoteID = ref.ID
+	case CollectionEpic:
+		epic := itemByID[localID]
+		if epic == nil || epic.Kind != domain.KindEpic {
+			return CollectionSnapshot{}, fmt.Errorf("epic %q not found", localID)
+		}
+		ref, linked := epic.Remotes[remoteName]
+		if !linked || strings.TrimSpace(ref.ID) == "" {
+			return CollectionSnapshot{}, fmt.Errorf("epic %q is not linked to remote %q", localID, remoteName)
+		}
+		tracked.Title = epic.Title
+		tracked.RemoteID = ref.ID
+		tracked.IncludeClosed = true
 	default:
 		return CollectionSnapshot{}, fmt.Errorf("unsupported collection kind %q", kind)
 	}
 
 	for _, item := range items {
-		if item == nil || item.Kind != domain.KindIssue {
+		if item == nil || (item.Kind != domain.KindIssue && item.Kind != domain.KindEpic) {
 			continue
 		}
 		ref, linked := item.Remotes[remoteName]
-		if !linked || strings.TrimSpace(ref.IID) == "" {
+		if !linked || (item.Kind == domain.KindEpic && strings.TrimSpace(ref.ID) == "") {
 			continue
 		}
-		project := projectByID[item.Project]
-		if project == nil || strings.TrimSpace(project.GitLab.Path) == "" {
-			continue
+		var projectPath string
+		if item.Kind == domain.KindIssue {
+			project := projectByID[item.Project]
+			if project == nil || strings.TrimSpace(project.GitLab.Path) == "" || strings.TrimSpace(ref.IID) == "" {
+				continue
+			}
+			projectPath = project.GitLab.Path
 		}
 		belongs := false
 		switch kind {
 		case CollectionProject:
 			belongs = item.Project == localID
 		case CollectionMilestone:
-			belongs = localReferencesMilestone(item, milestoneByID[localID])
+			belongs = item.Kind == domain.KindIssue && localReferencesMilestone(item, milestoneByID[localID])
+		case CollectionEpic:
+			belongs = localDescendsFrom(item, localID, itemByID)
 		}
 		if !belongs {
 			continue
 		}
-		tracked.Members = append(tracked.Members, CollectionMember{Kind: domain.KindIssue, RemoteID: strings.TrimSpace(ref.ID), IID: strings.TrimSpace(ref.IID), ProjectPath: strings.TrimSpace(project.GitLab.Path), LocalID: item.ID, Title: item.Title, State: strings.ToLower(strings.TrimSpace(item.State))})
+		parentRemoteID := ""
+		if parent := itemByID[item.Parent]; parent != nil {
+			parentRemoteID = strings.TrimSpace(parent.Remotes[remoteName].ID)
+		}
+		tracked.Members = append(tracked.Members, CollectionMember{Kind: item.Kind, RemoteID: strings.TrimSpace(ref.ID), IID: strings.TrimSpace(ref.IID), ProjectPath: strings.TrimSpace(projectPath), ParentID: parentRemoteID, LocalID: item.ID, Title: item.Title, State: strings.ToLower(strings.TrimSpace(item.State))})
 	}
 	tracked.Members = sortedCollectionMembers(tracked.Members)
 	return tracked, nil
+}
+
+func localDescendsFrom(item *domain.WorkItem, rootID string, items map[string]*domain.WorkItem) bool {
+	seen := map[string]bool{}
+	parentID := strings.TrimSpace(item.Parent)
+	for parentID != "" && !seen[parentID] {
+		if parentID == rootID {
+			return true
+		}
+		seen[parentID] = true
+		parent := items[parentID]
+		if parent == nil || parent.Kind != domain.KindEpic {
+			return false
+		}
+		parentID = strings.TrimSpace(parent.Parent)
+	}
+	return false
 }
 
 func RemoteCollectionPlan(
@@ -310,21 +358,31 @@ func RemoteCollectionPlanWithCollections(
 	}
 	localByMemberKey := map[string]*domain.WorkItem{}
 	for _, item := range items {
-		if item == nil || item.Kind != domain.KindIssue {
+		if item == nil {
 			continue
 		}
 		ref, linked := item.Remotes[remoteName]
-		if !linked || strings.TrimSpace(ref.IID) == "" {
+		if !linked || (item.Kind == domain.KindEpic && strings.TrimSpace(ref.ID) == "") {
 			continue
 		}
-		project := projectsByID[item.Project]
+		member := CollectionMember{Kind: item.Kind, RemoteID: ref.ID, IID: ref.IID}
+		if item.Kind == domain.KindIssue {
+			project := projectsByID[item.Project]
+			if project == nil || strings.TrimSpace(project.GitLab.Path) == "" || strings.TrimSpace(ref.IID) == "" {
+				continue
+			}
+			member.ProjectPath = project.GitLab.Path
+		}
+		localByMemberKey[CollectionMemberKey(member)] = item
+	}
+	mappedProjectPaths := map[string]bool{}
+	for _, project := range projects {
 		if project == nil || strings.TrimSpace(project.GitLab.Path) == "" {
 			continue
 		}
-		key := CollectionMemberKey(CollectionMember{
-			Kind: domain.KindIssue, IID: ref.IID, ProjectPath: project.GitLab.Path,
-		})
-		localByMemberKey[key] = item
+		if project.GitLab.Remote == "" || project.GitLab.Remote == remoteName {
+			mappedProjectPaths[strings.ToLower(strings.Trim(project.GitLab.Path, "/"))] = true
+		}
 	}
 
 	keys := make([]string, 0, len(collections))
@@ -336,6 +394,10 @@ func RemoteCollectionPlanWithCollections(
 	plan := CollectionPlan{Current: map[string]CollectionSnapshot{}}
 	for _, key := range keys {
 		tracked := collections[key]
+		baseline := map[string]CollectionMember{}
+		for _, member := range tracked.Members {
+			baseline[CollectionMemberKey(member)] = member
+		}
 		var summaries []gitlabremote.RecentIssueSummary
 
 		switch tracked.Kind {
@@ -378,17 +440,37 @@ func RemoteCollectionPlanWithCollections(
 			tracked.RemoteID = strconv.Itoa(remoteMilestone.ID)
 			tracked.Title = remoteMilestone.Title
 
+		case CollectionEpic:
+			epic := findCollectionEpic(items, tracked.LocalID)
+			if epic == nil {
+				return CollectionPlan{}, fmt.Errorf("tracked epic collection %s has no local epic", key)
+			}
+			if ref, linked := epic.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
+				tracked.RemoteID = ref.ID
+			}
+			if strings.TrimSpace(tracked.RemoteID) == "" {
+				return CollectionPlan{}, fmt.Errorf("tracked epic collection %s has no remote id", key)
+			}
+			tracked.Title = epic.Title
+			currentMembers, discoverErr := discoverEpicMembers(ctx, client, tracked.RemoteID)
+			if discoverErr != nil {
+				return CollectionPlan{}, fmt.Errorf("list descendants of epic %s: %w", tracked.Title, discoverErr)
+			}
+			summaries = nil
+			tracked.IncludeClosed = true
+			tracked.Members = currentMembers
+
 		default:
 			continue
 		}
 
-		baseline := map[string]CollectionMember{}
-		for _, member := range tracked.Members {
-			baseline[CollectionMemberKey(member)] = member
+		var currentMembers []CollectionMember
+		if tracked.Kind == CollectionEpic {
+			currentMembers = tracked.Members
+		} else {
+			rawRemoteMembers := MembersFromIssueSummaries(summaries)
+			currentMembers = trackedCurrentMembers(rawRemoteMembers, baseline, tracked.IncludeClosed)
 		}
-
-		rawRemoteMembers := MembersFromIssueSummaries(summaries)
-		currentMembers := trackedCurrentMembers(rawRemoteMembers, baseline, tracked.IncludeClosed)
 		for idx := range currentMembers {
 			if local := localByMemberKey[CollectionMemberKey(currentMembers[idx])]; local != nil {
 				currentMembers[idx].LocalID = local.ID
@@ -405,12 +487,29 @@ func RemoteCollectionPlanWithCollections(
 			remoteMembers[CollectionMemberKey(member)] = member
 		}
 
+		blockedMemberKeys := map[string]bool{}
 		for memberKey, member := range remoteMembers {
-			if _, known := baseline[memberKey]; known {
+			if previous, known := baseline[memberKey]; known {
+				if tracked.Kind == CollectionEpic && strings.TrimSpace(previous.ParentID) != strings.TrimSpace(member.ParentID) {
+					plan.Changes = append(plan.Changes, CollectionChange{
+						ID: key + "::" + memberKey, Action: CollectionRemoteChange,
+						CollectionKind: tracked.Kind, CollectionID: tracked.LocalID, CollectionTitle: tracked.Title,
+						Member: member, Reason: "remote parent changed inside the tracked epic tree; work-item sync will reconcile the parent",
+					})
+				}
 				continue
 			}
 			local := localByMemberKey[memberKey]
 			if local == nil {
+				if tracked.Kind == CollectionEpic && member.Kind == domain.KindIssue && !mappedProjectPaths[strings.ToLower(strings.Trim(member.ProjectPath, "/"))] {
+					blockedMemberKeys[memberKey] = true
+					plan.Changes = append(plan.Changes, CollectionChange{
+						ID: key + "::" + memberKey, Action: CollectionBlocked,
+						CollectionKind: tracked.Kind, CollectionID: tracked.LocalID, CollectionTitle: tracked.Title,
+						Member: member, Reason: fmt.Sprintf("GitLab project %q is not mapped locally", member.ProjectPath),
+					})
+					continue
+				}
 				plan.Changes = append(plan.Changes, CollectionChange{
 					ID:              key + "::" + memberKey,
 					Action:          CollectionImport,
@@ -419,6 +518,15 @@ func RemoteCollectionPlanWithCollections(
 					CollectionTitle: tracked.Title,
 					Member:          member,
 					Reason:          "new remote member is not imported locally",
+				})
+				continue
+			}
+			if tracked.Kind == CollectionEpic {
+				member.LocalID = local.ID
+				plan.Changes = append(plan.Changes, CollectionChange{
+					ID: key + "::" + memberKey, Action: CollectionRemoteChange,
+					CollectionKind: tracked.Kind, CollectionID: tracked.LocalID, CollectionTitle: tracked.Title,
+					Member: member, Reason: "existing local work item moved into the tracked epic tree",
 				})
 				continue
 			}
@@ -453,6 +561,16 @@ func RemoteCollectionPlanWithCollections(
 				})
 			}
 		}
+		if len(blockedMemberKeys) > 0 {
+			accepted := current.Members[:0]
+			for _, member := range current.Members {
+				if !blockedMemberKeys[CollectionMemberKey(member)] {
+					accepted = append(accepted, member)
+				}
+			}
+			current.Members = accepted
+			plan.Current[key] = current
+		}
 	}
 
 	sort.Slice(plan.Changes, func(i, j int) bool {
@@ -466,6 +584,57 @@ func RemoteCollectionPlanWithCollections(
 		return a.CollectionTitle < b.CollectionTitle
 	})
 	return plan, nil
+}
+
+func findCollectionEpic(items []*domain.WorkItem, id string) *domain.WorkItem {
+	for _, item := range items {
+		if item != nil && item.Kind == domain.KindEpic && item.ID == id {
+			return item
+		}
+	}
+	return nil
+}
+
+func discoverEpicMembers(ctx context.Context, client *gitlabremote.Client, rootRemoteID string) ([]CollectionMember, error) {
+	type pendingEpic struct {
+		ID string
+	}
+	queue := []pendingEpic{{ID: strings.TrimSpace(rootRemoteID)}}
+	visited := map[string]bool{}
+	members := []CollectionMember{}
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		if parent.ID == "" || visited[parent.ID] {
+			continue
+		}
+		visited[parent.ID] = true
+		childIDs, err := client.Children(ctx, parent.ID)
+		if err != nil {
+			return nil, err
+		}
+		details, err := client.GetManyDetails(ctx, childIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, childID := range childIDs {
+			child, ok := details[childID]
+			if !ok {
+				return nil, fmt.Errorf("GitLab child work item %s was not returned", childID)
+			}
+			member := CollectionMember{
+				Kind: child.Kind, RemoteID: child.ID, IID: child.IID,
+				ProjectPath: child.NamespacePath, ParentID: parent.ID,
+				Title: child.Title, State: strings.ToLower(strings.TrimSpace(child.State)),
+			}
+			if child.Kind == domain.KindEpic {
+				member.ProjectPath = ""
+				queue = append(queue, pendingEpic{ID: child.ID})
+			}
+			members = append(members, member)
+		}
+	}
+	return sortedCollectionMembers(members), nil
 }
 
 func trackedCurrentMembers(
@@ -498,6 +667,9 @@ func localReferencesMilestone(item *domain.WorkItem, milestone *domain.Milestone
 func collectionMissingReason(kind CollectionKind) string {
 	if kind == CollectionProject {
 		return "issue was present in the project baseline but is no longer returned by GitLab; it may have been moved, deleted, or become inaccessible"
+	}
+	if kind == CollectionEpic {
+		return "work item was present in the epic tree baseline but is no longer a descendant on GitLab; the local item is kept"
 	}
 	return "issue is no longer a member of this GitLab milestone; work-item sync will reconcile the milestone field when the issue still exists"
 }
