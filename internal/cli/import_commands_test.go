@@ -3,6 +3,7 @@ package cli
 import (
 	"testing"
 
+	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/spf13/cobra"
 )
 
@@ -36,10 +37,11 @@ func TestMilestoneManagementNoLongerContainsImport(t *testing.T) {
 	}
 }
 
-func TestProjectAndMilestoneManagementContainRefresh(t *testing.T) {
+func TestCollectionsContainRefresh(t *testing.T) {
 	for name, cmd := range map[string]*cobra.Command{
 		"project":   newProjectCmd(),
 		"milestone": newMilestoneCmd(),
+		"epic":      newKindCmd(domain.KindEpic),
 	} {
 		found := false
 		for _, child := range cmd.Commands() {
