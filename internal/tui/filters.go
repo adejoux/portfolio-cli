@@ -380,6 +380,9 @@ func (m Model) filterOptions(key FilterKey, draft FilterSet, modes ...FilterMode
 	if len(modes) > 0 {
 		activeModes = modes[0]
 	}
+	if key == FilterLabel {
+		return m.labelFilterOptions(draft, activeModes)
+	}
 	counts := map[string]int{}
 	for _, r := range m.rowsForFilterOptions() {
 		if !m.rowMatchesFiltersWithModes(r, draft, activeModes, key) || !rowMatchesQuery(r, m.query) {
@@ -402,6 +405,55 @@ func (m Model) filterOptions(key FilterKey, draft FilterSet, modes ...FilterMode
 		if options[i].Count != options[j].Count {
 			return options[i].Count > options[j].Count
 		}
+		return strings.ToLower(options[i].Label) < strings.ToLower(options[j].Label)
+	})
+	return options
+}
+
+func (m Model) labelFilterOptions(draft FilterSet, modes FilterModes) []filterOption {
+	values := map[string]string{}
+	add := func(value string, selected bool) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		key := strings.ToLower(value)
+		if _, exists := values[key]; !exists || selected {
+			values[key] = value
+		}
+	}
+
+	// Keep selected spelling stable, then complete the facet from the whole local
+	// vocabulary rather than only the rows left by other filters or search.
+	for _, value := range draft[FilterLabel] {
+		add(value, true)
+	}
+	for _, value := range m.localLabelCandidates() {
+		add(value, false)
+	}
+
+	counts := map[string]int{}
+	for _, r := range m.rowsForFilterOptions() {
+		if !m.rowMatchesFiltersWithModes(r, draft, modes, FilterLabel) || !rowMatchesQuery(r, m.query) {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, value := range m.filterValuesForRow(r, FilterLabel) {
+			key := strings.ToLower(value)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			add(value, false)
+			counts[key]++
+		}
+	}
+
+	options := make([]filterOption, 0, len(values))
+	for key, value := range values {
+		options = append(options, filterOption{Value: value, Label: m.filterValueLabel(FilterLabel, value), Count: counts[key]})
+	}
+	sort.SliceStable(options, func(i, j int) bool {
 		return strings.ToLower(options[i].Label) < strings.ToLower(options[j].Label)
 	})
 	return options
