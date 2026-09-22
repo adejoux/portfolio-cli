@@ -1468,7 +1468,7 @@ func (m Model) renderProjectImport(width, height int) string {
 			}
 			line = truncate(line, max(10, width-2))
 			if pos == im.Cursor {
-				line = m.styles.Selected.Width(width).Render("▌ " + line)
+				line = m.renderSelectedLine(line, width)
 			}
 			lines = append(lines, line)
 		}
@@ -1819,7 +1819,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 			line := fmt.Sprintf("%s%s %-7s %-10s%s  %s", selection, imported, ref, date, project, item.Title)
 			line = truncate(line, max(10, width-2))
 			if pos == im.Cursor {
-				line = m.styles.Selected.Width(width).Render("▌ " + line)
+				line = m.renderSelectedLine(line, width)
 			}
 			lines = append(lines, line)
 		}
@@ -2215,7 +2215,7 @@ func (m Model) renderMilestoneImport(width, height int) string {
 			line := fmt.Sprintf("%s %%%d  %-8s  %s", mark, entry.Remote.IID, entry.Remote.State, entry.Remote.Title)
 			line = truncate(line, max(10, width-2))
 			if pos == im.Cursor {
-				line = m.styles.Selected.Width(width).Render("▌ " + line)
+				line = m.renderSelectedLine(line, width)
 			}
 			lines = append(lines, line)
 		}
@@ -2472,17 +2472,64 @@ func (m Model) renderListHeading(width int) string {
 	return truncateANSI(left+strings.Repeat(" ", gap)+right, width)
 }
 
+const listColumnGap = 3
+
+type listColumnLayout struct {
+	status       bool
+	weight       bool
+	updated      bool
+	statusWidth  int
+	weightWidth  int
+	updatedWidth int
+}
+
+func listColumnsForWidth(width int) listColumnLayout {
+	return listColumnLayout{
+		status:       width >= 62,
+		weight:       width >= 88,
+		updated:      width >= 108,
+		statusWidth:  14,
+		weightWidth:  6,
+		updatedWidth: 10,
+	}
+}
+
+func (l listColumnLayout) render(status, weight, updated string) string {
+	if !l.status {
+		return ""
+	}
+	cells := []string{fitListColumn(status, l.statusWidth, false)}
+	if l.weight {
+		cells = append(cells, fitListColumn(weight, l.weightWidth, true))
+	}
+	if l.updated {
+		cells = append(cells, fitListColumn(updated, l.updatedWidth, true))
+	}
+	return strings.Join(cells, strings.Repeat(" ", listColumnGap))
+}
+
+func fitListColumn(value string, width int, right bool) string {
+	value = truncateANSI(value, width)
+	padding := max(0, width-lipgloss.Width(value))
+	if right {
+		return strings.Repeat(" ", padding) + value
+	}
+	return value + strings.Repeat(" ", padding)
+}
+
 func (m Model) renderListColumnHeader(width int) string {
-	left := m.styles.Muted.Render("  ITEM")
-	right := "STATUS"
-	if width >= 88 {
-		right += "     WEIGHT"
+	layout := listColumnsForWidth(width)
+	right := layout.render("STATUS", "WEIGHT", "UPDATED")
+	gap := 0
+	if right != "" {
+		gap = 2
 	}
-	if width >= 108 {
-		right += "    UPDATED"
+	leftWidth := max(1, width-lipgloss.Width(right)-gap)
+	line := padToWidth(truncate("  ITEM", leftWidth), leftWidth)
+	if right != "" {
+		line += strings.Repeat(" ", gap) + right
 	}
-	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
-	return truncateANSI(left+strings.Repeat(" ", gap)+m.styles.Muted.Render(right), width)
+	return m.styles.ListHeader.Inline(true).Render(padToWidth(line, width))
 }
 
 func (m Model) renderRowBlock(r row, width int, selected bool) []string {
@@ -2508,7 +2555,11 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	}
 	leftWidth := max(1, contentWidth-rightWidth-gap)
 	titleWidth := max(1, leftWidth-lipgloss.Width(prefix))
-	left := prefix + m.stateTitleStyle(r.State).Render(truncate(r.Title, titleWidth))
+	titleStyle := m.stateTitleStyle(r.State)
+	if selected {
+		titleStyle = titleStyle.Bold(true)
+	}
+	left := prefix + titleStyle.Render(truncate(r.Title, titleWidth))
 	left = padToWidth(left, leftWidth)
 	primary := left
 	if rightWidth > 0 {
@@ -2525,40 +2576,34 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	secondary := secondaryPrefix + m.styles.Muted.Render(truncate(secondaryText, secondaryWidth))
 	secondary = padToWidth(secondary, contentWidth)
 
-	gutter := "  "
-	if selected {
-		gutter = "▌ "
-	}
-	lines := []string{gutter + primary, "  " + secondary}
-	if selected {
-		for i := range lines {
-			lines[i] = m.styles.SelectedBackground.Inline(true).Render(lines[i])
-		}
-	}
-	return lines
+	gutter := m.selectionGutter(selected)
+	return []string{gutter + primary, gutter + secondary}
 }
 
 func (m Model) rowPrimaryMetadata(r row, width int) string {
-	if width < 62 {
+	layout := listColumnsForWidth(width)
+	if !layout.status {
 		return ""
 	}
-	parts := []string{}
+	status := ""
 	if r.Action != "" {
 		if badge := m.syncPlanBadge(r); badge != "" {
-			parts = append(parts, badge)
+			status = badge
 		} else {
-			parts = append(parts, syncBadge(m.styles, r.Action))
+			status = syncBadge(m.styles, r.Action)
 		}
-	} else if status := m.rowStatusSummary(r); status != "" {
-		parts = append(parts, m.styles.Status.Render(truncate(status, 20)))
+	} else if summary := m.rowStatusSummary(r); summary != "" {
+		status = m.styles.Status.Render(summary)
 	}
-	if width >= 88 && r.Weight != nil {
-		parts = append(parts, m.styles.Muted.Render("W "+strconv.Itoa(*r.Weight)))
+	weight := m.styles.Muted.Render("—")
+	if r.Weight != nil {
+		weight = strconv.Itoa(*r.Weight)
 	}
-	if width >= 108 && !r.UpdatedAt.IsZero() {
-		parts = append(parts, m.styles.Muted.Render(r.UpdatedAt.Local().Format("2006-01-02")))
+	updated := ""
+	if !r.UpdatedAt.IsZero() {
+		updated = m.styles.Muted.Render(r.UpdatedAt.Local().Format("2006-01-02"))
 	}
-	return strings.Join(parts, "   ")
+	return layout.render(status, weight, updated)
 }
 
 func (m Model) rowStatusSummary(r row) string {
@@ -2695,6 +2740,27 @@ func padToWidth(value string, width int) string {
 		return value
 	}
 	return value + strings.Repeat(" ", width-lipgloss.Width(value))
+}
+
+func (m Model) selectionGutter(selected bool) string {
+	if selected {
+		return m.styles.SelectionMarker.Render("▌") + " "
+	}
+	return "  "
+}
+
+func (m Model) renderSelectedLine(value string, width int) string {
+	width = max(2, width)
+	contentWidth := width - 2
+	return m.selectionGutter(true) + padToWidth(truncateANSI(value, contentWidth), contentWidth)
+}
+
+func (m Model) renderSelectedBlock(value string) string {
+	lines := strings.Split(value, "\n")
+	for i := range lines {
+		lines[i] = m.selectionGutter(true) + lines[i]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) stateTitleStyle(state string) lipgloss.Style {
