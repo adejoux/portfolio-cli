@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/example/portfolio-cli/internal/domain"
 )
@@ -73,6 +74,23 @@ func TestSelectedRowUsesAccentRailWithoutBackground(t *testing.T) {
 	}
 	if marker := m.styles.SelectionMarker.Render("▌"); !strings.Contains(out, marker) {
 		t.Fatalf("selected row does not use the accent marker: %q", out)
+	}
+}
+
+func TestCompositePanelsDoNotSetBackgroundColors(t *testing.T) {
+	m := Model{theme: themeByName("dark")}
+	m.styles = stylesFor(m.theme)
+	content := m.styles.Open.Render("styled title") + " plain text"
+
+	for name, style := range map[string]lipgloss.Style{
+		"panel":        m.styles.Panel,
+		"active panel": m.styles.ActivePanel,
+		"conflict box": m.styles.ConflictBox,
+		"diff box":     m.styles.DiffBox,
+	} {
+		if out := style.Render(content); strings.Contains(out, "\x1b[48;") {
+			t.Errorf("%s sets a background around nested ANSI content: %q", name, out)
+		}
 	}
 }
 
