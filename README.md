@@ -617,15 +617,19 @@ q               quit
 ?               show shortcut summary
 ```
 
-In the Sync view, conflicts are resolved per item before applying:
+In the Sync view, conflicts can be resolved and applied individually or in a batch:
 
 ```text
-l   local Markdown wins for the selected conflict
-r   GitLab wins for the selected conflict
-S   apply the sync plan
+space   select / unselect an item
+A       select all visible items
+x       clear the selection
+l       local Markdown wins for selected conflicts
+r       GitLab wins for selected conflicts
+a       apply the selection (or the current item)
+S       review and apply every ready item
 ```
 
-Unresolved conflicts remain blocking. The TUI uses the same `internal/sync` engine as the CLI; it does not implement a separate synchronization path.
+The confirmation screen summarizes local-to-GitLab and GitLab-to-local operations. Unresolved conflicts and blocked items are explicitly skipped by the global action. Rows immediately display `SYNCING`, then `SYNCED` or `FAILED`, while the refreshed plan is computed. The TUI uses the same `internal/sync` engine as the CLI; it does not implement a separate synchronization path.
 
 ## Interactive TUI
 
