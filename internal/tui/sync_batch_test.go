@@ -43,9 +43,10 @@ func TestBuildGlobalSyncBatchIncludesReadyAndSkipsUndeterminedItems(t *testing.T
 			{ID: "unresolved", Kind: domain.KindIssue, Action: portfoliosync.ActionConflict},
 			{ID: "blocked", Kind: domain.KindIssue, Action: portfoliosync.ActionBlocked},
 		},
-		collectionChanges: []portfoliosync.CollectionChange{{
-			ID: "collection:1", Action: portfoliosync.CollectionImport, CollectionKind: portfoliosync.CollectionProject,
-		}},
+		collectionChanges: []portfoliosync.CollectionChange{
+			{ID: "collection:1", Action: portfoliosync.CollectionImport, CollectionKind: portfoliosync.CollectionProject, Member: portfoliosync.CollectionMember{Kind: domain.KindIssue}},
+			{ID: "collection:blocked", Action: portfoliosync.CollectionBlocked, CollectionKind: portfoliosync.CollectionEpic, Member: portfoliosync.CollectionMember{Kind: domain.KindIssue}},
+		},
 		resolutions: map[string]portfoliosync.ConflictPolicy{"resolved": portfoliosync.ConflictLocal},
 	}
 
@@ -62,8 +63,8 @@ func TestBuildGlobalSyncBatchIncludesReadyAndSkipsUndeterminedItems(t *testing.T
 	if request.LocalCount != 2 || request.RemoteCount != 2 {
 		t.Fatalf("directions = local:%d remote:%d, want local:2 remote:2", request.LocalCount, request.RemoteCount)
 	}
-	if request.UnresolvedCount != 1 || request.BlockedCount != 1 {
-		t.Fatalf("skipped = unresolved:%d blocked:%d, want 1 and 1", request.UnresolvedCount, request.BlockedCount)
+	if request.UnresolvedCount != 1 || request.BlockedCount != 2 {
+		t.Fatalf("skipped = unresolved:%d blocked:%d, want 1 and 2", request.UnresolvedCount, request.BlockedCount)
 	}
 	if strings.Contains(strings.Join(request.RowIDs, ","), "unresolved") || strings.Contains(strings.Join(request.RowIDs, ","), "blocked") {
 		t.Fatalf("batch contains a non-ready item: %v", request.RowIDs)
