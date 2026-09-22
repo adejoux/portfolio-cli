@@ -3,13 +3,15 @@ package tui
 import (
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/example/portfolio-cli/internal/domain"
 )
 
-func TestBoardGroupsIssuesByStatusAndMilestone(t *testing.T) {
+func TestBoardGroupsIssuesByStatusAndFilters(t *testing.T) {
 	m := Model{
-		boardMilestone: "mil_1",
-		milestones:     []*domain.Milestone{{ID: "mil_1", Title: "Q3", State: "active"}},
+		milestones: []*domain.Milestone{{ID: "mil_1", Title: "Q3", State: "active"}},
+		filters:    FilterSet{FilterMilestone: []string{"mil_1"}},
 		issues: []*domain.WorkItem{
 			{ID: "i1", Kind: domain.KindIssue, Title: "Todo", Milestone: "mil_1", Status: "To do"},
 			{ID: "i2", Kind: domain.KindIssue, Title: "Doing", Milestone: "mil_1", Status: "In progress"},
@@ -28,9 +30,8 @@ func TestBoardGroupsIssuesByStatusAndMilestone(t *testing.T) {
 
 func TestBoardEmptyIssueStatusFallsBackToTodo(t *testing.T) {
 	m := Model{
-		boardMilestone: "mil_1",
-		milestones:     []*domain.Milestone{{ID: "mil_1", Title: "Q3"}},
-		issues:         []*domain.WorkItem{{ID: "i1", Kind: domain.KindIssue, Milestone: "mil_1"}},
+		milestones: []*domain.Milestone{{ID: "mil_1", Title: "Q3"}},
+		issues:     []*domain.WorkItem{{ID: "i1", Kind: domain.KindIssue, Milestone: "mil_1"}},
 	}
 	cols := m.boardColumns()
 	for _, c := range cols {
@@ -39,4 +40,50 @@ func TestBoardEmptyIssueStatusFallsBackToTodo(t *testing.T) {
 		}
 	}
 	t.Fatal("expected issue without status in To do")
+}
+
+func TestBoardCanShowEpics(t *testing.T) {
+	m := Model{
+		boardKind: domain.KindEpic,
+		epics: []*domain.WorkItem{
+			{ID: "e1", Kind: domain.KindEpic, Title: "Platform", Status: "In progress"},
+		},
+		issues: []*domain.WorkItem{
+			{ID: "i1", Kind: domain.KindIssue, Title: "Issue", Status: "In progress"},
+		},
+	}
+	cols := m.boardColumns()
+	for _, col := range cols {
+		if col.Name == "In progress" {
+			if len(col.Items) != 1 || col.Items[0].ID != "e1" {
+				t.Fatalf("epic board items = %#v", col.Items)
+			}
+			return
+		}
+	}
+	t.Fatal("In progress column not found")
+}
+
+func TestBoardKeyboardTogglesKindAndOpensDetails(t *testing.T) {
+	m := Model{
+		page: PageBoard,
+		issues: []*domain.WorkItem{
+			{ID: "i1", Kind: domain.KindIssue, Title: "Issue", Status: "To do"},
+		},
+		epics: []*domain.WorkItem{
+			{ID: "e1", Kind: domain.KindEpic, Title: "Epic", Status: "To do"},
+		},
+	}
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got := updated.(Model)
+	if !got.detailView {
+		t.Fatal("Enter should open details for the selected board item")
+	}
+
+	got.detailView = false
+	updated, _ = got.handleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+	got = updated.(Model)
+	if got.boardKindValue() != domain.KindEpic {
+		t.Fatalf("board kind = %q, want epic", got.boardKindValue())
+	}
 }

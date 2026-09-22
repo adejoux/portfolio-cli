@@ -35,53 +35,29 @@ func (m Model) boardStatusesCmd() tea.Cmd {
 	}
 }
 
-func (m *Model) ensureBoardMilestone() {
-	if m.boardMilestone != "" {
-		for _, ms := range m.milestones {
-			if ms.ID == m.boardMilestone {
-				return
-			}
-		}
+func (m Model) boardKindValue() domain.Kind {
+	if m.boardKind == domain.KindEpic {
+		return domain.KindEpic
 	}
-	for _, ms := range m.milestones {
-		if strings.EqualFold(ms.State, "active") {
-			m.boardMilestone = ms.ID
-			m.boardColumn, m.boardCursor = 0, 0
-			return
-		}
-	}
-	if len(m.milestones) > 0 {
-		m.boardMilestone = m.milestones[0].ID
-	}
-	m.boardColumn, m.boardCursor = 0, 0
+	return domain.KindIssue
 }
 
-func (m *Model) cycleBoardMilestone() {
-	if len(m.milestones) == 0 {
-		m.status = "No milestones"
-		return
+func (m Model) boardItems() []*domain.WorkItem {
+	if m.boardKindValue() == domain.KindEpic {
+		return m.epics
 	}
-	m.ensureBoardMilestone()
-	idx := 0
-	for i, ms := range m.milestones {
-		if ms.ID == m.boardMilestone {
-			idx = i
-			break
-		}
-	}
-	idx = (idx + 1) % len(m.milestones)
-	m.boardMilestone = m.milestones[idx].ID
-	m.boardColumn, m.boardCursor = 0, 0
-	m.status = "Board milestone: " + m.milestones[idx].Title
+	return m.issues
 }
 
-func (m Model) boardMilestoneItem() *domain.Milestone {
-	for _, ms := range m.milestones {
-		if ms.ID == m.boardMilestone {
-			return ms
-		}
+func (m *Model) toggleBoardKind() {
+	if m.boardKindValue() == domain.KindIssue {
+		m.boardKind = domain.KindEpic
+		m.status = "Epic board"
+	} else {
+		m.boardKind = domain.KindIssue
+		m.status = "Issue board"
 	}
-	return nil
+	m.boardColumn, m.boardCursor = 0, 0
 }
 
 func (m Model) boardStatusNames() []string {
@@ -114,15 +90,12 @@ func (m Model) boardColumns() []boardColumn {
 		cols[i].Name = name
 		index[strings.ToLower(name)] = i
 	}
-	for _, issue := range m.issues {
-		if milestoneIDForRef(m.milestones, issue.Milestone) != m.boardMilestone {
-			continue
-		}
-		row := m.workItemRow(issue, 0, false, false)
+	for _, item := range m.boardItems() {
+		row := m.workItemRow(item, 0, false, false)
 		if !m.rowMatchesFilters(row, m.filters, "") || !rowMatchesQuery(row, m.query) {
 			continue
 		}
-		status := strings.TrimSpace(issue.Status)
+		status := strings.TrimSpace(item.Status)
 		if status == "" {
 			status = "To do"
 		}
@@ -132,7 +105,7 @@ func (m Model) boardColumns() []boardColumn {
 			index[strings.ToLower(status)] = idx
 			cols = append(cols, boardColumn{Name: status})
 		}
-		cols[idx].Items = append(cols[idx].Items, issue)
+		cols[idx].Items = append(cols[idx].Items, item)
 	}
 	for i := range cols {
 		sort.SliceStable(cols[i].Items, func(a, b int) bool {
@@ -168,7 +141,7 @@ func (m *Model) boardMoveVertical(delta int) {
 	}
 }
 
-func (m Model) boardSelectedIssue() *domain.WorkItem {
+func (m Model) boardSelectedItem() *domain.WorkItem {
 	cols := m.boardColumns()
 	if m.boardColumn < 0 || m.boardColumn >= len(cols) {
 		return nil
@@ -181,15 +154,15 @@ func (m Model) boardSelectedIssue() *domain.WorkItem {
 }
 
 func (m Model) boardSelectedRow() (row, bool) {
-	item := m.boardSelectedIssue()
+	item := m.boardSelectedItem()
 	if item == nil {
 		return row{}, false
 	}
 	return m.workItemRow(item, 0, false, false), true
 }
 
-func (m Model) moveBoardIssueStatusCmd() tea.Cmd {
-	item := m.boardSelectedIssue()
+func (m Model) moveBoardItemStatusCmd(delta int) tea.Cmd {
+	item := m.boardSelectedItem()
 	if item == nil {
 		return nil
 	}
@@ -201,10 +174,11 @@ func (m Model) moveBoardIssueStatusCmd() tea.Cmd {
 			break
 		}
 	}
-	next := statuses[(current+1)%len(statuses)]
+	next := statuses[(current+delta+len(statuses))%len(statuses)]
 	id := item.ID
+	kind := item.Kind
 	return func() tea.Msg {
-		fresh, err := m.itemsRepo.Find(domain.KindIssue, id)
+		fresh, err := m.itemsRepo.Find(kind, id)
 		if err != nil {
 			return editResultMsg{Err: err}
 		}
@@ -218,16 +192,10 @@ func (m Model) moveBoardIssueStatusCmd() tea.Cmd {
 }
 
 func (m Model) renderBoard(width, height int) string {
-	ms := m.boardMilestoneItem()
-	if ms == nil {
-		return m.styles.ActivePanel.Width(max(20, width-2)).Height(height).Render(
-			m.styles.Muted.Render("No milestone selected. Create/import a milestone first."),
-		)
-	}
 	cols := m.boardColumns()
 	if len(cols) == 0 {
 		return m.styles.ActivePanel.Width(max(20, width-2)).Height(height).Render(
-			m.styles.Title.Render(ms.Title) + "\n\n" + m.styles.Muted.Render("No statuses available."),
+			m.styles.Title.Render("Board") + "\n\n" + m.styles.Muted.Render("No statuses available."),
 		)
 	}
 
@@ -247,8 +215,12 @@ func (m Model) renderBoard(width, height int) string {
 	if total > 0 {
 		progress = closed * 100 / total
 	}
-	header := m.styles.Title.Render("◆ "+ms.Title) +
-		m.styles.Muted.Render(fmt.Sprintf("   %d issues · %d%% terminal", total, progress))
+	kindLabel := "Issues"
+	if m.boardKindValue() == domain.KindEpic {
+		kindLabel = "Epics"
+	}
+	header := m.styles.Title.Render("◆ Board · "+kindLabel) +
+		m.styles.Muted.Render(fmt.Sprintf("   %d items · %d%% terminal", total, progress))
 	if summary := m.filterSummary(m.filters); summary != "" {
 		header += "\n" + m.styles.Muted.Render("Filters: "+summary+"  [F clear]")
 	}
@@ -273,7 +245,7 @@ func (m Model) renderBoard(width, height int) string {
 	}
 	gap := visibleCount - 1
 	colWidth := max(24, (width-gap)/visibleCount-2)
-	bodyHeight := max(5, height-4-strings.Count(header, "\n"))
+	bodyHeight := max(5, height-2-strings.Count(header, "\n"))
 
 	rendered := make([]string, 0, visibleCount)
 	for ci := start; ci < start+visibleCount; ci++ {
@@ -287,19 +259,22 @@ func (m Model) renderBoard(width, height int) string {
 			strings.Repeat("─", max(4, colWidth-2)),
 		}
 		if len(col.Items) == 0 {
-			lines = append(lines, m.styles.Muted.Render("No issues"))
+			lines = append(lines, m.styles.Muted.Render("No items"))
 		}
-		for ii, issue := range col.Items {
-			project := m.boardProjectName(issue.Project)
-			epic := m.boardEpicName(issue.Parent)
-			title := truncate(issue.Title, max(8, colWidth-4))
-			title = m.stateTitleStyle(issue.State).Render(title)
+		for ii, item := range col.Items {
+			project := m.boardProjectName(item.Project)
+			parent := m.boardEpicName(item.Parent)
+			title := truncate(item.Title, max(8, colWidth-4))
+			title = m.stateTitleStyle(item.State).Render(title)
 			card := title
 			if project != "" {
 				card += "\n" + m.styles.Muted.Render("  "+project)
 			}
-			if epic != "" {
-				card += "\n" + m.styles.Epic.Render("  ◈ "+truncate(epic, max(8, colWidth-6)))
+			if parent != "" {
+				card += "\n" + m.styles.Epic.Render("  ◈ "+truncate(parent, max(8, colWidth-6)))
+			}
+			if item.Milestone != "" {
+				card += "\n" + m.styles.Muted.Render("  ◇ "+truncate(m.boardMilestoneName(item.Milestone), max(8, colWidth-6)))
 			}
 			if ci == m.boardColumn && ii == m.boardCursor {
 				card = m.renderSelectedBlock(card)
@@ -312,14 +287,7 @@ func (m Model) renderBoard(width, height int) string {
 		rendered = append(rendered, m.styles.Panel.Width(colWidth).Height(bodyHeight).Render(content))
 	}
 
-	footer := m.styles.FooterKey.Render("h/l") + " status  " +
-		m.styles.FooterKey.Render("j/k") + " issue  " +
-		m.styles.FooterKey.Render("f") + " filters  " +
-		m.styles.FooterKey.Render("M") + " milestone  " +
-		m.styles.FooterKey.Render("m") + " move status  " +
-		m.styles.FooterKey.Render("e") + " edit  " +
-		m.styles.FooterKey.Render("n") + " new issue"
-	return lipgloss.JoinVertical(lipgloss.Left, header, lipgloss.JoinHorizontal(lipgloss.Top, rendered...), footer)
+	return lipgloss.JoinVertical(lipgloss.Left, header, lipgloss.JoinHorizontal(lipgloss.Top, rendered...))
 }
 
 func (m Model) boardProjectName(id string) string {
@@ -338,6 +306,15 @@ func (m Model) boardEpicName(ref string) string {
 	for _, e := range m.epics {
 		if e.ID == ref || e.Slug == ref || strings.EqualFold(e.Title, ref) {
 			return e.Title
+		}
+	}
+	return ref
+}
+
+func (m Model) boardMilestoneName(ref string) string {
+	for _, milestone := range m.milestones {
+		if milestone.ID == ref || strings.EqualFold(milestone.Title, ref) {
+			return milestone.Title
 		}
 	}
 	return ref

@@ -57,6 +57,41 @@ func TestStructuredFiltersUseANDForLabelsAndORForOtherFacets(t *testing.T) {
 	}
 }
 
+func TestStructuredFiltersCanUseORForLabels(t *testing.T) {
+	m := Model{filterModes: FilterModes{FilterLabel: FilterMatchAny}}
+	rows := []row{
+		{ID: "one", Kind: domain.KindIssue, Labels: []string{"backend"}},
+		{ID: "two", Kind: domain.KindIssue, Labels: []string{"oauth"}},
+		{ID: "three", Kind: domain.KindIssue, Labels: []string{"frontend"}},
+	}
+	filters := FilterSet{FilterLabel: []string{"backend", "oauth"}}
+	got := m.filterRows(rows, filters, "")
+	if len(got) != 2 || got[0].ID != "one" || got[1].ID != "two" {
+		t.Fatalf("filtered rows = %#v, want backend or oauth", got)
+	}
+}
+
+func TestFilterPanelTogglesLabelMatchMode(t *testing.T) {
+	m := Model{
+		page: PageIssues,
+		filterPanel: &filterPanel{
+			Draft: FilterSet{},
+			Modes: FilterModes{},
+			Facet: 5,
+		},
+	}
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: 'o'})
+	got := updated.(Model)
+	if mode := filterMode(got.filterPanel.Modes, FilterLabel); mode != FilterMatchAny {
+		t.Fatalf("label mode = %q, want %q", mode, FilterMatchAny)
+	}
+	updated, _ = got.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got = updated.(Model)
+	if mode := filterMode(got.filterModes, FilterLabel); mode != FilterMatchAny {
+		t.Fatalf("applied label mode = %q, want %q", mode, FilterMatchAny)
+	}
+}
+
 func TestEpicFilterIncludesNestedEpicIssues(t *testing.T) {
 	parent := &domain.WorkItem{ID: "parent", Kind: domain.KindEpic, Title: "Parent"}
 	child := &domain.WorkItem{ID: "child", Kind: domain.KindEpic, Title: "Child", Parent: "parent"}
@@ -106,11 +141,10 @@ func TestFilterOptionsRespectOtherFacets(t *testing.T) {
 
 func TestBoardAppliesStructuredAndTextFilters(t *testing.T) {
 	m := Model{
-		page:           PageBoard,
-		boardMilestone: "m1",
-		milestones:     []*domain.Milestone{{ID: "m1", Title: "Q4"}},
-		filters:        FilterSet{FilterLabel: []string{"backend"}},
-		query:          "oauth",
+		page:       PageBoard,
+		milestones: []*domain.Milestone{{ID: "m1", Title: "Q4"}},
+		filters:    FilterSet{FilterLabel: []string{"backend"}},
+		query:      "oauth",
 		issues: []*domain.WorkItem{
 			{ID: "one", Kind: domain.KindIssue, Title: "OAuth callback", Milestone: "m1", Status: "To do", Labels: []string{"backend"}},
 			{ID: "two", Kind: domain.KindIssue, Title: "OAuth UI", Milestone: "m1", Status: "To do", Labels: []string{"frontend"}},
@@ -131,15 +165,19 @@ func TestBoardAppliesStructuredAndTextFilters(t *testing.T) {
 
 func TestSwitchPageRestoresStructuredFilters(t *testing.T) {
 	m := Model{
-		page:       PageIssues,
-		filters:    FilterSet{FilterProject: []string{"api"}},
-		viewStates: map[Page]viewState{},
-		expanded:   map[string]bool{},
+		page:        PageIssues,
+		filters:     FilterSet{FilterProject: []string{"api"}},
+		filterModes: FilterModes{FilterLabel: FilterMatchAny},
+		viewStates:  map[Page]viewState{},
+		expanded:    map[string]bool{},
 	}
 	m.switchPage(PageEpics)
 	m.filters = FilterSet{FilterByState: []string{"open"}}
 	m.switchPage(PageIssues)
 	if !m.filters.Has(FilterProject, "api") || m.filters.Has(FilterByState, "open") {
 		t.Fatalf("restored filters = %#v", m.filters)
+	}
+	if mode := filterMode(m.filterModes, FilterLabel); mode != FilterMatchAny {
+		t.Fatalf("restored label mode = %q, want %q", mode, FilterMatchAny)
 	}
 }
