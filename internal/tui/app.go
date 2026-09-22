@@ -55,6 +55,7 @@ type viewState struct {
 	Query        string
 	DetailOffset int
 	Filters      FilterSet
+	FilterModes  FilterModes
 }
 
 type Model struct {
@@ -89,6 +90,7 @@ type Model struct {
 	searching     bool
 	query         string
 	filters       FilterSet
+	filterModes   FilterModes
 	filterPanel   *filterPanel
 	importFilters map[importFilterKind]FilterSet
 	assigneeNames map[string]string
@@ -120,10 +122,10 @@ type Model struct {
 	projectCacheLoaded bool
 	pendingProjectForm string
 
-	boardMilestone string
-	boardColumn    int
-	boardCursor    int
-	boardStatuses  []gitlabremote.WorkItemStatus
+	boardKind     domain.Kind
+	boardColumn   int
+	boardCursor   int
+	boardStatuses []gitlabremote.WorkItemStatus
 
 	viewStates map[Page]viewState
 
@@ -362,6 +364,7 @@ func Run(opts Options) error {
 		syncExecution:    map[string]syncExecutionState{},
 		viewStates:       map[Page]viewState{},
 		filters:          FilterSet{},
+		filterModes:      FilterModes{},
 		importFilters:    map[importFilterKind]FilterSet{},
 		assigneeNames:    map[string]string{},
 		status:           "Loading portfolio…",
@@ -812,6 +815,7 @@ func (m *Model) switchPage(page Page) {
 		Query:        m.query,
 		DetailOffset: m.detailOffset,
 		Filters:      m.filters.Clone(),
+		FilterModes:  m.filterModes.Clone(),
 	}
 	m.page = page
 	state := m.viewStates[page]
@@ -819,8 +823,12 @@ func (m *Model) switchPage(page Page) {
 	m.query = state.Query
 	m.detailOffset = state.DetailOffset
 	m.filters = state.Filters.Clone()
+	m.filterModes = state.FilterModes.Clone()
 	if m.filters == nil {
 		m.filters = FilterSet{}
+	}
+	if m.filterModes == nil {
+		m.filterModes = FilterModes{}
 	}
 	m.searching = false
 	m.filterPanel = nil
@@ -943,8 +951,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.switchPage(PageSync)
 	case "7":
 		m.switchPage(PageBoard)
-		m.ensureBoardMilestone()
-		m.status = "Milestone board"
+		if m.boardKindValue() == domain.KindEpic {
+			m.status = "Epic board"
+		} else {
+			m.status = "Issue board"
+		}
 		if m.remote != "" && len(m.boardStatuses) == 0 {
 			m.busy = true
 			return m, m.boardStatusesCmd()
@@ -981,8 +992,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if m.page == PageBoard {
-			if issue := m.boardSelectedIssue(); issue != nil {
-				m.status = issue.Title + " · " + issue.Status
+			if item := m.boardSelectedItem(); item != nil {
+				m.detailView = true
+				m.detailOffset = 0
 			}
 		} else if m.page == PageSync {
 			if _, ok := m.selected(); ok {
@@ -1070,7 +1082,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.searching = true
 		m.query = ""
 	case "f":
-		m.filterPanel = &filterPanel{Draft: m.filters.Clone()}
+		m.filterPanel = &filterPanel{Draft: m.filters.Clone(), Modes: m.filterModes.Clone()}
 		m.status = "Edit filters"
 	case "F", "shift+f":
 		m.filters = FilterSet{}
@@ -1135,14 +1147,22 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.beginSyncBatch(request)
 		}
-	case "M", "shift+m":
+	case "tab":
 		if m.page == PageBoard {
-			m.cycleBoardMilestone()
+			m.toggleBoardKind()
 			return m, nil
+		}
+	case "H", "shift+h":
+		if m.page == PageBoard {
+			return m, m.moveBoardItemStatusCmd(-1)
+		}
+	case "L", "shift+l":
+		if m.page == PageBoard {
+			return m, m.moveBoardItemStatusCmd(1)
 		}
 	case "m":
 		if m.page == PageBoard {
-			return m, m.moveBoardIssueStatusCmd()
+			return m, m.moveBoardItemStatusCmd(1)
 		}
 		if m.page == PageSync {
 			if r, ok := m.selected(); ok && r.Action == portfoliosync.ActionBlocked {
@@ -1291,7 +1311,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.syncConfirm = &request
 		m.status = fmt.Sprintf("Review %d ready sync item(s)", request.readyCount())
 	case "?":
-		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter details · v epic issues · / search · n new · e edit · E description · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter details · Tab board kind · H/L board status · / search · n new · e edit · E description · s plan · S apply · q quit"
 	}
 	return m, nil
 }
@@ -2328,7 +2348,7 @@ func (m Model) render() string {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderFilterPanel(max(18, w-6), bodyH-2))
 	} else if m.syncConfirm != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderSyncConfirmation(max(18, w-6), bodyH-2))
-	} else if m.page == PageBoard && m.milestoneImport == nil && m.workItemImport == nil && m.projectImport == nil && m.createForm == nil && m.justCreated == nil {
+	} else if m.page == PageBoard && !m.detailView && m.milestoneImport == nil && m.workItemImport == nil && m.projectImport == nil && m.createForm == nil && m.justCreated == nil {
 		body = m.renderBoard(w, bodyH)
 	} else if m.projectImport != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderProjectImport(max(18, w-6), bodyH-2))
@@ -3135,6 +3155,8 @@ func (m Model) renderFooter(width int) string {
 		pairs = [][2]string{{"esc", "back"}, {"space", "select"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
 		pairs = [][2]string{{"j/k", "navigate"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "source"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
+	} else if m.page == PageBoard {
+		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"tab", "issues/epics"}, {"H/L", "move"}, {"enter", "details"}, {"f", "filters"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"q", "quit"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
 	} else if m.page == PageEpics {
