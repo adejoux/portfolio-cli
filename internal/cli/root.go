@@ -221,7 +221,7 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 	cmd := &cobra.Command{Use: string(kind), Short: "Manage " + string(kind) + "s locally"}
 	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind), newRenameCmd(kind))
 	if kind == domain.KindEpic {
-		cmd.AddCommand(newEpicIssuesCmd())
+		cmd.AddCommand(newEpicIssuesCmd(), newEpicRefreshCmd())
 	}
 	return cmd
 }
@@ -1082,14 +1082,21 @@ func newProjectRefreshCmd() *cobra.Command {
 func newMilestoneRefreshCmd() *cobra.Command {
 	return newCollectionRefreshCmd(portfoliosync.CollectionMilestone)
 }
+func newEpicRefreshCmd() *cobra.Command {
+	return newCollectionRefreshCmd(portfoliosync.CollectionEpic)
+}
 
 func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
 	var remoteName string
 	var dryRun, includeClosed, debugGraphQL bool
 	var conflictPolicy string
 	label := string(kind)
+	short := "Refresh GitLab issues linked to this " + label
+	if kind == portfoliosync.CollectionEpic {
+		short = "Refresh all GitLab descendants of this epic"
+	}
 	cmd := &cobra.Command{
-		Use: "refresh <id|name>", Short: "Refresh GitLab issues linked to this " + label, Args: cobra.ExactArgs(1),
+		Use: "refresh <id|name>", Short: short, Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if debugGraphQL {
 				gitlabremote.SetDefaultDebug(true, cmd.ErrOrStderr())
@@ -1124,6 +1131,17 @@ func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
 						requestedRemote = name
 					}
 				}
+			case portfoliosync.CollectionEpic:
+				epic, err := itemsRepo.Find(domain.KindEpic, args[0])
+				if err != nil {
+					return err
+				}
+				localID = epic.ID
+				if requestedRemote == "" && len(epic.Remotes) == 1 {
+					for name := range epic.Remotes {
+						requestedRemote = name
+					}
+				}
 			default:
 				return fmt.Errorf("unsupported collection kind %q", kind)
 			}
@@ -1153,7 +1171,7 @@ func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
 			}
 			store := portfoliosync.NewStore(cfg.Storage.Root)
 			var includeClosedOverride *bool
-			if cmd.Flags().Changed("include-closed") {
+			if kind != portfoliosync.CollectionEpic && cmd.Flags().Changed("include-closed") {
 				value := includeClosed
 				includeClosedOverride = &value
 			}
@@ -1220,8 +1238,10 @@ func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&remoteName, "remote", "", "configured GitLab remote")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview collection membership changes without writing files")
-	cmd.Flags().BoolVar(&includeClosed, "include-closed", false, "include newly discovered closed issues in the tracked collection")
-	cmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy for existing issues: fail, local, or remote")
+	if kind != portfoliosync.CollectionEpic {
+		cmd.Flags().BoolVar(&includeClosed, "include-closed", false, "include newly discovered closed issues in the tracked collection")
+	}
+	cmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy for existing members: fail, local, or remote")
 	cmd.Flags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL requests and responses")
 	return cmd
 }
@@ -1237,8 +1257,14 @@ func printCollectionChanges(cmd *cobra.Command, changes []portfoliosync.Collecti
 			symbol = "+"
 		} else if change.Action == portfoliosync.CollectionMissingRemote {
 			symbol = "-"
+		} else if change.Action == portfoliosync.CollectionBlocked {
+			symbol = "!"
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s %-17s %-9s %s#%s %s\n", symbol, change.Action, change.CollectionKind, change.Member.ProjectPath, change.Member.IID, change.Member.Title)
+		memberRef := change.Member.ProjectPath + "#" + change.Member.IID
+		if change.Member.Kind == domain.KindEpic {
+			memberRef = "&" + change.Member.IID
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%s %-17s %-9s %s %s\n", symbol, change.Action, change.CollectionKind, memberRef, change.Member.Title)
 	}
 }
 
