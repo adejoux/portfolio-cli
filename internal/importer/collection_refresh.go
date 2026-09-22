@@ -60,20 +60,34 @@ func ApplyCollectionImports(
 		}
 		switch change.Action {
 		case portfoliosync.CollectionImport:
-			project, _, err := ensureCollectionProject(ctx, client, projects, remoteName, remoteCfg.GroupPath, change.Member.ProjectPath)
-			if err != nil {
-				return result, fmt.Errorf("resolve project for %s#%s: %w", change.Member.ProjectPath, change.Member.IID, err)
-			}
-			imports, err := imp.ImportIssue(ctx, change.Member.IID, GitLabOptions{
-				RemoteName: remoteName, GroupPath: remoteCfg.GroupPath,
-				ProjectID: project.ID, ProjectPath: project.GitLab.Path, Update: true,
-			})
-			if err != nil {
-				return result, fmt.Errorf("import collection member %s#%s: %w", change.Member.ProjectPath, change.Member.IID, err)
+			var imports []Result
+			var err error
+			switch change.Member.Kind {
+			case domain.KindEpic:
+				imports, err = imp.ImportEpic(ctx, change.Member.IID, GitLabOptions{
+					RemoteName: remoteName, GroupPath: remoteCfg.GroupPath, Update: true,
+				})
+				if err != nil {
+					return result, fmt.Errorf("import collection epic &%s: %w", change.Member.IID, err)
+				}
+			case domain.KindIssue:
+				project, _, resolveErr := ensureCollectionProject(ctx, client, projects, remoteName, remoteCfg.GroupPath, change.Member.ProjectPath)
+				if resolveErr != nil {
+					return result, fmt.Errorf("resolve project for %s#%s: %w", change.Member.ProjectPath, change.Member.IID, resolveErr)
+				}
+				imports, err = imp.ImportIssue(ctx, change.Member.IID, GitLabOptions{
+					RemoteName: remoteName, GroupPath: remoteCfg.GroupPath,
+					ProjectID: project.ID, ProjectPath: project.GitLab.Path, Update: true,
+				})
+				if err != nil {
+					return result, fmt.Errorf("import collection issue %s#%s: %w", change.Member.ProjectPath, change.Member.IID, err)
+				}
+			default:
+				return result, fmt.Errorf("unsupported collection member kind %q", change.Member.Kind)
 			}
 			result.ImportedMembers++
 			for _, imported := range imports {
-				if imported.Kind == domain.KindIssue {
+				if imported.Kind == domain.KindIssue || imported.Kind == domain.KindEpic {
 					appendLocal(imported.LocalID)
 				}
 			}
@@ -82,6 +96,9 @@ func ApplyCollectionImports(
 		case portfoliosync.CollectionMissingRemote:
 			result.MissingRemoteMembers++
 			appendLocal(change.Member.LocalID)
+		case portfoliosync.CollectionBlocked:
+			// A blocked member remains out of the accepted collection baseline so
+			// it is proposed again after its GitLab project is mapped locally.
 		}
 	}
 	return result, nil
