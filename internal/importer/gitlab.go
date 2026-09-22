@@ -72,8 +72,38 @@ func (i *GitLabImporter) ImportEpic(ctx context.Context, iid string, opts GitLab
 		if err := i.importChildren(ctx, remote, root, opts, &results, map[string]bool{}); err != nil {
 			return results, err
 		}
+		if !opts.DryRun && i.syncStore != nil {
+			if err := i.recordEpicCollection(opts.RemoteName, root.ID); err != nil {
+				return results, fmt.Errorf("record tracked descendants for epic %s: %w", iid, err)
+			}
+		}
 	}
 	return results, nil
+}
+
+func (i *GitLabImporter) recordEpicCollection(remoteName, localID string) error {
+	epics, err := i.items.List(domain.KindEpic)
+	if err != nil {
+		return err
+	}
+	issues, err := i.items.List(domain.KindIssue)
+	if err != nil {
+		return err
+	}
+	projects, err := i.projects.List()
+	if err != nil {
+		return err
+	}
+	milestones, err := i.milestones.List()
+	if err != nil {
+		return err
+	}
+	items := append(epics, issues...)
+	snapshot, err := portfoliosync.LocalCollectionSnapshot(remoteName, portfoliosync.CollectionEpic, localID, items, projects, milestones, true)
+	if err != nil {
+		return err
+	}
+	return i.syncStore.RecordCollectionBaseline(remoteName, snapshot)
 }
 
 // ImportIssue imports one project-scoped issue by IID. ProjectID is the local
