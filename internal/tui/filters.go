@@ -220,10 +220,6 @@ func (m Model) filterValueAlias(key FilterKey, value string) string {
 				alias = milestone.ID
 			}
 		}
-	case FilterAssignee:
-		if strings.TrimSpace(m.assigneeNames[strings.ToLower(value)]) != "" {
-			alias = "@" + strings.TrimPrefix(strings.TrimSpace(value), "@")
-		}
 	}
 	if strings.EqualFold(strings.TrimSpace(alias), strings.TrimSpace(m.filterValueLabel(key, value))) {
 		return ""
@@ -422,6 +418,40 @@ func (m Model) filterRows(rows []row, filters FilterSet, query string) []row {
 			return rowUpdatedBefore(matched[i].row, matched[j].row)
 		})
 	}
+	if contextual && strings.TrimSpace(query) != "" {
+		// Rank sibling subtrees by their best match while keeping every child
+		// below its parent. A flat sort would break the hierarchy.
+		var rankSiblings func([]scoredRow) []scoredRow
+		rankSiblings = func(rows []scoredRow) []scoredRow {
+			type subtree struct {
+				rows  []scoredRow
+				score int
+			}
+			groups := []subtree{}
+			for i := 0; i < len(rows); {
+				j := i + 1
+				for j < len(rows) && rows[j].row.Depth > rows[i].row.Depth {
+					j++
+				}
+				children := rankSiblings(rows[i+1 : j])
+				group := subtree{rows: append([]scoredRow{rows[i]}, children...), score: rows[i].score}
+				for _, child := range children {
+					if child.score > group.score {
+						group.score = child.score
+					}
+				}
+				groups = append(groups, group)
+				i = j
+			}
+			sort.SliceStable(groups, func(i, j int) bool { return groups[i].score > groups[j].score })
+			out := make([]scoredRow, 0, len(rows))
+			for _, group := range groups {
+				out = append(out, group.rows...)
+			}
+			return out
+		}
+		matched = rankSiblings(matched)
+	}
 	out := make([]row, 0, len(matched))
 	for _, match := range matched {
 		out = append(out, match.row)
@@ -476,6 +506,9 @@ func (m Model) filterOptions(key FilterKey, draft FilterSet, modes ...FilterMode
 	if key == FilterLabel {
 		return m.labelFilterOptions(draft, activeModes)
 	}
+	if key == FilterAssignee {
+		return m.assigneeFilterOptions(draft, activeModes)
+	}
 	counts := map[string]int{}
 	for _, r := range m.rowsForFilterOptions() {
 		if !m.rowMatchesFiltersWithModes(r, draft, activeModes, key) || !rowMatchesQuery(r, m.query) {
@@ -498,6 +531,48 @@ func (m Model) filterOptions(key FilterKey, draft FilterSet, modes ...FilterMode
 		if options[i].Count != options[j].Count {
 			return options[i].Count > options[j].Count
 		}
+		return strings.ToLower(options[i].Label) < strings.ToLower(options[j].Label)
+	})
+	return options
+}
+
+func (m Model) assigneeFilterOptions(draft FilterSet, modes FilterModes) []filterOption {
+	values := map[string]string{}
+	add := func(value string) {
+		value = strings.TrimSpace(strings.TrimPrefix(value, "@"))
+		if value != "" {
+			key := strings.ToLower(value)
+			if _, exists := values[key]; !exists {
+				values[key] = value
+			}
+		}
+	}
+	for _, value := range draft[FilterAssignee] {
+		add(value)
+	}
+	for _, option := range m.localAssigneeCandidates() {
+		add(option.Value)
+	}
+	counts := map[string]int{}
+	for _, r := range m.rowsForFilterOptions() {
+		if !m.rowMatchesFiltersWithModes(r, draft, modes, FilterAssignee) || !rowMatchesQuery(r, m.query) {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, value := range m.filterValuesForRow(r, FilterAssignee) {
+			key := strings.ToLower(strings.TrimPrefix(value, "@"))
+			if !seen[key] {
+				seen[key] = true
+				add(value)
+				counts[key]++
+			}
+		}
+	}
+	options := make([]filterOption, 0, len(values))
+	for key, value := range values {
+		options = append(options, filterOption{Value: value, Label: m.filterValueLabel(FilterAssignee, value), Count: counts[key]})
+	}
+	sort.SliceStable(options, func(i, j int) bool {
 		return strings.ToLower(options[i].Label) < strings.ToLower(options[j].Label)
 	})
 	return options

@@ -79,7 +79,7 @@ func TestFlatRowsRankByFuzzyScore(t *testing.T) {
 	}
 }
 
-func TestHierarchicalRowsKeepTreeOrderDuringFuzzySearch(t *testing.T) {
+func TestHierarchicalRowsRankMatchesWithinTheirParent(t *testing.T) {
 	m := Model{page: PagePortfolio}
 	rows := []row{
 		{ID: "parent", Kind: domain.KindEpic, Title: "Portfolio", Depth: 0},
@@ -87,8 +87,8 @@ func TestHierarchicalRowsKeepTreeOrderDuringFuzzySearch(t *testing.T) {
 		{ID: "consecutive", Kind: domain.KindIssue, Title: "Z platform API", Depth: 1},
 	}
 	got := m.filterRows(rows, FilterSet{}, "plat")
-	if len(got) != 3 || got[0].ID != "parent" || got[1].ID != "scattered" || got[2].ID != "consecutive" {
-		t.Fatalf("hierarchical order changed: %#v", got)
+	if len(got) != 3 || got[0].ID != "parent" || got[1].ID != "consecutive" || got[2].ID != "scattered" {
+		t.Fatalf("hierarchical fuzzy ranking = %#v", got)
 	}
 }
 

@@ -54,7 +54,7 @@ func TestIssueDetailsRenderAllStructuredMetadata(t *testing.T) {
 		"Template", "backend",
 		"Created", formatDetailTime(createdAt),
 		"Updated", formatDetailTime(updatedAt),
-		"Assignees", "Alice Martin (@alice)", "@unknown",
+		"Assignees", "Alice Martin", "@unknown",
 		"Labels", "payments",
 		"Depends on", "Authentication (issue-auth)",
 	} {
@@ -66,8 +66,35 @@ func TestIssueDetailsRenderAllStructuredMetadata(t *testing.T) {
 
 func TestAssigneeDisplayLabelAcceptsStoredAtPrefix(t *testing.T) {
 	m := Model{assigneeNames: map[string]string{"alice": "Alice Martin"}}
-	if got := m.assigneeDisplayLabel("@Alice"); got != "Alice Martin (@Alice)" {
+	if got := m.assigneeDisplayLabel("@Alice"); got != "Alice Martin" {
 		t.Fatalf("label=%q", got)
+	}
+}
+
+func TestDetailShowsCompleteGitLabURL(t *testing.T) {
+	m := Model{theme: themeByName("dark"), rows: []row{{
+		ID: "iss_1", Kind: domain.KindIssue, Title: "Payment",
+		RemoteRef: "#42", RemoteURL: "https://gitlab.example.com/platform/api/-/issues/42",
+	}}}
+	m.styles = stylesFor(m.theme)
+	got := m.renderDetails(120, 20)
+	if !strings.Contains(got, "https://gitlab.example.com/platform/api/-/issues/42") {
+		t.Fatalf("detail does not show full URL: %s", got)
+	}
+}
+
+func TestMilestoneImportSchedulesIssueRefreshAfterReload(t *testing.T) {
+	m := testListModel(nil)
+	m.remote = "gitlab-main"
+	next, cmd := m.Update(milestoneImportedMsg{id: "mil_1", title: "Release"})
+	loaded := next.(Model)
+	if cmd == nil || loaded.pendingMilestoneRefreshID != "mil_1" {
+		t.Fatalf("milestone import did not request reload and issue refresh: %#v", loaded)
+	}
+	next, cmd = loaded.Update(loadedMsg{milestones: []*domain.Milestone{{ID: "mil_1", Title: "Release"}}})
+	refreshed := next.(Model)
+	if cmd == nil || !refreshed.busy || refreshed.pendingMilestoneRefreshID != "" {
+		t.Fatalf("loaded milestone did not schedule issue refresh: %#v", refreshed)
 	}
 }
 

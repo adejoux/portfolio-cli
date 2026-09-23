@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,60 @@ func TestRemoteCollectionPlanDiscoversNewProjectIssue(t *testing.T) {
 		if member.IID == "1" && member.LocalID != "iss_existing" {
 			t.Fatalf("existing member lost local ID: %#v", member)
 		}
+	}
+}
+
+func TestMilestoneRefreshDiscoversClosedIssueInUnmappedProject(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "secret" {
+			http.Error(w, "missing token", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/milestones/17"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 17, "iid": 3, "title": "Release"})
+		case strings.HasSuffix(r.URL.Path, "/issues"):
+			if r.URL.Query().Get("state") != "all" {
+				t.Errorf("milestone issue state = %q", r.URL.Query().Get("state"))
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id": 101, "iid": 42, "title": "Completed work", "state": "closed",
+				"created_at": time.Now().UTC(),
+				"references": map[string]string{"full": "platform/new-api#42"},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	t.Setenv("MILESTONE_REFRESH_TOKEN", "secret")
+	cfg := config.Default()
+	cfg.Remotes = map[string]config.Remote{"gitlab-main": {
+		Type: "gitlab", URL: api.URL, TokenEnv: "MILESTONE_REFRESH_TOKEN", GroupPath: "platform",
+	}}
+	milestone := &domain.Milestone{ID: "mil_1", Title: "Release", Remotes: map[string]domain.RemoteRef{
+		"gitlab-main": {ID: "17", IID: "3"},
+	}}
+	store := NewStore(t.TempDir())
+	// Older baselines had IncludeClosed=false; a refresh must recover them.
+	if err := store.RecordCollectionBaseline("gitlab-main", CollectionSnapshot{
+		Kind: CollectionMilestone, LocalID: milestone.ID, RemoteID: "17",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := RemoteCollectionPlanFor(context.Background(), cfg, "gitlab-main",
+		CollectionMilestone, milestone.ID, nil, nil, []*domain.Milestone{milestone}, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Changes) != 1 || plan.Changes[0].Action != CollectionImport ||
+		plan.Changes[0].Member.IID != "42" ||
+		plan.Changes[0].Member.ProjectPath != "platform/new-api" {
+		t.Fatalf("closed issue from unmapped project should be importable: %#v", plan.Changes)
+	}
+	if !plan.Current[CollectionKey(CollectionMilestone, milestone.ID)].IncludeClosed {
+		t.Fatal("milestone refresh did not include completed issues")
 	}
 }
 

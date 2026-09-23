@@ -696,7 +696,7 @@ func RemoteCollectionPlanFor(
 	}
 	tracked, ok := snapshot.Collections[key]
 	if !ok {
-		value := false
+		value := kind == CollectionMilestone
 		if includeClosed != nil {
 			value = *includeClosed
 		}
@@ -706,6 +706,9 @@ func RemoteCollectionPlanFor(
 		}
 	} else if includeClosed != nil {
 		tracked.IncludeClosed = *includeClosed
+	} else if kind == CollectionMilestone {
+		// Upgrade older tracked milestones whose default excluded closed items.
+		tracked.IncludeClosed = true
 	}
 	return RemoteCollectionPlanWithCollections(ctx, cfg, remoteName, items, projects, milestones, map[string]CollectionSnapshot{key: tracked})
 }
