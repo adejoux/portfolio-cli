@@ -79,7 +79,7 @@ func TestListRowsStayTwoLinesAndUseResponsiveLabels(t *testing.T) {
 	}
 }
 
-func TestListLabelsStayUnderTitleInsteadOfMetadataColumns(t *testing.T) {
+func TestListLabelsStayWithTitleBeforeStatusColumns(t *testing.T) {
 	weight := 5
 	m := Model{theme: themeByName("dark"), page: PageIssues}
 	m.styles = stylesFor(m.theme)
@@ -91,12 +91,12 @@ func TestListLabelsStayUnderTitleInsteadOfMetadataColumns(t *testing.T) {
 
 	lines := m.renderRowBlock(r, 120, false)
 	primary, secondary := ansi.Strip(lines[0]), ansi.Strip(lines[1])
-	labelColumn := visualIndex(secondary, "#backend")
+	labelColumn := visualIndex(primary, "#backend")
 	statusColumn := visualIndex(primary, "In progress")
 	if labelColumn < 0 || statusColumn < 0 || labelColumn >= statusColumn {
-		t.Fatalf("labels should stay in the title area, not below status columns:\n%s\n%s", primary, secondary)
+		t.Fatalf("labels should stay on the title line before status columns:\n%s\n%s", primary, secondary)
 	}
-	if metadataColumn := visualIndex(secondary, "project"); metadataColumn <= labelColumn {
-		t.Fatalf("secondary metadata should follow labels:\n%s", secondary)
+	if strings.Contains(secondary, "#backend") || !strings.Contains(secondary, "project") {
+		t.Fatalf("secondary metadata should contain the project without labels:\n%s", secondary)
 	}
 }
