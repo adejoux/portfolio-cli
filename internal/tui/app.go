@@ -114,6 +114,7 @@ type Model struct {
 	createForm      *createForm
 	justCreated     *createdItem
 	selectAfterLoad string
+	pendingMilestoneRefreshID string
 
 	milestoneImport *milestoneImportModel
 	workItemImport  *workItemImportModel
@@ -436,6 +437,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.selectAfterLoad != "" {
 			m.selectID(m.selectAfterLoad)
 			m.selectAfterLoad = ""
+		}
+		if m.pendingMilestoneRefreshID != "" {
+			id := m.pendingMilestoneRefreshID
+			m.pendingMilestoneRefreshID = ""
+			m.busy = true
+			m.status = "Importing milestone issues from GitLab…"
+			return m, m.collectionRefreshCmd(portfoliosync.CollectionMilestone, id)
 		}
 		if m.syncReplanAfterLoad {
 			m.syncReplanAfterLoad = false
@@ -790,6 +798,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.milestoneImport = nil
 		m.selectAfterLoad = msg.id
+		m.pendingMilestoneRefreshID = msg.id
 		if msg.refreshed {
 			m.status = "Refreshed milestone " + msg.title
 		} else {
@@ -2755,12 +2764,30 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 		gap = 2
 	}
 	leftWidth := max(1, contentWidth-rightWidth-gap)
-	titleWidth := max(1, leftWidth-lipgloss.Width(prefix))
+	title := r.Title
+	if r.Kind == domain.KindIssue && strings.TrimSpace(r.RemoteRef) != "" {
+		title = r.RemoteRef + " " + title
+	}
+	labels := ""
+	if len(r.Labels) > 0 {
+		available := leftWidth - lipgloss.Width(prefix) - 12
+		if available > 3 {
+			labels = m.compactLabels(r.Labels, min(available/2, 42))
+		}
+	}
+	labelWidth := 0
+	if labels != "" {
+		labelWidth = lipgloss.Width(labels) + 2
+	}
+	titleWidth := max(1, leftWidth-lipgloss.Width(prefix)-labelWidth)
 	titleStyle := m.stateTitleStyle(r.State)
 	if selected {
 		titleStyle = titleStyle.Bold(true)
 	}
-	left := prefix + titleStyle.Render(truncate(r.Title, titleWidth))
+	left := prefix + titleStyle.Render(truncate(title, titleWidth))
+	if labels != "" {
+		left += "  " + labels
+	}
 	left = padToWidth(left, leftWidth)
 	primary := left
 	if rightWidth > 0 {
@@ -2774,7 +2801,7 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	if strings.TrimSpace(secondaryText) == "" {
 		secondaryText = r.ID
 	}
-	secondary := secondaryPrefix + m.renderRowSecondaryContent(secondaryText, r.Labels, secondaryWidth)
+	secondary := secondaryPrefix + m.styles.Muted.Render(truncate(secondaryText, secondaryWidth))
 	secondary = padToWidth(secondary, contentWidth)
 
 	gutter := m.selectionGutter(selected)
@@ -2879,9 +2906,6 @@ func (m Model) rowSecondaryMetadata(r row) string {
 		}
 	}
 	if r.Kind == domain.KindIssue {
-		if status := m.rowStatusSummary(r); status != "" {
-			add(status)
-		}
 		if r.Weight != nil {
 			add("weight " + strconv.Itoa(*r.Weight))
 		}
@@ -3107,12 +3131,10 @@ func (m Model) renderDetails(width, height int) string {
 			return m.styles.Chip.Render(value)
 		})...)
 	}
-	if r.RemoteRef != "" {
-		label := "↗ " + r.RemoteRef
-		if r.RemoteURL != "" {
-			label = osc8(r.RemoteURL, label)
-		}
-		lines = append(lines, "", m.styles.Heading.Render("GitLab"), m.styles.Pull.Render(label))
+	if r.RemoteURL != "" {
+		lines = append(lines, "", m.styles.Heading.Render("GitLab"), m.styles.Pull.Render(r.RemoteURL))
+	} else if r.RemoteRef != "" {
+		lines = append(lines, "", m.styles.Heading.Render("GitLab"), m.styles.Pull.Render(r.RemoteRef))
 	}
 	if r.Action != "" {
 		lines = append(lines, "", m.styles.Heading.Render("Sync"), syncBadge(m.styles, r.Action))
@@ -3192,7 +3214,7 @@ func (m Model) assigneeDisplayLabel(value string) string {
 	if name == "" || strings.EqualFold(name, username) {
 		return "@" + username
 	}
-	return fmt.Sprintf("%s (@%s)", name, username)
+	return name
 }
 
 func (m Model) renderBlockedDetails(r row, width, height int) string {

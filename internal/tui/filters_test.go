@@ -173,6 +173,26 @@ func TestLabelFilterOptionsListWholeVocabularyAlphabetically(t *testing.T) {
 	}
 }
 
+func TestAssigneeFilterOptionsIncludeUsersOutsideCurrentResults(t *testing.T) {
+	m := Model{
+		page: PageIssues, query: "oauth",
+		issues: []*domain.WorkItem{
+			{ID: "one", Kind: domain.KindIssue, Title: "OAuth", Assignees: []string{"alice"}},
+			{ID: "two", Kind: domain.KindIssue, Title: "Database", Assignees: []string{"bob"}},
+		},
+		projects: []*domain.Project{{ID: "api", Owners: []string{"carol"}}},
+		assigneeNames: map[string]string{"alice": "Alice", "bob": "Bob"},
+	}
+	options := m.filterOptions(FilterAssignee, FilterSet{})
+	counts := map[string]int{}
+	for _, option := range options {
+		counts[option.Value] = option.Count
+	}
+	if counts["alice"] != 1 || counts["bob"] != 0 || counts["carol"] != 0 {
+		t.Fatalf("assignee options = %#v", options)
+	}
+}
+
 func TestFilterOptionsExposeEntityAliases(t *testing.T) {
 	m := Model{
 		page:          PageIssues,
@@ -195,7 +215,7 @@ func TestFilterOptionsExposeEntityAliases(t *testing.T) {
 		{FilterProject, "Platform API", "api"},
 		{FilterEpic, "Checkout", "checkout-modernization"},
 		{FilterMilestone, "Q4 release", "q4-2026"},
-		{FilterAssignee, "Alice Martin", "@alice"},
+		{FilterAssignee, "Alice Martin", ""},
 	} {
 		options := m.filterOptions(tt.key, FilterSet{})
 		if len(options) != 1 || options[0].Label != tt.label || options[0].Alias != tt.alias {

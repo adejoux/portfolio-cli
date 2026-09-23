@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/example/portfolio-cli/internal/domain"
 )
 
@@ -49,5 +50,19 @@ func TestLongTitleStaysInsideTwoLineRow(t *testing.T) {
 	out := m.renderRows(48, 10)
 	if strings.Count(out, "\n") != 1 {
 		t.Fatalf("expected exactly two physical lines, got %q", out)
+	}
+}
+
+func TestIssueNumberAndLabelsAppearOnFirstLineOnly(t *testing.T) {
+	m := testListModel([]row{{
+		ID: "iss_1", Kind: domain.KindIssue, RemoteRef: "#42", Title: "Payment",
+		Status: "In progress", Labels: []string{"backend"},
+	}})
+	lines := strings.Split(ansi.Strip(m.renderRows(120, 5)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "#42 Payment") || !strings.Contains(lines[0], "#backend") {
+		t.Fatalf("first line should show issue number, title, and label: %#v", lines)
+	}
+	if strings.Contains(lines[1], "In progress") || strings.Contains(lines[1], "#backend") {
+		t.Fatalf("secondary line repeats status or label: %#v", lines)
 	}
 }

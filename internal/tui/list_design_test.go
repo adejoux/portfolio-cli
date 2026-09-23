@@ -67,10 +67,13 @@ func TestIssueRowIncludesPlanningAndOwnershipMetadata(t *testing.T) {
 	}
 
 	metadata := m.rowSecondaryMetadata(r)
-	for _, expected := range []string{"In progress", "weight 5", "project Platform API", "epic Checkout", "milestone Q4 release", "Alice Martin (@alice)"} {
+	for _, expected := range []string{"weight 5", "project Platform API", "epic Checkout", "milestone Q4 release", "Alice Martin"} {
 		if !strings.Contains(metadata, expected) {
 			t.Errorf("metadata does not contain %q: %s", expected, metadata)
 		}
+	}
+	if strings.Contains(metadata, "In progress") {
+		t.Fatalf("status is repeated in the secondary line: %s", metadata)
 	}
 }
 
