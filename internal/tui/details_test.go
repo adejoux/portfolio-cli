@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 	"github.com/example/portfolio-cli/internal/usercache"
 )
 
@@ -95,6 +96,20 @@ func TestMilestoneImportSchedulesIssueRefreshAfterReload(t *testing.T) {
 	refreshed := next.(Model)
 	if cmd == nil || !refreshed.busy || refreshed.pendingMilestoneRefreshID != "" {
 		t.Fatalf("loaded milestone did not schedule issue refresh: %#v", refreshed)
+	}
+}
+
+func TestBlockedDetailsShowCollectionReason(t *testing.T) {
+	m := testListModel(nil)
+	m.collectionChanges = []portfoliosync.CollectionChange{{
+		ID: "epic:root::outside/app#4", Action: portfoliosync.CollectionBlocked,
+		Reason: "GitLab project \"outside/app\" is outside configured group \"platform\"",
+	}}
+	r := row{ID: m.collectionChanges[0].ID, Action: portfoliosync.ActionBlocked,
+		CollectionAction: portfoliosync.CollectionBlocked, Title: "Unmapped issue"}
+	got := m.renderBlockedDetails(r, 100, 20)
+	if !strings.Contains(got, "outside configured group") || strings.Contains(got, "Milestone dependency") {
+		t.Fatalf("blocked collection does not show its cause: %s", got)
 	}
 }
 

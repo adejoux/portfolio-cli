@@ -3218,25 +3218,40 @@ func (m Model) assigneeDisplayLabel(value string) string {
 }
 
 func (m Model) renderBlockedDetails(r row, width, height int) string {
-	reason := "invalid dependency"
+	reason := ""
+	if r.CollectionAction == portfoliosync.CollectionBlocked {
+		reason = strings.TrimSpace(r.Description)
+	}
 	for _, c := range m.syncChanges {
 		if c.ID == r.ID && c.BlockedReason != "" {
 			reason = c.BlockedReason
 			break
 		}
 	}
+	if r.CollectionAction == portfoliosync.CollectionBlocked {
+		for _, c := range m.collectionChanges {
+			if c.ID == r.ID && c.Reason != "" {
+				reason = c.Reason
+				break
+			}
+		}
+	}
+	if reason == "" {
+		reason = "The item cannot be synchronized yet."
+	}
 	lines := []string{
 		m.styles.Conflict.Render("⚠ BLOCKED"),
 		m.styles.Title.Render(r.Title),
 		strings.Repeat("─", max(4, min(width, 44))),
 		"",
-		m.styles.Heading.Render("Milestone dependency"),
+		m.styles.Heading.Render("Reason"),
 		reason,
 		"",
 		m.styles.Muted.Render("This item will be skipped; independent sync items can still be applied."),
-		"",
-		m.styles.FooterKey.Render("m") + " choose/remove milestone   " +
-			m.styles.FooterKey.Render("e") + " edit fields",
+	}
+	if r.CollectionAction == "" && strings.Contains(strings.ToLower(reason), "milestone") {
+		lines = append(lines, "", m.styles.FooterKey.Render("m")+" choose/remove milestone   "+
+			m.styles.FooterKey.Render("e")+" edit fields")
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }

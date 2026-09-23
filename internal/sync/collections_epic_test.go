@@ -48,17 +48,19 @@ func TestLocalEpicCollectionSnapshotIncludesRecursiveDescendants(t *testing.T) {
 	}
 }
 
-func TestRemoteEpicCollectionPlanDiscoversTreeAndBlocksUnmappedProject(t *testing.T) {
+func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *testing.T) {
 	const (
 		rootID  = "gid://work/1"
 		epicID  = "gid://work/2"
 		issueID = "gid://work/3"
 		badID   = "gid://work/4"
+		newID   = "gid://work/5"
 	)
 	details := map[string]map[string]any{
 		epicID:  epicGraphQLItem(epicID, "2", "Child epic", "Epic", "platform"),
 		issueID: epicGraphQLItem(issueID, "3", "Mapped issue", "Issue", "platform/api"),
 		badID:   epicGraphQLItem(badID, "4", "Unmapped issue", "Issue", "outside/app"),
+		newID:   epicGraphQLItem(newID, "5", "New project issue", "Issue", "platform/new-api"),
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -75,7 +77,7 @@ func TestRemoteEpicCollectionPlanDiscoversTreeAndBlocksUnmappedProject(t *testin
 			case rootID:
 				ids = []string{epicID, issueID}
 			case epicID:
-				ids = []string{badID}
+				ids = []string{badID, newID}
 			}
 			nodes := make([]map[string]string, 0, len(ids))
 			for _, id := range ids {
@@ -112,17 +114,24 @@ func TestRemoteEpicCollectionPlanDiscoversTreeAndBlocksUnmappedProject(t *testin
 	for _, change := range plan.Changes {
 		counts[change.Action]++
 	}
-	if counts[CollectionImport] != 2 || counts[CollectionBlocked] != 1 {
+	if counts[CollectionImport] != 3 || counts[CollectionBlocked] != 1 {
 		t.Fatalf("changes = %#v", plan.Changes)
 	}
 	current, accepted := plan.Current[tracked.Key]
-	if !accepted || len(current.Members) != 2 {
+	if !accepted || len(current.Members) != 3 {
 		t.Fatalf("safe members should advance while blocked member is retried: %#v", current)
 	}
+	foundNewProject := false
 	for _, member := range current.Members {
 		if member.RemoteID == badID {
 			t.Fatal("blocked member must not enter the accepted baseline")
 		}
+		if member.RemoteID == newID {
+			foundNewProject = true
+		}
+	}
+	if !foundNewProject {
+		t.Fatal("issue in unmapped project of configured group should be importable")
 	}
 }
 

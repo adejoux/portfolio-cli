@@ -375,16 +375,6 @@ func RemoteCollectionPlanWithCollections(
 		}
 		localByMemberKey[CollectionMemberKey(member)] = item
 	}
-	mappedProjectPaths := map[string]bool{}
-	for _, project := range projects {
-		if project == nil || strings.TrimSpace(project.GitLab.Path) == "" {
-			continue
-		}
-		if project.GitLab.Remote == "" || project.GitLab.Remote == remoteName {
-			mappedProjectPaths[strings.ToLower(strings.Trim(project.GitLab.Path, "/"))] = true
-		}
-	}
-
 	keys := make([]string, 0, len(collections))
 	for key := range collections {
 		keys = append(keys, key)
@@ -501,12 +491,14 @@ func RemoteCollectionPlanWithCollections(
 			}
 			local := localByMemberKey[memberKey]
 			if local == nil {
-				if tracked.Kind == CollectionEpic && member.Kind == domain.KindIssue && !mappedProjectPaths[strings.ToLower(strings.Trim(member.ProjectPath, "/"))] {
+				// Collection imports create a missing local project before importing
+				// its issue. Only projects outside the configured group are unsafe.
+				if tracked.Kind == CollectionEpic && member.Kind == domain.KindIssue && !projectPathWithinGroup(member.ProjectPath, remoteCfg.GroupPath) {
 					blockedMemberKeys[memberKey] = true
 					plan.Changes = append(plan.Changes, CollectionChange{
 						ID: key + "::" + memberKey, Action: CollectionBlocked,
 						CollectionKind: tracked.Kind, CollectionID: tracked.LocalID, CollectionTitle: tracked.Title,
-						Member: member, Reason: fmt.Sprintf("GitLab project %q is not mapped locally", member.ProjectPath),
+						Member: member, Reason: fmt.Sprintf("GitLab project %q is outside configured group %q", member.ProjectPath, remoteCfg.GroupPath),
 					})
 					continue
 				}
@@ -584,6 +576,12 @@ func RemoteCollectionPlanWithCollections(
 		return a.CollectionTitle < b.CollectionTitle
 	})
 	return plan, nil
+}
+
+func projectPathWithinGroup(projectPath, groupPath string) bool {
+	projectPath = strings.ToLower(strings.Trim(strings.TrimSpace(projectPath), "/"))
+	groupPath = strings.ToLower(strings.Trim(strings.TrimSpace(groupPath), "/"))
+	return projectPath != "" && groupPath != "" && strings.HasPrefix(projectPath, groupPath+"/")
 }
 
 func findCollectionEpic(items []*domain.WorkItem, id string) *domain.WorkItem {
