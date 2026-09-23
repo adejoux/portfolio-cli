@@ -563,6 +563,33 @@ func (m *Model) rebuildImport(kind importFilterKind) {
 	}
 }
 
+func (m *Model) toggleUnimportedImport(kind importFilterKind) tea.Cmd {
+	state, activeKind := m.activeImportFilterState()
+	if state == nil || activeKind != kind {
+		return nil
+	}
+	if len(state.Filters[FilterImported]) == 1 && state.Filters[FilterImported][0] == "new" {
+		delete(state.Filters, FilterImported)
+		m.status = "Showing imported and non-imported items"
+	} else {
+		if state.Filters == nil {
+			state.Filters = FilterSet{}
+		}
+		state.Filters[FilterImported] = []string{"new"}
+		m.status = "Showing non-imported items only"
+	}
+	m.resetImportCursor(kind)
+	m.rebuildImport(kind)
+	m.rememberImportFilters(kind, state.Filters)
+	if (kind == importFilterIssues || kind == importFilterEpics) &&
+		len(m.workItemImport.Visible) == 0 && m.workItemImport.HasNextPage && !m.workItemImport.LoadingMore {
+		m.workItemImport.LoadingMore = true
+		m.workItemImport.AutoLoadRemaining = 2
+		return m.listRecentWorkItemsPageCmd(m.workItemImport.Kind, m.workItemImport.EndCursor, true)
+	}
+	return nil
+}
+
 func (m *Model) resetImportCursor(kind importFilterKind) {
 	switch kind {
 	case importFilterProjects:
