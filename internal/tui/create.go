@@ -1630,30 +1630,3 @@ func (m *Model) selectID(id string) {
 		}
 	}
 }
- "e":
-		path := m.justCreated.Path
-		m.justCreated = nil
-		if path == "" {
-			m.status = "Created item has no local file"
-			return m, nil
-		}
-		return m, editorCmd(path)
-	case "enter":
-		m.justCreated = nil
-		return m, nil
-	case "esc":
-		m.justCreated = nil
-		return m, nil
-	}
-	return m, nil
-}
-
-func (m *Model) selectID(id string) {
-	for i, r := range m.rows {
-		if r.ID == id {
-			m.cursor = i
-			m.detailOffset = 0
-			return
-		}
-	}
-}
