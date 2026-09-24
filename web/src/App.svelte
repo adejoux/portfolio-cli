@@ -10,12 +10,14 @@
   import { renderMarkdown } from './markdown.js';
   import FacetCombobox from './FacetCombobox.svelte';
   import CompletionCombobox from './CompletionCombobox.svelte';
+  import Visualizations from './Visualizations.svelte';
 
   let nodes = $state.raw([]);
   let edges = $state.raw([]);
   let graph = $state.raw({ revision: 0, nodes: [], edges: [] });
   let portfolioData = $state.raw({ remote: '', projects: [], epics: [], issues: [], milestones: [], counts: {} });
   let completions = $state.raw({ projects: [], epics: [], milestones: [], labels: [], users: [], workItems: [], projectPaths: [], statuses: [], issueTemplates: [], epicTemplates: [] });
+  let visualizations = $state.raw({ revision: 0, items: [], relations: [], projects: [], milestones: [], dimensions: {} });
   let milestones = $state.raw([]);
   let currentView = $state('portfolio');
   let boardMilestone = $state('');
@@ -198,18 +200,21 @@
   }
 
   async function loadGraph() {
-    const [graphRes, portfolioRes, completionRes] = await Promise.all([
+    const [graphRes, portfolioRes, completionRes, visualizationRes] = await Promise.all([
       apiFetch('/api/v1/graph'),
       apiFetch('/api/v1/portfolio'),
       apiFetch('/api/v1/completions'),
+      apiFetch('/api/v1/visualizations'),
     ]);
     if (!graphRes.ok) throw new Error(`graph: HTTP ${graphRes.status}`);
     if (!portfolioRes.ok) throw new Error(`portfolio: HTTP ${portfolioRes.status}`);
     if (!completionRes.ok) throw new Error(`completions: HTTP ${completionRes.status}`);
+    if (!visualizationRes.ok) throw new Error(`visualizations: HTTP ${visualizationRes.status}`);
     graph = await graphRes.json();
     const portfolio = await portfolioRes.json();
     portfolioData = portfolio;
     completions = await completionRes.json();
+    visualizations = await visualizationRes.json();
     counts = portfolio.counts;
     rebuildFlow();
     status = 'connected';
@@ -532,6 +537,10 @@
       return;
     }
     await selectNode({node});
+  }
+
+  async function openVisualizationItem(item) {
+    await openTableItem(item);
   }
 
   const BOARD_FALLBACK_STATUSES = ['To do', 'In progress', 'Done', "Won't do", 'Duplicate'];
@@ -1656,6 +1665,7 @@
     <div class="view-tabs">
       <button class:active={currentView === 'portfolio'} onclick={() => switchView('portfolio')}>Portfolio</button>
       <button class:active={currentView === 'board'} onclick={() => switchView('board')}>Board</button>
+      <button class:active={currentView === 'visualize'} onclick={() => switchView('visualize')}>Visualize</button>
       <button class:active={currentView === 'issues'} onclick={() => switchView('issues')}>Issues</button>
       <button class:active={currentView === 'epics'} onclick={() => switchView('epics')}>Epics</button>
       <button class:active={currentView === 'projects'} onclick={() => switchView('projects')}>Projects</button>
@@ -1669,6 +1679,8 @@
           ? 'Filter milestones by title, state or date…'
           : currentView === 'board'
             ? 'Filter board cards by title, project, epic, label or assignee…'
+          : currentView === 'visualize'
+            ? 'Filter every visualization by title, project, milestone, label or assignee…'
           : currentView === 'projects'
             ? 'Search projects by name, ID, GitLab path, owner or default label…'
             : currentView === 'issues'
@@ -1704,6 +1716,8 @@
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
         </SvelteFlow>
       </section>
+    {:else if currentView === 'visualize'}
+      <Visualizations data={visualizations} {query} onopen={openVisualizationItem} />
     {:else if currentView === 'board'}
       {@const selectedBoard = boardSelectedMilestone()}
       {@const boardSummary = boardProgress()}
