@@ -95,6 +95,8 @@ type Model struct {
 	filterPanel   *filterPanel
 	importFilters map[importFilterKind]FilterSet
 	assigneeNames map[string]string
+	importHelp    bool
+	importDetails bool
 
 	syncChanges         []portfoliosync.Change
 	collectionChanges   []portfoliosync.CollectionChange
@@ -214,6 +216,7 @@ type workItemImportEntry struct {
 	ProjectPath string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	WebURL      string
 	Imported    bool
 	LocalID     string
 }
@@ -731,6 +734,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Facets:          importFilterState{Filters: m.savedImportFilters(filterKind)},
 			SkippedUnmapped: msg.skippedUnmapped,
 		}
+		m.importHelp, m.importDetails = false, false
 		m.workItemImport.rebuild()
 		m.err = nil
 		m.status = m.workItemImport.loadedStatus(msg.kind)
@@ -803,6 +807,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Items:  msg.items,
 			Facets: importFilterState{Filters: m.savedImportFilters(importFilterMilestones)},
 		}
+		m.importHelp, m.importDetails = false, false
 		m.milestoneImport.rebuild()
 		m.err = nil
 		m.status = fmt.Sprintf("Loaded %d GitLab milestone(s)", len(msg.items))
@@ -1414,6 +1419,7 @@ func (m *Model) openProjectImportBrowser() {
 		Items:  items,
 		Facets: importFilterState{Filters: m.savedImportFilters(importFilterProjects)},
 	}
+	m.importHelp, m.importDetails = false, false
 	m.projectImport.rebuild()
 }
 
@@ -1545,6 +1551,22 @@ func (m Model) handleProjectImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	key := msg.String()
+	if m.importHelp {
+		if key == "?" || key == "esc" {
+			m.importHelp = false
+		}
+		return m, nil
+	}
+	if key == "?" {
+		m.importHelp = true
+		return m, nil
+	}
+	if m.importDetails {
+		if key == "d" || key == "esc" {
+			m.importDetails = false
+		}
+		return m, nil
+	}
 	if im.Facets.Panel != nil {
 		return m.handleImportFilterKey(msg)
 	}
@@ -1571,7 +1593,12 @@ func (m Model) handleProjectImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	switch key {
 	case "esc":
 		m.projectImport = nil
+		m.importHelp, m.importDetails = false, false
 		m.status = "Project import cancelled"
+	case "d":
+		if len(im.Visible) > 0 {
+			m.importDetails = true
+		}
 	case "j", "down":
 		if im.Cursor < len(im.Visible)-1 {
 			im.Cursor++
@@ -1615,27 +1642,23 @@ func (m Model) renderProjectImport(width, height int) string {
 	if im == nil {
 		return ""
 	}
+	if m.importHelp {
+		return m.renderImportHelp(importFilterProjects, im.Facets.Panel != nil, width, height)
+	}
 	if im.Facets.Panel != nil {
 		return m.renderImportFilterPanel(importFilterProjects, width, height)
 	}
-	lines := []string{
-		m.styles.Title.Render("Import GitLab project"),
-		m.styles.Muted.Render("Projects from the configured group and its subgroups. ✓ = already imported."),
-		"",
+	if m.importDetails {
+		return m.renderProjectImportDetails(width, height)
 	}
-	if im.Searching {
-		lines = append(lines, m.styles.Search.Render("Search: "+im.Query+"_"))
-	} else if im.Query != "" {
-		lines = append(lines, m.styles.Muted.Render("Filter: "+im.Query+"  [/ search]"))
-	} else {
-		lines = append(lines, m.styles.Muted.Render("/ search"))
-	}
-	if summary := importFilterSummary(importFilterProjects, im.Facets.Filters); summary != "" {
-		lines = append(lines, m.styles.Muted.Render("Filters: "+truncate(summary, max(10, width-9))+"  [f edit · F clear]"))
-	}
-	listHeight := max(1, height-len(lines)-2)
+	lines := m.renderImportHeader(
+		"Import GitLab projects",
+		"Projects from the configured group and its subgroups.",
+		importFilterProjects, -1, im.Searching, im.Query, im.Facets.Filters, width,
+	)
+	listHeight := max(1, (height-len(lines)-3)/2)
 	if len(im.Visible) == 0 {
-		lines = append(lines, "", m.styles.Muted.Render("No matching GitLab projects"))
+		lines = append(lines, m.styles.Muted.Render("No matching GitLab projects"))
 	} else {
 		start := 0
 		if im.Cursor >= listHeight {
@@ -1644,22 +1667,25 @@ func (m Model) renderProjectImport(width, height int) string {
 		end := min(len(im.Visible), start+listHeight)
 		for pos := start; pos < end; pos++ {
 			entry := im.Items[im.Visible[pos]]
-			mark := " "
-			if entry.Imported {
-				mark = "✓"
-			}
-			line := fmt.Sprintf("%s %s", mark, entry.Remote.PathWithNamespace)
+			line := entry.Remote.PathWithNamespace
 			if entry.Remote.Name != "" && entry.Remote.Name != entry.Remote.Path {
 				line += "  " + entry.Remote.Name
 			}
-			line = truncate(line, max(10, width-2))
-			if pos == im.Cursor {
-				line = m.renderSelectedLine(line, width)
+			badge := m.importStateBadge(entry.Imported)
+			line = truncateANSI(line, max(10, width-lipgloss.Width(badge)-3)) + "  " + badge
+			meta := importSecondaryLine(importDate(entry.Remote.LastActivityAt))
+			if entry.LocalID != "" {
+				meta = importSecondaryLine(meta, "local "+entry.LocalID)
 			}
-			lines = append(lines, line)
+			block := line + "\n" + m.styles.Muted.Render("  "+meta)
+			if pos == im.Cursor {
+				block = m.renderSelectedBlock(block)
+			}
+			lines = append(lines, block)
 		}
 	}
-	lines = append(lines, "", m.styles.Muted.Render(fmt.Sprintf("Loaded: %d · Matching: %d", len(im.Items), len(im.Visible))), m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("n")+" only new   "+m.styles.FooterKey.Render("f")+" facets   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("Esc")+" cancel")
+	footer := m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("n")+" only new   "+m.styles.FooterKey.Render("f")+" facets   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("d")+" details   "+m.styles.FooterKey.Render("?")+" help   "+m.styles.FooterKey.Render("Esc")+" cancel"
+	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
@@ -1860,6 +1886,22 @@ func (m Model) handleWorkItemImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 	key := msg.String()
+	if m.importHelp {
+		if key == "?" || key == "esc" {
+			m.importHelp = false
+		}
+		return m, nil
+	}
+	if key == "?" {
+		m.importHelp = true
+		return m, nil
+	}
+	if m.importDetails {
+		if key == "d" || key == "esc" {
+			m.importDetails = false
+		}
+		return m, nil
+	}
 	if im.Facets.Panel != nil {
 		return m.handleImportFilterKey(msg)
 	}
@@ -1888,7 +1930,13 @@ func (m Model) handleWorkItemImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	switch key {
 	case "esc":
 		m.workItemImport = nil
+		m.importHelp, m.importDetails = false, false
 		m.status = "GitLab import cancelled"
+
+	case "d":
+		if len(im.Visible) > 0 {
+			m.importDetails = true
+		}
 
 	case "j", "down":
 		if im.Cursor < len(im.Visible)-1 {
@@ -1995,24 +2043,23 @@ func (m Model) renderWorkItemImport(width, height int) string {
 	if im.Kind == domain.KindEpic {
 		filterKind = importFilterEpics
 	}
+	if m.importHelp {
+		return m.renderImportHelp(filterKind, im.Facets.Panel != nil, width, height)
+	}
 	if im.Facets.Panel != nil {
 		return m.renderImportFilterPanel(filterKind, width, height)
+	}
+	if m.importDetails {
+		return m.renderWorkItemImportDetails(width, height)
 	}
 	title := "Import recent GitLab issues"
 	if im.Kind == domain.KindEpic {
 		title = "Import recent GitLab epics"
 	}
-	lines := []string{
-		m.styles.Title.Render(title),
-		m.styles.Muted.Render("Newest first · already imported items can be refreshed."),
-		"",
-	}
-	if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
-		lines = append(lines, m.styles.Muted.Render(fmt.Sprintf(
-			"Selected: %d  [Space toggle · a all visible]",
-			im.selectedCount(),
-		)))
-	}
+	lines := m.renderImportHeader(
+		title, "Newest first · imported items remain available for refresh.",
+		filterKind, im.selectedCount(), im.Searching, im.Query, im.Facets.Filters, width,
+	)
 	if im.Kind == domain.KindEpic {
 		children := "on"
 		if !im.WithChildren {
@@ -2020,18 +2067,8 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		}
 		lines = append(lines, m.styles.Muted.Render("Recursive children: "+children+"  [c toggle]"))
 	}
-	if im.Searching {
-		lines = append(lines, m.styles.Search.Render("Search: "+im.Query+"_"))
-	} else if im.Query != "" {
-		lines = append(lines, m.styles.Muted.Render("Filter: "+im.Query+"  [/ search]"))
-	} else {
-		lines = append(lines, m.styles.Muted.Render("/ search"))
-	}
-	if summary := importFilterSummary(filterKind, im.Facets.Filters); summary != "" {
-		lines = append(lines, m.styles.Muted.Render("Filters: "+truncate(summary, max(10, width-9))+"  [f edit · F clear]"))
-	}
 
-	listHeight := max(1, height-len(lines)-2)
+	listHeight := max(1, (height-len(lines)-3)/2)
 	if len(im.Visible) == 0 {
 		message := "No matching GitLab work items"
 		if im.SkippedUnmapped > 0 {
@@ -2050,52 +2087,45 @@ func (m Model) renderWorkItemImport(width, height int) string {
 			if item.Kind == domain.KindEpic {
 				ref = "&" + item.IID
 			}
-			imported := " "
-			if item.Imported {
-				imported = "✓"
-			}
-			selection := ""
-			if item.Kind == domain.KindIssue || item.Kind == domain.KindEpic {
-				selection = "[ ] "
-				if im.Selected[workItemImportKey(item)] {
-					selection = "[x] "
-				}
-			}
+			selection := importSelectionMark(im.Selected[workItemImportKey(item)])
 			state := strings.ToUpper(strings.TrimSpace(item.State))
 			if state == "" {
 				state = "UNKNOWN"
 			}
-			stateLabel := m.stateTitleStyle(item.State).Render(fmt.Sprintf("%-7s", state))
-			date := ""
-			if !item.CreatedAt.IsZero() {
-				date = item.CreatedAt.Local().Format("2006-01-02")
+			badge := m.importStateBadge(item.Imported)
+			prefix := fmt.Sprintf("%s %-7s ", selection, ref)
+			line := prefix + truncate(item.Title, max(8, width-lipgloss.Width(prefix)-lipgloss.Width(badge)-3)) + "  " + badge
+			project := item.ProjectPath
+			if project == "" {
+				project = item.Project
 			}
-			project := ""
-			if item.Project != "" {
-				project = "  " + item.Project
+			meta := importSecondaryLine(project, state, importDate(item.CreatedAt))
+			if item.LocalID != "" {
+				meta = importSecondaryLine(meta, "local "+item.LocalID)
 			}
-			line := fmt.Sprintf("%s%s %-7s %s %-10s%s  %s", selection, imported, ref, stateLabel, date, project, item.Title)
-			line = truncate(line, max(10, width-2))
+			block := line + "\n" + m.styles.Muted.Render("  "+meta)
 			if pos == im.Cursor {
-				line = m.renderSelectedLine(line, width)
+				block = m.renderSelectedBlock(block)
 			}
-			lines = append(lines, line)
+			lines = append(lines, block)
 		}
 	}
-	pageState := fmt.Sprintf("%d loaded", len(im.Items))
+	pageState := ""
 	if im.SkippedUnmapped > 0 {
-		pageState += fmt.Sprintf(" · %d skipped (unmapped projects)", im.SkippedUnmapped)
+		pageState = fmt.Sprintf("%d skipped (unmapped projects)", im.SkippedUnmapped)
 	}
 	if im.LoadingMore {
-		pageState += " · loading more…"
+		pageState = importSecondaryLine(pageState, "loading more…")
 	} else if im.HasNextPage {
-		pageState += " · more available"
+		pageState = importSecondaryLine(pageState, "more available")
 	} else {
-		pageState += " · end"
+		pageState = importSecondaryLine(pageState, "end")
 	}
 	footer := m.styles.FooterKey.Render("Enter") + " import/refresh   " +
 		m.styles.FooterKey.Render("f") + " facets   " +
 		m.styles.FooterKey.Render("/") + " search   " +
+		m.styles.FooterKey.Render("d") + " details   " +
+		m.styles.FooterKey.Render("?") + " help   " +
 		m.styles.FooterKey.Render("Esc") + " cancel"
 	if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
 		footer = m.styles.FooterKey.Render("Space") + " select   " +
@@ -2104,6 +2134,8 @@ func (m Model) renderWorkItemImport(width, height int) string {
 			m.styles.FooterKey.Render("n") + " only new   " +
 			m.styles.FooterKey.Render("f") + " facets   " +
 			m.styles.FooterKey.Render("/") + " search   " +
+			m.styles.FooterKey.Render("d") + " details   " +
+			m.styles.FooterKey.Render("?") + " help   " +
 			m.styles.FooterKey.Render("Esc") + " cancel"
 		if im.Kind == domain.KindEpic {
 			footer += "   " + m.styles.FooterKey.Render("c") + " children"
@@ -2112,7 +2144,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 	if im.HasNextPage && !im.LoadingMore {
 		footer = m.styles.FooterKey.Render("m") + " load more   " + footer
 	}
-	lines = append(lines, "", m.styles.Muted.Render(pageState), footer)
+	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), im.selectedCount(), pageState, width), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
@@ -2173,6 +2205,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 					State:       remote.State,
 					CreatedAt:   remote.CreatedAt,
 					UpdatedAt:   remote.UpdatedAt,
+					WebURL:      remote.WebURL,
 					ProjectID:   project.ID,
 					Project:     project.Name,
 					ProjectPath: project.GitLab.Path,
@@ -2203,6 +2236,7 @@ func (m Model) listRecentWorkItemsPageCmd(kind domain.Kind, after string, append
 					State:     remote.State,
 					CreatedAt: remote.CreatedAt,
 					UpdatedAt: remote.UpdatedAt,
+					WebURL:    remote.WebURL,
 				}
 				if index != nil {
 					if local := index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
@@ -2419,6 +2453,22 @@ func (m *milestoneImportModel) rebuild() {
 func (m Model) handleMilestoneImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	im := m.milestoneImport
 	key := msg.String()
+	if m.importHelp {
+		if key == "?" || key == "esc" {
+			m.importHelp = false
+		}
+		return m, nil
+	}
+	if key == "?" {
+		m.importHelp = true
+		return m, nil
+	}
+	if m.importDetails {
+		if key == "d" || key == "esc" {
+			m.importDetails = false
+		}
+		return m, nil
+	}
 	if im.Facets.Panel != nil {
 		return m.handleImportFilterKey(msg)
 	}
@@ -2448,7 +2498,12 @@ func (m Model) handleMilestoneImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 	switch key {
 	case "esc":
 		m.milestoneImport = nil
+		m.importHelp, m.importDetails = false, false
 		m.status = "Milestone import cancelled"
+	case "d":
+		if len(im.Visible) > 0 {
+			m.importDetails = true
+		}
 	case "j", "down":
 		if im.Cursor < len(im.Visible)-1 {
 			im.Cursor++
@@ -2492,28 +2547,23 @@ func (m Model) renderMilestoneImport(width, height int) string {
 	if im == nil {
 		return ""
 	}
+	if m.importHelp {
+		return m.renderImportHelp(importFilterMilestones, im.Facets.Panel != nil, width, height)
+	}
 	if im.Facets.Panel != nil {
 		return m.renderImportFilterPanel(importFilterMilestones, width, height)
 	}
-	lines := []string{
-		m.styles.Title.Render("Import GitLab milestone"),
-		m.styles.Muted.Render("Milestones from the configured group. ✓ = already imported."),
-		"",
+	if m.importDetails {
+		return m.renderMilestoneImportDetails(width, height)
 	}
-	if im.Searching {
-		lines = append(lines, m.styles.Search.Render("Search: "+im.Query+"_"))
-	} else if im.Query != "" {
-		lines = append(lines, m.styles.Muted.Render("Filter: "+im.Query+"  [/ search]"))
-	} else {
-		lines = append(lines, m.styles.Muted.Render("/ search"))
-	}
-	if summary := importFilterSummary(importFilterMilestones, im.Facets.Filters); summary != "" {
-		lines = append(lines, m.styles.Muted.Render("Filters: "+truncate(summary, max(10, width-9))+"  [f edit · F clear]"))
-	}
-
-	listHeight := max(1, height-len(lines)-2)
+	lines := m.renderImportHeader(
+		"Import GitLab milestones",
+		"Milestones from the configured group.",
+		importFilterMilestones, -1, im.Searching, im.Query, im.Facets.Filters, width,
+	)
+	listHeight := max(1, (height-len(lines)-3)/2)
 	if len(im.Visible) == 0 {
-		lines = append(lines, "", m.styles.Muted.Render("No matching GitLab milestones"))
+		lines = append(lines, m.styles.Muted.Render("No matching GitLab milestones"))
 	} else {
 		start := 0
 		if im.Cursor >= listHeight {
@@ -2522,19 +2572,22 @@ func (m Model) renderMilestoneImport(width, height int) string {
 		end := min(len(im.Visible), start+listHeight)
 		for pos := start; pos < end; pos++ {
 			entry := im.Items[im.Visible[pos]]
-			mark := " "
-			if entry.Imported {
-				mark = "✓"
+			badge := m.importStateBadge(entry.Imported)
+			prefix := fmt.Sprintf("%%%d  ", entry.Remote.IID)
+			line := prefix + truncate(entry.Remote.Title, max(8, width-lipgloss.Width(prefix)-lipgloss.Width(badge)-3)) + "  " + badge
+			meta := importSecondaryLine(strings.ToUpper(entry.Remote.State), entry.Remote.DueDate)
+			if entry.LocalID != "" {
+				meta = importSecondaryLine(meta, "local "+entry.LocalID)
 			}
-			line := fmt.Sprintf("%s %%%d  %-8s  %s", mark, entry.Remote.IID, entry.Remote.State, entry.Remote.Title)
-			line = truncate(line, max(10, width-2))
+			block := line + "\n" + m.styles.Muted.Render("  "+meta)
 			if pos == im.Cursor {
-				line = m.renderSelectedLine(line, width)
+				block = m.renderSelectedBlock(block)
 			}
-			lines = append(lines, line)
+			lines = append(lines, block)
 		}
 	}
-	lines = append(lines, "", m.styles.Muted.Render(fmt.Sprintf("Loaded: %d · Matching: %d", len(im.Items), len(im.Visible))), m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("n")+" only new   "+m.styles.FooterKey.Render("f")+" facets   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("Esc")+" cancel")
+	footer := m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("n")+" only new   "+m.styles.FooterKey.Render("f")+" facets   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("d")+" details   "+m.styles.FooterKey.Render("?")+" help   "+m.styles.FooterKey.Render("Esc")+" cancel"
+	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

@@ -34,7 +34,7 @@ func TestRecentGroupWorkItemsUsesSingleLightweightGraphQLQuery(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"group":{"workItems":{"nodes":[
-		  {"id":"gid://gitlab/WorkItem/1","iid":"42","title":"Newest","state":"OPEN","createdAt":"2026-08-13T10:00:00Z","workItemType":{"name":"Issue"},"namespace":{"fullPath":"group/api"}}
+		  {"id":"gid://gitlab/WorkItem/1","iid":"42","title":"Newest","state":"OPEN","createdAt":"2026-08-13T10:00:00Z","webUrl":"https://gitlab.example/groups/group/-/work_items/42","workItemType":{"name":"Issue"},"namespace":{"fullPath":"group/api"}}
 		]}}}}`))
 	}))
 	defer server.Close()
@@ -52,6 +52,9 @@ func TestRecentGroupWorkItemsUsesSingleLightweightGraphQLQuery(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].IID != "42" || items[0].NamespacePath != "group/api" {
 		t.Fatalf("unexpected items %#v", items)
+	}
+	if items[0].WebURL != "https://gitlab.example/groups/group/-/work_items/42" {
+		t.Fatalf("web URL=%q", items[0].WebURL)
 	}
 }
 

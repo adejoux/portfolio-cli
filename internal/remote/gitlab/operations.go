@@ -172,7 +172,7 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 			  group(fullPath: $groupPath) {
 			    workItems(types: $types, first: $first, after: $after, sort: CREATED_DESC) {
 			      nodes {
-			        id iid title state createdAt updatedAt
+			        id iid title state createdAt updatedAt webUrl
 			        workItemType { name }
 			        namespace { fullPath }
 			      }

@@ -64,6 +64,9 @@ func TestRecentGroupIssuesPageUsesRESTGroupEndpoint(t *testing.T) {
 	if got := page.Items[0].IID; got != "42" {
 		t.Fatalf("iid=%q", got)
 	}
+	if got := page.Items[0].WebURL; got != "https://gitlab.example/group/backend/api/-/issues/42" {
+		t.Fatalf("web URL=%q", got)
+	}
 	if !page.HasNextPage || page.EndCursor != "3" {
 		t.Fatalf("pagination=%#v", page)
 	}
