@@ -27,6 +27,9 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/graph": map[string]any{
 				"get": map[string]any{"summary": "Graph projection for Svelte Flow"},
 			},
+			"/api/v1/visualizations": map[string]any{
+				"get": map[string]any{"summary": "Normalized items, relations and aggregates for portfolio visualizations"},
+			},
 			"/api/v1/issues": map[string]any{
 				"get":  map[string]any{"summary": "List local issues"},
 				"post": map[string]any{"summary": "Create a local issue"},
