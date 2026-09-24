@@ -1298,6 +1298,7 @@ type RecentWorkItem struct {
 	State         string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	WebURL        string
 	NamespacePath string
 	Type          string
 }
@@ -1309,6 +1310,7 @@ type RecentIssueSummary struct {
 	State       string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	WebURL      string
 	ProjectPath string
 	ProjectName string
 }
@@ -1410,6 +1412,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 			State:       issue.State,
 			CreatedAt:   issue.CreatedAt,
 			UpdatedAt:   issue.UpdatedAt,
+			WebURL:      issue.WebURL,
 			ProjectPath: projectPath,
 			ProjectName: projectName,
 		})
@@ -1594,6 +1597,7 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 					State        string    `json:"state"`
 					CreatedAt    time.Time `json:"createdAt"`
 					UpdatedAt    time.Time `json:"updatedAt"`
+					WebURL       string    `json:"webUrl"`
 					WorkItemType *struct {
 						Name string `json:"name"`
 					} `json:"workItemType"`
@@ -1633,7 +1637,7 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 	for _, node := range data.Group.WorkItems.Nodes {
 		item := RecentWorkItem{
 			ID: node.ID, IID: node.IID, Title: node.Title, State: node.State,
-			CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt, Type: workItemType,
+			CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt, WebURL: node.WebURL, Type: workItemType,
 		}
 		if node.WorkItemType != nil && node.WorkItemType.Name != "" {
 			item.Type = node.WorkItemType.Name
