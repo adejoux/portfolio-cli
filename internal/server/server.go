@@ -269,16 +269,33 @@ func (s *Server) routes() http.Handler {
 				path = "index.html"
 			}
 			if path == "index.html" || path == "app.js" || path == "app.css" {
-				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+				w.Header().Set("Pragma", "no-cache")
 			}
 			if _, err := fs.Stat(staticFS, path); err != nil {
+				// Never serve the SPA entry point for a missing static asset. A
+				// cached index may refer to the previous hashed bundle during a
+				// rolling update; returning HTML with 200 here produces a
+				// misleading module-script MIME error in the browser.
+				if strings.HasPrefix(path, "assets/") || path == "app.js" || path == "app.css" {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					http.NotFound(w, r)
+					return
+				}
 				// SPA fallback.
+				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+				w.Header().Set("Pragma", "no-cache")
 				r2 := r.Clone(r.Context())
 				u := *r.URL
 				u.Path = "/"
 				r2.URL = &u
 				fileServer.ServeHTTP(w, r2)
 				return
+			}
+			if strings.HasPrefix(path, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 			}
 			if ext := strings.ToLower(strings.TrimPrefix(filepathExt(path), ".")); ext != "" {
 				if contentType := mime.TypeByExtension("." + ext); contentType != "" {

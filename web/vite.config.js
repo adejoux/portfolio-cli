@@ -6,7 +6,9 @@ export default defineConfig({
   plugins: [svelte()],
   build: {
     outDir: path.resolve('../internal/server/static'),
-    emptyOutDir: true,
+    // Keep previous content-hashed bundles so browsers holding a cached HTML
+    // document can finish loading safely across a server update.
+    emptyOutDir: false,
     assetsDir: 'assets',
   },
   server: {

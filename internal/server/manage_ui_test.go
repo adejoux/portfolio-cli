@@ -66,3 +66,34 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedUIMissingAssetDoesNotFallBackToHTML(t *testing.T) {
+	srv, _ := serverFixture(t)
+	req := httptest.NewRequest(http.MethodGet, "/assets/missing-bundle.js", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("missing JavaScript asset returned HTML: content-type=%q", rec.Header().Get("Content-Type"))
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options=%q", got)
+	}
+}
+
+func TestEmbeddedUIEntryPointIsNotCached(t *testing.T) {
+	srv, _ := serverFixture(t)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
+		t.Fatalf("Cache-Control=%q", got)
+	}
+}
