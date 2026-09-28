@@ -33,6 +33,11 @@ type Client struct {
 	statusInputMu    sync.Mutex
 	statusInputField string
 	statusInputReady bool
+
+	updateSchemaMu    sync.Mutex
+	updateInputType   string
+	updateInputFields []workItemUpdateField
+	updateSchemaReady bool
 }
 
 var (
@@ -898,6 +903,138 @@ type statusInputField struct {
 	Name string `json:"name"`
 }
 
+type workItemUpdateField struct {
+	Name string         `json:"name"`
+	Type graphQLTypeRef `json:"type"`
+}
+
+func (c *Client) workItemUpdateSchema(ctx context.Context) (string, []workItemUpdateField, error) {
+	c.updateSchemaMu.Lock()
+	defer c.updateSchemaMu.Unlock()
+
+	if c.updateSchemaReady {
+		return c.updateInputType, c.updateInputFields, nil
+	}
+
+	const inspectDefault = `query WorkItemUpdateSchema {
+	  updateInput: __type(name: "WorkItemUpdateInput") {
+	    name
+	    inputFields {
+	      name
+	      type {
+	        kind
+	        name
+	        ofType { kind name ofType { kind name } }
+	      }
+	    }
+	  }
+	}`
+	var schema struct {
+		UpdateInput *struct {
+			Name        string                `json:"name"`
+			InputFields []workItemUpdateField `json:"inputFields"`
+		} `json:"updateInput"`
+	}
+	if err := c.graphql(ctx, inspectDefault, nil, &schema); err != nil {
+		return "", nil, fmt.Errorf("inspect GitLab work item update schema: %w", err)
+	}
+
+	typeName := ""
+	fields := []workItemUpdateField(nil)
+	if schema.UpdateInput != nil {
+		typeName = schema.UpdateInput.Name
+		fields = schema.UpdateInput.InputFields
+	} else {
+		const discover = `query WorkItemUpdateMutationInput {
+		  mutation: __type(name: "Mutation") {
+		    fields {
+		      name
+		      args {
+		        name
+		        type {
+		          kind
+		          name
+		          ofType { kind name ofType { kind name } }
+		        }
+		      }
+		    }
+		  }
+		}`
+		var mutation struct {
+			Mutation *struct {
+				Fields []struct {
+					Name string `json:"name"`
+					Args []struct {
+						Name string         `json:"name"`
+						Type graphQLTypeRef `json:"type"`
+					} `json:"args"`
+				} `json:"fields"`
+			} `json:"mutation"`
+		}
+		if err := c.graphql(ctx, discover, nil, &mutation); err != nil {
+			return "", nil, fmt.Errorf("discover GitLab work item update input: %w", err)
+		}
+		if mutation.Mutation != nil {
+			for _, field := range mutation.Mutation.Fields {
+				if field.Name != "workItemUpdate" {
+					continue
+				}
+				for _, arg := range field.Args {
+					if arg.Name == "input" {
+						typeName = namedGraphQLType(arg.Type)
+						break
+					}
+				}
+			}
+		}
+		if !validGraphQLName(typeName) {
+			return "", nil, fmt.Errorf("GitLab workItemUpdate input type is not available")
+		}
+
+		const inspectDiscovered = `query WorkItemUpdateSchemaByName($name: String!) {
+		  updateInput: __type(name: $name) {
+		    name
+		    inputFields {
+		      name
+		      type {
+		        kind
+		        name
+		        ofType { kind name ofType { kind name } }
+		      }
+		    }
+		  }
+		}`
+		if err := c.graphql(ctx, inspectDiscovered, map[string]any{"name": typeName}, &schema); err != nil {
+			return "", nil, fmt.Errorf("inspect GitLab work item update input %s: %w", typeName, err)
+		}
+		if schema.UpdateInput == nil {
+			return "", nil, fmt.Errorf("GitLab work item update input %q is unavailable", typeName)
+		}
+		fields = schema.UpdateInput.InputFields
+	}
+
+	if !validGraphQLName(typeName) {
+		return "", nil, fmt.Errorf("GitLab workItemUpdate input type is not available")
+	}
+	c.updateInputType = typeName
+	c.updateInputFields = fields
+	c.updateSchemaReady = true
+	return typeName, fields, nil
+}
+
+func validGraphQLName(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i, r := range value {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (c *Client) statusWidgetInputField(ctx context.Context) (string, error) {
 	c.statusInputMu.Lock()
 	defer c.statusInputMu.Unlock()
@@ -906,47 +1043,20 @@ func (c *Client) statusWidgetInputField(ctx context.Context) (string, error) {
 		return c.statusInputField, nil
 	}
 
-	// First discover the exact input type behind WorkItemUpdateInput.statusWidget.
-	const discover = `query WorkItemStatusWidgetType {
-	  updateInput: __type(name: "WorkItemUpdateInput") {
-	    inputFields {
-	      name
-	      type {
-	        kind
-	        name
-	        ofType {
-	          kind
-	          name
-	          ofType { kind name }
-	        }
-	      }
-	    }
-	  }
-	}`
-	var discovery struct {
-		UpdateInput *struct {
-			InputFields []struct {
-				Name string         `json:"name"`
-				Type graphQLTypeRef `json:"type"`
-			} `json:"inputFields"`
-		} `json:"updateInput"`
-	}
-	if err := c.graphql(ctx, discover, nil, &discovery); err != nil {
-		return "", fmt.Errorf("inspect GitLab WorkItemUpdateInput: %w", err)
-	}
-	if discovery.UpdateInput == nil {
-		return "", fmt.Errorf("GitLab WorkItemUpdateInput is not available")
+	inputType, updateFields, err := c.workItemUpdateSchema(ctx)
+	if err != nil {
+		return "", err
 	}
 
 	statusType := ""
-	for _, field := range discovery.UpdateInput.InputFields {
+	for _, field := range updateFields {
 		if field.Name == "statusWidget" {
 			statusType = namedGraphQLType(field.Type)
 			break
 		}
 	}
 	if statusType == "" {
-		return "", fmt.Errorf("GitLab WorkItemUpdateInput.statusWidget is not available")
+		return "", fmt.Errorf("GitLab %s.statusWidget is not available", inputType)
 	}
 
 	// Then inspect that exact input object. This avoids accidentally selecting
@@ -1026,7 +1136,11 @@ func chooseStatusInputField(fields []statusInputField) string {
 }
 
 func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (WorkItem, error) {
-	q := operationDocument(OpUpdateWorkItem)
+	inputType, _, err := c.workItemUpdateSchema(ctx)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	q := strings.Replace(operationDocument(OpUpdateWorkItem), "WorkItemUpdateInput!", inputType+"!", 1)
 
 	input := buildWorkItemUpdateInput(remoteID, in)
 	if in.StatusID != nil && strings.TrimSpace(*in.StatusID) != "" {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -86,6 +87,46 @@ func TestBeginSyncBatchMarksRowsBeforeCommandCompletes(t *testing.T) {
 		if got := m.syncExecution[id].Status; got != syncExecutionSyncing {
 			t.Fatalf("execution status for %s = %q, want %q", id, got, syncExecutionSyncing)
 		}
+	}
+}
+
+func TestFailedSyncMarksOnlyItemNamedByError(t *testing.T) {
+	m := Model{
+		busy: true,
+		syncExecution: map[string]syncExecutionState{
+			"issue-1": {Status: syncExecutionSyncing},
+			"issue-2": {Status: syncExecutionSyncing},
+			"issue-3": {Status: syncExecutionSyncing},
+		},
+	}
+	request := syncBatchRequest{
+		ItemIDs: []string{"issue-1", "issue-2", "issue-3"},
+		RowIDs:  []string{"issue-1", "issue-2", "issue-3"},
+	}
+
+	updated, _ := m.Update(syncApplyMsg{
+		request: request,
+		err:     errors.New("update issue issue-2: mutation failed"),
+	})
+	got := updated.(Model)
+	if state := got.syncExecution["issue-2"]; state.Status != syncExecutionFailed {
+		t.Fatalf("issue-2 status=%q, want failed", state.Status)
+	}
+	for _, id := range []string{"issue-1", "issue-3"} {
+		if _, ok := got.syncExecution[id]; ok {
+			t.Fatalf("%s inherited another item's failure", id)
+		}
+	}
+	if !strings.Contains(got.status, "1 item") {
+		t.Fatalf("status=%q", got.status)
+	}
+}
+
+func TestGlobalSyncFailureStillMarksWholeBatch(t *testing.T) {
+	request := syncBatchRequest{RowIDs: []string{"issue-1", "issue-2"}}
+	failed := syncFailureRowIDs(request, errors.New("summary batch: connection reset"))
+	if len(failed) != 2 || !failed["issue-1"] || !failed["issue-2"] {
+		t.Fatalf("failed rows=%v", failed)
 	}
 }
 

@@ -521,12 +521,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case syncApplyMsg:
 		m.busy = false
 		if msg.err != nil {
+			failed := syncFailureRowIDs(msg.request, msg.err)
 			for _, id := range msg.request.RowIDs {
-				m.syncExecution[id] = syncExecutionState{Status: syncExecutionFailed, Error: msg.err.Error()}
+				if failed[id] {
+					m.syncExecution[id] = syncExecutionState{Status: syncExecutionFailed, Error: msg.err.Error()}
+				} else {
+					delete(m.syncExecution, id)
+				}
 			}
 			m.err = msg.err
 			m.logError("sync apply failed", msg.err)
-			m.status = fmt.Sprintf("Sync failed for %d item(s)", msg.request.readyCount())
+			m.status = fmt.Sprintf("Sync failed for %d item(s)", len(failed))
 			return m, nil
 		}
 		for _, id := range msg.request.RowIDs {
