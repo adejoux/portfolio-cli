@@ -39,6 +39,15 @@
     sort: 'updatedAt',
     direction: 'desc',
   });
+  let portfolioFilters = $state({
+    project: '',
+    status: '',
+    state: '',
+    milestone: '',
+    labels: [],
+    labelMode: 'any',
+    assignee: '',
+  });
   let selectedMilestone = $state(null);
   let selectedProject = $state(null);
   let projectDraft = $state({});
@@ -160,15 +169,7 @@
   }
 
   function rebuildFlow() {
-    const q = query.trim().toLowerCase();
-    const visible = graph.nodes.filter((n) => {
-      if (!q) return true;
-      return [n.title, n.projectName, n.project, n.status, ...(n.labels ?? []), ...assigneeSearchValues(n.assignees)]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .includes(q);
-    });
+    const visible = graph.nodes.filter((node) => matchesPortfolioFilters(node));
     const ids = new Set(visible.map((n) => n.id));
     const links = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target));
     const depths = depthMap(visible, links);
@@ -355,6 +356,95 @@
       case 'labels': return (item.labels ?? []).includes(value);
       default: return true;
     }
+  }
+
+  function matchesPortfolioFilters(item, excludeFacet = '') {
+    if (!matchesSearch(item)) return false;
+    if (excludeFacet !== 'project' && portfolioFilters.project && !facetMatches(item, 'project', portfolioFilters.project)) return false;
+    if (excludeFacet !== 'status' && portfolioFilters.status && !facetMatches(item, 'status', portfolioFilters.status)) return false;
+    if (excludeFacet !== 'state' && portfolioFilters.state && !facetMatches(item, 'state', portfolioFilters.state)) return false;
+    if (excludeFacet !== 'milestone' && portfolioFilters.milestone && !facetMatches(item, 'milestone', portfolioFilters.milestone)) return false;
+    if (excludeFacet !== 'assignee' && portfolioFilters.assignee && !facetMatches(item, 'assignee', portfolioFilters.assignee)) return false;
+    if (excludeFacet !== 'labels' && portfolioFilters.labels.length) {
+      const labels = item.labels ?? [];
+      const matches = portfolioFilters.labelMode === 'all'
+        ? portfolioFilters.labels.every((label) => labels.includes(label))
+        : portfolioFilters.labels.some((label) => labels.includes(label));
+      if (!matches) return false;
+    }
+    return true;
+  }
+
+  function portfolioFacetOptions(facet) {
+    let base = (graph.nodes ?? []).filter((item) => matchesPortfolioFilters(item, facet));
+    if (facet === 'labels' && portfolioFilters.labelMode === 'all' && portfolioFilters.labels.length) {
+      base = base.filter((item) =>
+        portfolioFilters.labels.every((label) => (item.labels ?? []).includes(label))
+      );
+    }
+    const counts = new Map();
+    const add = (rawValue) => {
+      const value = String(rawValue || '').trim();
+      if (!value) return;
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    };
+    for (const item of base) {
+      if (facet === 'project') add(item.project);
+      else if (facet === 'milestone') add(milestoneKey(item.milestone));
+      else if (facet === 'assignee') {
+        if ((item.assignees ?? []).length) {
+          for (const assignee of new Set(assigneeUsernames(item.assignees))) add(assignee);
+        } else add('__none__');
+      } else if (facet === 'labels') {
+        for (const label of new Set(item.labels ?? [])) add(label);
+      }
+    }
+    const selectedValues = facet === 'labels' ? portfolioFilters.labels : [portfolioFilters[facet]].filter(Boolean);
+    for (const selected of selectedValues) {
+      if (!counts.has(selected)) counts.set(selected, 0);
+    }
+    return [...counts.entries()]
+      .map(([value, count]) => ({
+        value,
+        label: facetLabel(facet, value),
+        meta: facetMeta(facet, value),
+        count,
+        selected: selectedValues.includes(value),
+      }))
+      .sort((a, b) => {
+        if (a.selected !== b.selected) return a.selected ? -1 : 1;
+        if (a.count !== b.count) return b.count - a.count;
+        return a.label.localeCompare(b.label, undefined, {sensitivity: 'base'});
+      });
+  }
+
+  function portfolioSmallFacetOptions(facet) {
+    const base = (graph.nodes ?? []).filter((item) => matchesPortfolioFilters(item, facet));
+    const values = uniqueTableValues(graph.nodes ?? [], (item) => item[facet]);
+    return values
+      .map((value) => ({value, count: base.filter((item) => facetMatches(item, facet, value)).length}))
+      .filter((option) => option.count > 0 || portfolioFilters[facet] === option.value);
+  }
+
+  function activePortfolioFilterCount() {
+    return [
+      portfolioFilters.project,
+      portfolioFilters.status,
+      portfolioFilters.state,
+      portfolioFilters.milestone,
+      portfolioFilters.assignee,
+      ...portfolioFilters.labels,
+    ].filter(Boolean).length;
+  }
+
+  function clearPortfolioFilters() {
+    portfolioFilters.project = '';
+    portfolioFilters.status = '';
+    portfolioFilters.state = '';
+    portfolioFilters.milestone = '';
+    portfolioFilters.labels = [];
+    portfolioFilters.labelMode = 'any';
+    portfolioFilters.assignee = '';
   }
 
   function matchesTableFilters(item, excludeFacet = '') {
@@ -1712,21 +1802,54 @@
 
   <main class="workspace">
     {#if currentView === 'portfolio'}
-      <section class="flow">
-        <SvelteFlow
-          bind:nodes
-          bind:edges
-          fitView
-          colorMode="dark"
-          nodesConnectable={false}
-          nodeClickDistance={8}
-          nodeDragThreshold={4}
-          onnodeclick={selectNode}
-        >
-          <Controls />
-          <MiniMap />
-          <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-        </SvelteFlow>
+      {@const portfolioProjectOptions = portfolioFacetOptions('project')}
+      {@const portfolioMilestoneOptions = portfolioFacetOptions('milestone')}
+      {@const portfolioLabelOptions = portfolioFacetOptions('labels')}
+      {@const portfolioAssigneeOptions = portfolioFacetOptions('assignee')}
+      {@const portfolioStatusOptions = portfolioSmallFacetOptions('status')}
+      {@const portfolioStateOptions = portfolioSmallFacetOptions('state')}
+      <section class="portfolio-view">
+        <div class="portfolio-filter-panel">
+          <div class="portfolio-filter-summary">
+            <span><b>{nodes.length}</b> of {graph.nodes.length} nodes</span>
+            {#if activePortfolioFilterCount()}<small>{activePortfolioFilterCount()} active filter{activePortfolioFilterCount() > 1 ? 's' : ''}</small>{/if}
+            <button class="secondary-action" onclick={clearPortfolioFilters} disabled={!activePortfolioFilterCount()}>Clear filters</button>
+          </div>
+          <div class="work-items-filters portfolio-filters">
+            <FacetCombobox label="Project" placeholder="All projects" options={portfolioProjectOptions} value={portfolioFilters.project} onchange={(value) => (portfolioFilters.project = value)} />
+            <label class="compact-filter">Status
+              <select bind:value={portfolioFilters.status}>
+                <option value="">All</option>
+                {#each portfolioStatusOptions as option}<option value={option.value}>{option.value} · {option.count}</option>{/each}
+              </select>
+            </label>
+            <label class="compact-filter">State
+              <select bind:value={portfolioFilters.state}>
+                <option value="">All</option>
+                {#each portfolioStateOptions as option}<option value={option.value}>{option.value} · {option.count}</option>{/each}
+              </select>
+            </label>
+            <FacetCombobox label="Milestone" placeholder="All milestones" options={portfolioMilestoneOptions} value={portfolioFilters.milestone} onchange={(value) => (portfolioFilters.milestone = value)} />
+            <LabelFacet options={portfolioLabelOptions} values={portfolioFilters.labels} mode={portfolioFilters.labelMode} onchange={(values) => (portfolioFilters.labels = values)} onmodechange={(mode) => (portfolioFilters.labelMode = mode)} />
+            <FacetCombobox label="Assignee" placeholder="All assignees" options={portfolioAssigneeOptions} value={portfolioFilters.assignee} onchange={(value) => (portfolioFilters.assignee = value)} />
+          </div>
+        </div>
+        <section class="flow">
+          <SvelteFlow
+            bind:nodes
+            bind:edges
+            fitView
+            colorMode="dark"
+            nodesConnectable={false}
+            nodeClickDistance={8}
+            nodeDragThreshold={4}
+            onnodeclick={selectNode}
+          >
+            <Controls />
+            <MiniMap />
+            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+          </SvelteFlow>
+        </section>
       </section>
     {:else if currentView === 'visualize'}
       <Visualizations data={visualizations} {query} onopen={openVisualizationItem} />

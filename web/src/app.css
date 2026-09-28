@@ -38,7 +38,16 @@ h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
 .search button { border:0; background:transparent; color:#7e8798; cursor:pointer; font-size:18px; }
 .event { color:#656d7c; font-size:11px; margin-left:auto; }
 .workspace { min-height:0; position:relative; display:flex; }
-.flow { flex:1; min-width:0; }
+.flow { flex:1; min-width:0; min-height:0; }
+.portfolio-view{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:#0d1015}
+.portfolio-filter-panel{position:relative;z-index:10;padding:10px 14px 0;border-bottom:1px solid #242b35;background:#10151b}
+.portfolio-filter-summary{display:flex;align-items:center;gap:8px;margin-bottom:8px;color:#8a95a5;font-size:10px}
+.portfolio-filter-summary b{color:#e2e7ef;font-size:12px}
+.portfolio-filter-summary small{color:#687485}
+.portfolio-filter-summary button{margin-left:auto}
+.portfolio-filters{grid-template-columns:repeat(6,minmax(145px,1fr));margin-bottom:10px;padding:9px}
+@media(max-width:1200px){.portfolio-filters{grid-template-columns:repeat(3,minmax(150px,1fr))}}
+@media(max-width:800px){.portfolio-filter-panel{padding:8px 9px 0}.portfolio-filters{grid-template-columns:1fr 1fr}}
 .drawer {
   width:0; overflow:hidden; border-left:0 solid #272d37; background:#11151b;
   transition:width .18s ease; position:relative;
@@ -297,8 +306,8 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 /* Searchable faceted filters --------------------------------------------- */
 .facet-field{display:grid;gap:5px;min-width:0;position:relative}
 .facet-field-labels{grid-column:span 2}
-.facet-label{color:#788293;font-size:9px;text-transform:uppercase;letter-spacing:.04em}
-.facet-label small{margin-left:4px;color:#596474;font-size:8px;text-transform:none;letter-spacing:0}
+.facet-label{color:#788293;font-size:var(--filter-label-font,9px);text-transform:uppercase;letter-spacing:.04em}
+.facet-label small{margin-left:4px;color:#596474;font-size:var(--filter-hint-font,8px);text-transform:none;letter-spacing:0}
 .facet-combobox{position:relative;min-width:0}
 .facet-trigger,.facet-multi-control{
   width:100%;min-height:34px;border:1px solid #303844;border-radius:7px;background:#0e1319;
@@ -322,7 +331,7 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 .facet-search-wrap{display:flex;align-items:center;gap:7px;padding:8px;border-bottom:1px solid #29313b;color:#667181}
 .facet-search-wrap input,.facet-multi-control input{
   min-width:0;flex:1;border:0!important;background:transparent!important;color:#e2e7ef!important;outline:none!important;
-  box-shadow:none!important;padding:0!important;font-size:10px!important
+  box-shadow:none!important;padding:0!important;font-size:var(--filter-input-font,10px)!important
 }
 .facet-options{max-height:280px;overflow:auto;padding:5px}
 .facet-option{
@@ -333,9 +342,9 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 .facet-option.selected{background:#211d35}
 .facet-option-check{color:#9b86ec;text-align:center;font-size:10px}
 .facet-option-main{min-width:0}
-.facet-option-main b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;font-weight:550}
-.facet-option-main small{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6f7a8b;font-size:8.5px}
-.facet-count{min-width:28px;padding:2px 5px;border-radius:999px;background:#252d37;color:#8d98a9;text-align:center;font-size:8px}
+.facet-option-main b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--filter-input-font,10.5px);font-weight:550}
+.facet-option-main small{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6f7a8b;font-size:var(--filter-hint-font,8.5px)}
+.facet-count{min-width:28px;padding:2px 5px;border-radius:999px;background:#252d37;color:#8d98a9;text-align:center;font-size:var(--filter-hint-font,8px)}
 .facet-option.selected .facet-count{background:#332b53;color:#b9aaf2}
 .facet-empty{padding:18px 10px;text-align:center;color:#687383;font-size:9px}
 .facet-footer{padding:6px 9px;border-top:1px solid #252d37;color:#606b7a;font-size:8px}
