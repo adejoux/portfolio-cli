@@ -42,7 +42,7 @@
 <style>
   .label-facet{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;align-items:end;min-width:0}
   .label-mode{display:flex;height:36px;padding:3px;border:1px solid #313947;border-radius:8px;background:#10151b}
-  .label-mode button{min-width:38px;padding:0 7px;border:0;border-radius:5px;background:transparent;color:#687486;font-size:8px;font-weight:700;letter-spacing:.05em;cursor:pointer}
+  .label-mode button{min-width:38px;padding:0 7px;border:0;border-radius:5px;background:transparent;color:#687486;font-size:var(--filter-label-font,8px);font-weight:700;letter-spacing:.05em;cursor:pointer}
   .label-mode button:hover{color:#bbc4d1}
   .label-mode button.active{background:#342c59;color:#dcd5ff;box-shadow:inset 0 0 0 1px #6d5ac0}
   @media(max-width:800px){.label-facet{grid-column:1/-1}}

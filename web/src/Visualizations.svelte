@@ -15,6 +15,8 @@
   let labelMode = $state('any');
   let squadLabels = $state(loadSquadLabels());
   let squadConfigOpen = $state(false);
+  let displayDensity = $state(loadDisplayPreference('density', ['compact', 'comfortable', 'large'], 'comfortable'));
+  let cardWidth = $state(loadDisplayPreference('cardWidth', ['narrow', 'standard', 'wide'], 'standard'));
   let matrixRows = $state('project');
   let matrixColumns = $state('status');
 
@@ -39,8 +41,15 @@
     }
   }
 
+  function loadDisplayPreference(name, allowed, fallback) {
+    const value = localStorage.getItem(`portfolio.visualize.${name}`) || '';
+    return allowed.includes(value) ? value : fallback;
+  }
+
   $effect(() => {
     localStorage.setItem('portfolio.visualize.squadLabels', JSON.stringify(squadLabels));
+    localStorage.setItem('portfolio.visualize.density', displayDensity);
+    localStorage.setItem('portfolio.visualize.cardWidth', cardWidth);
   });
 
   function parseQAPLabel(label) {
@@ -408,19 +417,45 @@
 
 </script>
 
-<section class="visualizations">
+<section
+  class="visualizations"
+  class:viz-compact={displayDensity === 'compact'}
+  class:viz-comfortable={displayDensity === 'comfortable'}
+  class:viz-large={displayDensity === 'large'}
+  class:cards-narrow={cardWidth === 'narrow'}
+  class:cards-standard={cardWidth === 'standard'}
+  class:cards-wide={cardWidth === 'wide'}
+>
   <div class="visualization-toolbar">
     <div>
       <span class="eyebrow">Portfolio explorer</span>
       <h2>Visualize</h2>
       <p>{visibleItems().length} of {data.items?.length ?? 0} work items · revision {data.revision ?? '—'}</p>
     </div>
-    <div class="visualization-modes">
-      <button class:active={mode === 'squads'} onclick={() => (mode = 'squads')}>Squads</button>
-      <button class:active={mode === 'qap'} onclick={() => (mode = 'qap')}>QAP</button>
-      <button class:active={mode === 'tree'} onclick={() => (mode = 'tree')}>Tree</button>
-      <button class:active={mode === 'roadmap'} onclick={() => (mode = 'roadmap')}>Roadmap</button>
-      <button class:active={mode === 'matrix'} onclick={() => (mode = 'matrix')}>Matrix</button>
+    <div class="visualization-actions">
+      <div class="display-controls">
+        <label>Density
+          <select bind:value={displayDensity}>
+            <option value="compact">Compact</option>
+            <option value="comfortable">Comfortable</option>
+            <option value="large">Large</option>
+          </select>
+        </label>
+        <label>Cards
+          <select bind:value={cardWidth}>
+            <option value="narrow">Narrow</option>
+            <option value="standard">Standard</option>
+            <option value="wide">Wide</option>
+          </select>
+        </label>
+      </div>
+      <div class="visualization-modes">
+        <button class:active={mode === 'squads'} onclick={() => (mode = 'squads')}>Squads</button>
+        <button class:active={mode === 'qap'} onclick={() => (mode = 'qap')}>QAP</button>
+        <button class:active={mode === 'tree'} onclick={() => (mode = 'tree')}>Tree</button>
+        <button class:active={mode === 'roadmap'} onclick={() => (mode = 'roadmap')}>Roadmap</button>
+        <button class:active={mode === 'matrix'} onclick={() => (mode = 'matrix')}>Matrix</button>
+      </div>
     </div>
   </div>
 
@@ -705,6 +740,21 @@
   .tree-view{display:grid;gap:10px}.tree-project{border:1px solid #2b333e;border-radius:11px;background:#121820;overflow:hidden}.tree-project>summary,.tree-epic>summary{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(80px,180px) 42px;gap:9px;align-items:center;padding:11px 12px;cursor:pointer;list-style:none}.tree-project>summary::-webkit-details-marker,.tree-epic>summary::-webkit-details-marker{display:none}.tree-project>summary span:nth-child(2),.tree-epic>summary span:nth-child(2){display:grid;gap:2px}.tree-project b,.tree-epic b{font-size:10px}.tree-project small,.tree-epic small{color:#6d7888;font-size:8px}.tree-symbol{color:#56b8ad}.tree-symbol.epic{color:#9b83ef}.tree-progress{height:5px;border-radius:99px;background:#272f39;overflow:hidden}.tree-progress i{display:block;height:100%;background:#735ed1}.tree-project em,.tree-epic em{color:#7f8998;font-size:8px;font-style:normal;text-align:right}.tree-children{padding:0 10px 10px 28px}.tree-epic{margin:5px 0;border-left:1px solid #3b354e}.tree-epic>summary{grid-template-columns:20px minmax(0,1fr) 42px;padding:8px}.tree-issues{display:grid;gap:4px;margin-left:28px}.tree-issues button{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:7px;align-items:center;width:100%;padding:7px 9px;border:1px solid #29313b;border-radius:7px;background:#141a21;color:#cfd6df;text-align:left;cursor:pointer}.tree-issues button:hover{border-color:#5e52a0}.tree-issues button span{color:#61a9e6}.tree-issues button b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px}.tree-issues button small{font-size:7.5px}.tree-issues button.closed{opacity:.58}.tree-loose-title{margin:10px 0 5px 28px;color:#6f7989;font-size:8px;text-transform:uppercase}.visualization-empty{padding:60px;text-align:center;color:#687383}
   .roadmap-view{display:grid;gap:9px}.roadmap-axis{position:relative;display:flex;justify-content:space-between;padding:0 0 7px;color:#677282;font-size:8px}.roadmap-axis i{position:absolute;transform:translateX(-50%);color:#9b87e8;font-style:normal}.roadmap-lane{display:grid;grid-template-columns:210px minmax(260px,1fr);gap:7px 13px;padding:11px;border:1px solid #2a323d;border-radius:10px;background:#121820}.roadmap-lane>header{display:flex;justify-content:space-between;gap:8px}.roadmap-lane header span{display:grid;gap:3px}.roadmap-lane header b{font-size:10px}.roadmap-lane header small{color:#6c7787;font-size:7.5px}.roadmap-lane header em,.roadmap-unscheduled em{color:#9b88e8;font-size:9px;font-style:normal}.roadmap-track{position:relative;height:28px;border-radius:7px;background:repeating-linear-gradient(90deg,#171d25 0,#171d25 calc(10% - 1px),#252d37 10%);overflow:hidden}.roadmap-today{position:absolute;z-index:2;top:0;bottom:0;width:1px;background:#947de9}.roadmap-bar{position:absolute;top:7px;height:14px;overflow:hidden;border:1px solid #725ed0;border-radius:99px;background:#2a2350}.roadmap-bar i{display:block;height:100%;background:#6d58c7}.roadmap-bar.closed{opacity:.55}.roadmap-items{grid-column:2;display:flex;gap:5px;flex-wrap:wrap}.roadmap-items button,.roadmap-unscheduled button{max-width:260px;padding:4px 7px;border:1px solid #2e3742;border-radius:99px;background:#171e26;color:#aeb8c6;font-size:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.roadmap-items button.closed{opacity:.55}.roadmap-unscheduled{padding:11px;border:1px dashed #343d48;border-radius:10px}.roadmap-unscheduled header{display:flex;justify-content:space-between;margin-bottom:8px}.roadmap-unscheduled>div{display:flex;gap:5px;flex-wrap:wrap}
   .matrix-controls{display:flex;align-items:end;gap:10px;margin-bottom:10px}.matrix-controls span{padding-bottom:7px;color:#687383}.matrix-wrap{overflow:auto;border:1px solid #29313c;border-radius:10px}.matrix-table{width:100%;border-collapse:collapse;min-width:700px}.matrix-table th,.matrix-table td{min-width:108px;padding:7px;border-right:1px solid #29313c;border-bottom:1px solid #29313c}.matrix-table th{background:#171d24;color:#9da7b6;text-align:left;font-size:8px}.matrix-table th small{display:block;margin-top:2px;color:#5f6a79}.matrix-table td{text-align:center;background:#11171d;color:#4f5967}.matrix-table td button{display:grid;gap:2px;width:100%;padding:7px;border:0;border-radius:7px;background:#211d35;color:#d8d0f5;cursor:pointer}.matrix-table td button:hover{background:#2b2545}.matrix-table td b{font-size:14px}.matrix-table td span,.matrix-table td small{font-size:7.5px;color:#8f84b6}.matrix-table td.empty{background:#0f1419}
+
+  /* Readability presets -------------------------------------------------- */
+  .visualizations{--viz-body:13px;--viz-meta:11px;--viz-small:10px;--viz-title:15px;--viz-row:42px;--label-font-size:10.5px;--label-padding:3px 7px;--label-max-width:210px;--filter-label-font:10px;--filter-input-font:12px;--filter-hint-font:10px;--squad-width:440px;--content-max:1800px}
+  .visualizations.viz-compact{--viz-body:11px;--viz-meta:9px;--viz-small:8px;--viz-title:13px;--viz-row:34px;--label-font-size:9px;--label-padding:2px 6px;--filter-label-font:8px;--filter-input-font:10px;--filter-hint-font:8px}
+  .visualizations.viz-large{--viz-body:15px;--viz-meta:13px;--viz-small:12px;--viz-title:17px;--viz-row:50px;--label-font-size:12px;--label-padding:4px 8px;--label-max-width:260px;--filter-label-font:11px;--filter-input-font:13px;--filter-hint-font:11px}
+  .visualizations.cards-narrow{--squad-width:360px;--content-max:1450px}.visualizations.cards-wide{--squad-width:520px;--content-max:2100px}
+  .visualization-actions{display:flex;align-items:end;gap:12px;flex-wrap:wrap;justify-content:flex-end}.display-controls{display:flex;gap:6px}.display-controls label{display:grid;gap:3px;color:#717c8d;font-size:var(--viz-small);text-transform:uppercase}.display-controls select{height:31px;min-width:105px;padding:0 7px;border:1px solid #303844;border-radius:6px;background:#11171e;color:#d7dde6;font-size:var(--viz-meta)}
+  .eyebrow{font-size:var(--viz-small)}.visualization-toolbar h2{font-size:24px}.visualization-toolbar p{font-size:var(--viz-meta)}.visualization-modes button{font-size:var(--viz-meta)}
+  .visualization-filters .compact-filter,.matrix-controls label{font-size:var(--filter-label-font)}.visualization-filters select,.matrix-controls select{font-size:var(--viz-meta)}
+  .squad-configuration>header b{font-size:var(--viz-body)}.squad-configuration>header small,.squad-config-body p{font-size:var(--viz-small)}.squad-configuration>header button{font-size:var(--viz-small)}
+  .squad-board{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:var(--squad-width);overflow-x:auto;overscroll-behavior-inline:contain;padding-bottom:9px;scrollbar-gutter:stable}.squad-header b{font-size:var(--viz-title)}.squad-header small,.squad-kpis em{font-size:var(--viz-meta)}.squad-kpis strong{font-size:var(--viz-small)}
+  .squad-item-heading>small{font-size:var(--viz-small)}.item-open b{font-size:var(--viz-body);line-height:1.35}.squad-issues article{min-height:var(--viz-row);padding:9px}.squad-issues .item-open small{font-size:var(--viz-small)}.squad-loose-title,.squad-empty{font-size:var(--viz-small)}
+  .tree-view,.roadmap-view{max-width:var(--content-max)}.tree-project b,.tree-epic b{font-size:var(--viz-body)}.tree-project small,.tree-epic small{font-size:var(--viz-small)}.tree-project em,.tree-epic em{font-size:var(--viz-small)}.tree-issues button{min-height:var(--viz-row)}.tree-issues button b{font-size:var(--viz-body)}.tree-issues button small{font-size:var(--viz-small)}.tree-loose-title{font-size:var(--viz-small)}
+  .roadmap-lane{grid-template-columns:260px minmax(320px,1fr)}.roadmap-lane header b{font-size:var(--viz-body)}.roadmap-lane header small{font-size:var(--viz-small)}.roadmap-lane header em,.roadmap-unscheduled em{font-size:var(--viz-meta)}.roadmap-items button,.roadmap-unscheduled button{font-size:var(--viz-small);padding:6px 9px}
+  .matrix-table th{font-size:var(--viz-small)}.matrix-table th,.matrix-table td{min-width:135px;padding:9px}.matrix-table td b,.qap-total b{font-size:calc(var(--viz-title) + 2px)}.matrix-table td span,.matrix-table td small,.qap-total span,.qap-total small{font-size:var(--viz-small)}.qap-health span{font-size:var(--viz-meta)}.qap-health b{font-size:calc(var(--viz-title) + 1px)}
   @media(max-width:1200px){.visualization-filters{grid-template-columns:repeat(3,minmax(150px,1fr))}}
-  @media(max-width:800px){.visualizations{padding:11px}.visualization-toolbar{align-items:flex-start;flex-direction:column}.visualization-modes{max-width:100%;overflow:auto}.roadmap-lane{grid-template-columns:1fr}.roadmap-items{grid-column:1}.tree-project>summary{grid-template-columns:20px minmax(0,1fr) 35px}.tree-progress{display:none}.visualization-filters{grid-template-columns:1fr 1fr}.visualization-filters .clear-filters{grid-column:1/-1}.squad-config-body{grid-template-columns:1fr}.squad-board{grid-template-columns:1fr}.qap-health{grid-template-columns:1fr 1fr}}
+  @media(max-width:800px){.visualizations{padding:11px}.visualization-toolbar{align-items:flex-start;flex-direction:column}.visualization-actions{width:100%;justify-content:flex-start}.visualization-modes{max-width:100%;overflow:auto}.roadmap-lane{grid-template-columns:1fr}.roadmap-items{grid-column:1}.tree-project>summary{grid-template-columns:20px minmax(0,1fr) 35px}.tree-progress{display:none}.visualization-filters{grid-template-columns:1fr 1fr}.visualization-filters .clear-filters{grid-column:1/-1}.squad-config-body{grid-template-columns:1fr}.squad-board{grid-auto-flow:row;grid-auto-columns:auto;grid-template-columns:1fr;overflow-x:visible}.qap-health{grid-template-columns:1fr 1fr}}
 </style>
