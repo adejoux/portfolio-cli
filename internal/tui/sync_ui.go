@@ -107,6 +107,27 @@ func appendUnique(values *[]string, seen map[string]bool, value string) {
 	*values = append(*values, value)
 }
 
+func syncFailureRowIDs(request syncBatchRequest, err error) map[string]bool {
+	failed := make(map[string]bool)
+	if err == nil {
+		return failed
+	}
+	message := err.Error()
+	for _, id := range request.RowIDs {
+		if id != "" && strings.Contains(message, id) {
+			failed[id] = true
+		}
+	}
+	// Errors raised before an item-specific operation (planning, collection
+	// import, remote batch reads, etc.) cannot be attributed safely.
+	if len(failed) == 0 {
+		for _, id := range request.RowIDs {
+			failed[id] = true
+		}
+	}
+	return failed
+}
+
 func (m *Model) toggleSyncSelection() {
 	r, ok := m.selected()
 	if !ok {

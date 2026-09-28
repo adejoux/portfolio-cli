@@ -27,7 +27,7 @@ func TestStatusWidgetInputFieldUsesExactNestedInputType(t *testing.T) {
 			if !strings.Contains(req.Query, `__type(name: "WorkItemUpdateInput")`) {
 				t.Fatalf("unexpected discovery query: %s", req.Query)
 			}
-			_, _ = w.Write([]byte(`{"data":{"updateInput":{"inputFields":[
+			_, _ = w.Write([]byte(`{"data":{"updateInput":{"name":"WorkItemUpdateInput","inputFields":[
 			  {"name":"statusWidget","type":{"kind":"INPUT_OBJECT","name":"WorkItemWidgetStatusInput","ofType":null}}
 			]}}}`))
 		case 2:
@@ -56,6 +56,56 @@ func TestStatusWidgetInputFieldUsesExactNestedInputType(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("calls=%d, want 2", calls)
+	}
+}
+
+func TestUpdateUsesRuntimeInputTypeWhenDefaultIsUnavailable(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch calls {
+		case 1:
+			if !strings.Contains(req.Query, `__type(name: "WorkItemUpdateInput")`) {
+				t.Fatalf("unexpected default schema query: %s", req.Query)
+			}
+			_, _ = w.Write([]byte(`{"data":{"updateInput":null}}`))
+		case 2:
+			_, _ = w.Write([]byte(`{"data":{"mutation":{"fields":[
+			  {"name":"workItemUpdate","args":[{"name":"input","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"INPUT_OBJECT","name":"WorkItemUpdateInputV2","ofType":null}}}]}
+			]}}}`))
+		case 3:
+			if got := req.Variables["name"]; got != "WorkItemUpdateInputV2" {
+				t.Fatalf("discovered type name=%#v", got)
+			}
+			_, _ = w.Write([]byte(`{"data":{"updateInput":{"name":"WorkItemUpdateInputV2","inputFields":[{"name":"id","type":{"kind":"SCALAR","name":"WorkItemID","ofType":null}}]}}}`))
+		case 4:
+			if !strings.Contains(req.Query, `$input: WorkItemUpdateInputV2!`) {
+				t.Fatalf("update mutation did not use discovered input type: %s", req.Query)
+			}
+			_, _ = w.Write([]byte(`{"data":{"workItemUpdate":{"workItem":{"id":"gid://gitlab/WorkItem/42","iid":"42","title":"Updated","state":"OPEN","widgets":[]},"errors":[]}}}`))
+		default:
+			t.Fatalf("unexpected request %d", calls)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewWithHTTP(server.URL, "token", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Update(context.Background(), "gid://gitlab/WorkItem/42", UpdateInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 4 {
+		t.Fatalf("calls=%d, want 4", calls)
 	}
 }
 
