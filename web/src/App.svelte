@@ -10,6 +10,7 @@
   import { renderMarkdown } from './markdown.js';
   import FacetCombobox from './FacetCombobox.svelte';
   import LabelFacet from './LabelFacet.svelte';
+  import ClickableLabels from './ClickableLabels.svelte';
   import CompletionCombobox from './CompletionCombobox.svelte';
   import Visualizations from './Visualizations.svelte';
 
@@ -520,6 +521,11 @@
     tableFilters.labels = [];
     tableFilters.labelMode = 'any';
     tableFilters.assignee = '';
+  }
+
+  function filterTableByLabel(label) {
+    tableFilters.labels = [label];
+    tableFilters.labelMode = 'any';
   }
 
   function toggleTableSort(key) {
@@ -1927,10 +1933,7 @@
                     <td><span class="wi-state {item.state?.toLowerCase() ?? ''}">{item.state || '—'}</span></td>
                     <td>{milestoneName(item.milestone) || '—'}</td>
                     <td>
-                      <div class="wi-labels">
-                        {#each (item.labels ?? []).slice(0, 3) as label}<span>{label}</span>{/each}
-                        {#if (item.labels ?? []).length > 3}<em>+{item.labels.length - 3}</em>{/if}
-                      </div>
+                      <ClickableLabels labels={item.labels ?? []} selected={tableFilters.labels} limit={3} onselect={filterTableByLabel} />
                     </td>
                     <td title={(item.assignees ?? []).map(assigneeTitle).join(', ')}>{assigneeDisplayList(item.assignees).join(', ') || '—'}</td>
                     <td>{item.updatedAt?.slice(0, 10) || '—'}</td>

@@ -1,10 +1,11 @@
 <script>
   import FacetCombobox from './FacetCombobox.svelte';
   import LabelFacet from './LabelFacet.svelte';
+  import ClickableLabels from './ClickableLabels.svelte';
 
   let { data = {}, query = '', onopen = () => {} } = $props();
 
-  let mode = $state('tree');
+  let mode = $state('squads');
   let projectFilter = $state('');
   let milestoneFilter = $state('');
   let statusFilter = $state('');
@@ -12,6 +13,8 @@
   let assigneeFilter = $state('');
   let labelFilters = $state([]);
   let labelMode = $state('any');
+  let squadLabels = $state(loadSquadLabels());
+  let squadConfigOpen = $state(false);
   let matrixRows = $state('project');
   let matrixColumns = $state('status');
 
@@ -24,6 +27,72 @@
     ['label', 'Label'],
     ['kind', 'Kind'],
   ];
+
+  const knownCommitments = new Set(['committed', 'candidate', 'stretch']);
+
+  function loadSquadLabels() {
+    try {
+      const value = JSON.parse(localStorage.getItem('portfolio.visualize.squadLabels') || '[]');
+      return Array.isArray(value) ? value.filter((label) => typeof label === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  $effect(() => {
+    localStorage.setItem('portfolio.visualize.squadLabels', JSON.stringify(squadLabels));
+  });
+
+  function parseQAPLabel(label) {
+    const match = String(label || '').match(/^(\d{4}-qap(\d+))::([^:]+)$/i);
+    if (!match) return null;
+    return {
+      period: match[1].toLowerCase(),
+      year: Number(match[1].slice(0, 4)),
+      sequence: Number(match[2]),
+      commitment: match[3].toLowerCase(),
+      label,
+    };
+  }
+
+  function qapEntries(item) {
+    return (item.labels ?? []).map(parseQAPLabel).filter(Boolean);
+  }
+
+  function squadDisplayName(label) {
+    if (label === '__unassigned__') return 'Unassigned';
+    if (label === '__multiple__') return 'Multiple squads';
+    const parts = label.split('::');
+    return parts.length > 1 ? parts.slice(1).join('::') : label;
+  }
+
+  function itemSquadKey(item) {
+    const matches = squadLabels.filter((label) => (item.labels ?? []).includes(label));
+    if (!matches.length) return '__unassigned__';
+    if (matches.length > 1) return '__multiple__';
+    return matches[0];
+  }
+
+  function applyLabelFilter(label) {
+    labelFilters = [label];
+    labelMode = 'any';
+  }
+
+  function squadLabelOptions() {
+    return (data.dimensions?.label ?? [])
+      .filter((option) => !parseQAPLabel(option.value))
+      .map((option) => ({
+        value: option.value,
+        label: option.label,
+        count: option.total,
+        selected: squadLabels.includes(option.value),
+      }))
+      .sort((a, b) => {
+        if (a.selected !== b.selected) return a.selected ? -1 : 1;
+        if (a.count !== b.count) return b.count - a.count;
+        return a.label.localeCompare(b.label, undefined, {sensitivity: 'base'});
+      });
+  }
 
   function searchValues(item) {
     return [
@@ -72,6 +141,109 @@
   function itemProgress(items) {
     if (!items.length) return 0;
     return Math.round(items.filter((item) => item.closed).length * 100 / items.length);
+  }
+
+  function itemWeight(items) {
+    return items.reduce((sum, item) => sum + (item.weight ?? 0), 0);
+  }
+
+  function isBlocked(item) {
+    return [item.status, item.state].some((value) => String(value || '').toLowerCase() === 'blocked');
+  }
+
+  function buildSquadGroup(key, items) {
+    const epicByID = new Map((data.items ?? []).filter((item) => item.kind === 'epic').map((item) => [item.id, item]));
+    const branches = new Map();
+    const loose = [];
+    for (const item of items) {
+      if (item.kind === 'epic') {
+        if (!branches.has(item.id)) branches.set(item.id, {epic: item, issues: [], contextOnly: false});
+        continue;
+      }
+      const epic = epicByID.get(item.parentId);
+      if (!epic) {
+        loose.push(item);
+        continue;
+      }
+      if (!branches.has(epic.id)) branches.set(epic.id, {epic, issues: [], contextOnly: !items.includes(epic)});
+      branches.get(epic.id).issues.push(item);
+    }
+    return {
+      key,
+      label: squadDisplayName(key),
+      sourceLabel: key.startsWith('__') ? '' : key,
+      items,
+      epics: [...branches.values()].sort((a, b) => a.epic.title.localeCompare(b.epic.title)),
+      loose: loose.sort((a, b) => a.title.localeCompare(b.title)),
+      progress: itemProgress(items),
+      weight: itemWeight(items),
+      blocked: items.filter(isBlocked).length,
+    };
+  }
+
+  function squadGroups() {
+    const grouped = new Map(squadLabels.map((label) => [label, []]));
+    grouped.set('__unassigned__', []);
+    grouped.set('__multiple__', []);
+    for (const item of visibleItems()) {
+      const key = itemSquadKey(item);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(item);
+    }
+    return [...grouped.entries()]
+      .map(([key, items]) => buildSquadGroup(key, items))
+      .filter((group) => group.items.length || (!group.key.startsWith('__') && squadLabels.includes(group.key)))
+      .sort((a, b) => {
+        const aSpecial = a.key.startsWith('__');
+        const bSpecial = b.key.startsWith('__');
+        if (aSpecial !== bSpecial) return aSpecial ? 1 : -1;
+        return a.label.localeCompare(b.label, undefined, {sensitivity: 'base'});
+      });
+  }
+
+  function qapPeriods() {
+    const periods = new Map();
+    for (const item of visibleItems()) {
+      for (const entry of qapEntries(item)) periods.set(entry.period, entry);
+    }
+    return [...periods.values()].sort((a, b) => a.year - b.year || a.sequence - b.sequence);
+  }
+
+  function qapItems(group, period) {
+    return group.items.filter((item) => qapEntries(item).some((entry) => entry.period === period));
+  }
+
+  function qapCell(group, period) {
+    const items = qapItems(group, period);
+    const labels = [...new Set(items.flatMap((item) => qapEntries(item)
+      .filter((entry) => entry.period === period)
+      .map((entry) => entry.label)))];
+    return {
+      items,
+      labels,
+      total: items.length,
+      progress: itemProgress(items),
+      weight: itemWeight(items),
+      blocked: items.filter(isBlocked).length,
+    };
+  }
+
+  function qapAnomalies() {
+    const anomalies = {missing: [], multiplePeriods: [], conflictingCommitments: [], unknownCommitments: []};
+    for (const item of visibleItems()) {
+      const entries = qapEntries(item);
+      if (!entries.length) anomalies.missing.push(item);
+      if (new Set(entries.map((entry) => entry.period)).size > 1) anomalies.multiplePeriods.push(item);
+      const commitmentsByPeriod = new Map();
+      for (const entry of entries) {
+        if (!commitmentsByPeriod.has(entry.period)) commitmentsByPeriod.set(entry.period, new Set());
+        commitmentsByPeriod.get(entry.period).add(entry.commitment);
+        if (!knownCommitments.has(entry.commitment)) anomalies.unknownCommitments.push(item);
+      }
+      if ([...commitmentsByPeriod.values()].some((values) => values.size > 1)) anomalies.conflictingCommitments.push(item);
+    }
+    anomalies.unknownCommitments = [...new Map(anomalies.unknownCommitments.map((item) => [item.id, item])).values()];
+    return anomalies;
   }
 
   function treeGroups() {
@@ -244,6 +416,8 @@
       <p>{visibleItems().length} of {data.items?.length ?? 0} work items · revision {data.revision ?? '—'}</p>
     </div>
     <div class="visualization-modes">
+      <button class:active={mode === 'squads'} onclick={() => (mode = 'squads')}>Squads</button>
+      <button class:active={mode === 'qap'} onclick={() => (mode = 'qap')}>QAP</button>
       <button class:active={mode === 'tree'} onclick={() => (mode = 'tree')}>Tree</button>
       <button class:active={mode === 'roadmap'} onclick={() => (mode = 'roadmap')}>Roadmap</button>
       <button class:active={mode === 'matrix'} onclick={() => (mode = 'matrix')}>Matrix</button>
@@ -294,7 +468,128 @@
     <button class="clear-filters" onclick={clearFilters} disabled={!activeFilterCount()}>Clear filters</button>
   </div>
 
-  {#if mode === 'tree'}
+  {#if mode === 'squads' || mode === 'qap'}
+    <section class="squad-configuration" class:open={squadConfigOpen || !squadLabels.length}>
+      <header>
+        <div>
+          <span class="eyebrow">Label-based allocation</span>
+          <b>Squad labels</b>
+          <small>{squadLabels.length ? `${squadLabels.length} labels define squads` : 'Choose the labels that identify your squads'}</small>
+        </div>
+        <button onclick={() => (squadConfigOpen = !squadConfigOpen)}>{squadConfigOpen ? 'Done' : 'Configure'}</button>
+      </header>
+      {#if squadConfigOpen || !squadLabels.length}
+        <div class="squad-config-body">
+          <FacetCombobox
+            label="Squad labels"
+            hint="saved in this browser"
+            placeholder="Select squad labels"
+            options={squadLabelOptions()}
+            values={squadLabels}
+            multi={true}
+            onchange={(values) => (squadLabels = values)}
+          />
+          <p>QAP labels such as <code>2026-qap4::committed</code> are detected automatically and excluded from this list.</p>
+        </div>
+      {:else}
+        <ClickableLabels labels={squadLabels} selected={labelFilters} limit={0} onselect={applyLabelFilter} />
+      {/if}
+    </section>
+  {/if}
+
+  {#if mode === 'squads'}
+    <div class="squad-board">
+      {#each squadGroups() as group (group.key)}
+        <section class="squad-column" class:special={group.key.startsWith('__')}>
+          <header class="squad-header">
+            <div>
+              <span class="squad-icon">{group.key === '__multiple__' ? '⇄' : group.key === '__unassigned__' ? '○' : '◆'}</span>
+              <span><b>{group.label}</b><small>{group.items.length} items · weight {group.weight}</small></span>
+            </div>
+            <div class="squad-kpis"><em>{group.progress}% done</em>{#if group.blocked}<strong>{group.blocked} blocked</strong>{/if}</div>
+            <span class="squad-progress"><i style={`width:${group.progress}%`}></i></span>
+          </header>
+
+          <div class="squad-content">
+            {#each group.epics as branch (branch.epic.id)}
+              <article class="squad-epic" class:context-only={branch.contextOnly}>
+                <div class="squad-item-heading">
+                  <button class="item-open" onclick={() => onopen(branch.epic)}>
+                    <span>◈</span><b>{branch.epic.title}</b>
+                  </button>
+                  <small>{branch.contextOnly ? 'Epic context' : `${branch.issues.length} issues · ${itemProgress(branch.issues)}%`}</small>
+                </div>
+                <ClickableLabels labels={branch.epic.labels ?? []} selected={labelFilters} limit={5} onselect={applyLabelFilter} />
+                {#if branch.issues.length}
+                  <div class="squad-issues">
+                    {#each branch.issues as issue (issue.id)}
+                      <article class:closed={issue.closed}>
+                        <button class="item-open" onclick={() => onopen(issue)}><span>●</span><b>{issue.title}</b><small>{issue.status || issue.state}</small></button>
+                        <ClickableLabels labels={issue.labels ?? []} selected={labelFilters} limit={4} onselect={applyLabelFilter} />
+                      </article>
+                    {/each}
+                  </div>
+                {/if}
+              </article>
+            {/each}
+
+            {#if group.loose.length}
+              <div class="squad-loose-title">Issues without a known epic</div>
+              <div class="squad-issues loose">
+                {#each group.loose as issue (issue.id)}
+                  <article class:closed={issue.closed}>
+                    <button class="item-open" onclick={() => onopen(issue)}><span>●</span><b>{issue.title}</b><small>{issue.status || issue.state}</small></button>
+                    <ClickableLabels labels={issue.labels ?? []} selected={labelFilters} limit={4} onselect={applyLabelFilter} />
+                  </article>
+                {/each}
+              </div>
+            {/if}
+
+            {#if !group.items.length}<div class="squad-empty">No item currently assigned.</div>{/if}
+          </div>
+        </section>
+      {:else}
+        <div class="visualization-empty">Configure at least one squad label to build the allocation board.</div>
+      {/each}
+    </div>
+  {:else if mode === 'qap'}
+    {@const anomalies = qapAnomalies()}
+    <div class="qap-health">
+      <div><span>No QAP</span><b>{anomalies.missing.length}</b></div>
+      <div><span>Multiple periods</span><b>{anomalies.multiplePeriods.length}</b></div>
+      <div><span>Conflicting commitments</span><b>{anomalies.conflictingCommitments.length}</b></div>
+      <div><span>Unknown commitments</span><b>{anomalies.unknownCommitments.length}</b></div>
+    </div>
+    <div class="matrix-wrap qap-matrix-wrap">
+      <table class="matrix-table qap-matrix">
+        <thead>
+          <tr><th>Squad</th>{#each qapPeriods() as period}<th>{period.period.toUpperCase()}</th>{/each}</tr>
+        </thead>
+        <tbody>
+          {#each squadGroups() as group (group.key)}
+            <tr>
+              <th>{group.label}<small>{group.items.length} items</small></th>
+              {#each qapPeriods() as period}
+                {@const cell = qapCell(group, period.period)}
+                <td class:empty={!cell.total}>
+                  {#if cell.total}
+                    <div class="qap-cell">
+                      <button class="qap-total" onclick={() => cell.total === 1 && onopen(cell.items[0])} title={cell.items.map((item) => item.title).join('\n')}>
+                        <b>{cell.total}</b><span>{cell.progress}% done</span><small>weight {cell.weight}{cell.blocked ? ` · ${cell.blocked} blocked` : ''}</small>
+                      </button>
+                      <ClickableLabels labels={cell.labels} selected={labelFilters} limit={0} onselect={applyLabelFilter} />
+                    </div>
+                  {:else}—{/if}
+                </td>
+              {/each}
+            </tr>
+          {:else}
+            <tr><td class="visualization-empty" colspan={Math.max(1, qapPeriods().length + 1)}>Configure squad labels to build the QAP matrix.</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {:else if mode === 'tree'}
     <div class="tree-view">
       {#each treeGroups() as group (group.id)}
         <details class="tree-project" open>
@@ -404,9 +699,12 @@
   .eyebrow{color:#8d7ce1;font-size:8px;text-transform:uppercase;letter-spacing:.1em}.visualization-toolbar h2{margin:3px 0;font-size:20px}.visualization-toolbar p{margin:0;color:#6f7a8a;font-size:9px}
   .visualization-modes{display:flex;padding:4px;border:1px solid #303844;border-radius:9px;background:#12171e}.visualization-modes button{height:29px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:#7e8999;cursor:pointer}.visualization-modes button.active{background:#2a3040;color:#eef1f7}
   .visualization-filters{display:grid;grid-template-columns:repeat(6,minmax(145px,1fr)) auto;align-items:end;gap:9px;margin-bottom:14px;padding:10px;border:1px solid #252d37;border-radius:10px;background:#11161c}.visualization-filters .compact-filter,.matrix-controls label{display:grid;gap:4px;color:#737e8e;font-size:8px;text-transform:uppercase}.visualization-filters select,.matrix-controls select{min-width:0;width:100%;height:36px;border:1px solid #303844;border-radius:7px;background:#0f141a;color:#d6dce5;padding:0 8px}.visualization-filters .clear-filters{height:36px;padding:0 10px;border:1px solid #3a414d;border-radius:7px;background:#181e26;color:#9ea8b7;cursor:pointer;white-space:nowrap}.visualization-filters .clear-filters:disabled{opacity:.4;cursor:default}
+  .squad-configuration{margin-bottom:14px;padding:10px 12px;border:1px solid #2b333e;border-radius:10px;background:#121820}.squad-configuration.open{border-color:#453b70}.squad-configuration>header{display:flex;align-items:center;justify-content:space-between;gap:12px}.squad-configuration>header>div{display:grid;gap:2px}.squad-configuration>header b{font-size:10px}.squad-configuration>header small{color:#6f7a8a;font-size:8px}.squad-configuration>header button{height:28px;padding:0 9px;border:1px solid #3a4350;border-radius:6px;background:#181e26;color:#aab4c2;font-size:8px;cursor:pointer}.squad-config-body{display:grid;grid-template-columns:minmax(260px,520px) 1fr;align-items:end;gap:15px;margin-top:10px;padding-top:10px;border-top:1px solid #29313b}.squad-config-body p{margin:0 0 4px;color:#707b8b;font-size:8px}.squad-config-body code{color:#8ed8ce}
+  .squad-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));align-items:start;gap:12px}.squad-column{min-width:0;border:1px solid #2b333e;border-radius:11px;background:#11171e;overflow:hidden}.squad-column.special{border-style:dashed}.squad-header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:11px 12px;border-bottom:1px solid #29313b;background:#151b23}.squad-header>div:first-child{display:flex;gap:8px;min-width:0}.squad-header>div:first-child>span:last-child{display:grid;gap:2px;min-width:0}.squad-header b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.squad-header small{color:#6e7989;font-size:8px}.squad-icon{color:#8c78df}.squad-kpis{display:grid;gap:2px;text-align:right}.squad-kpis em{color:#a99ae7;font-size:8px;font-style:normal}.squad-kpis strong{color:#df897f;font-size:7px;font-weight:600}.squad-progress{grid-column:1/-1;height:4px;border-radius:99px;background:#252d37;overflow:hidden}.squad-progress i{display:block;height:100%;background:linear-gradient(90deg,#5c4cae,#57aaa2)}.squad-content{display:grid;gap:8px;padding:9px}.squad-epic{display:grid;gap:7px;padding:9px;border:1px solid #302b42;border-radius:8px;background:#171725}.squad-epic.context-only{border-style:dashed;opacity:.86}.squad-item-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.squad-item-heading>small{flex:none;color:#697485;font-size:7.5px}.item-open{display:flex;align-items:center;gap:6px;min-width:0;padding:0;border:0;background:transparent;color:#d5dbe4;text-align:left;cursor:pointer}.item-open span{flex:none;color:#9d88e9}.item-open b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9.5px}.item-open:hover b{color:#fff}.squad-issues{display:grid;gap:5px;padding-top:3px}.squad-issues article{display:grid;gap:5px;padding:7px;border:1px solid #29313b;border-radius:7px;background:#131a21}.squad-issues article.closed{opacity:.58}.squad-issues .item-open{width:100%;display:grid;grid-template-columns:15px minmax(0,1fr) auto}.squad-issues .item-open small{color:#6f7a89;font-size:7.5px}.squad-loose-title{margin-top:4px;color:#707b8b;font-size:7.5px;text-transform:uppercase;letter-spacing:.05em}.squad-empty{padding:20px;text-align:center;color:#606b7b;font-size:8px}
+  .qap-health{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:8px;margin-bottom:10px}.qap-health>div{display:flex;align-items:center;justify-content:space-between;padding:9px 10px;border:1px solid #29313b;border-radius:8px;background:#121820}.qap-health span{color:#778293;font-size:8px}.qap-health b{color:#c8d0dc;font-size:13px}.qap-matrix-wrap{margin-top:0}.qap-matrix .qap-cell{display:grid;gap:6px}.qap-total{display:grid;gap:2px;width:100%;padding:7px;border:0;border-radius:7px;background:#211d35;color:#d8d0f5;cursor:pointer}.qap-total:hover{background:#2b2545}.qap-total b{font-size:14px}.qap-total span,.qap-total small{color:#9388bb;font-size:7.5px}
   .tree-view{display:grid;gap:10px}.tree-project{border:1px solid #2b333e;border-radius:11px;background:#121820;overflow:hidden}.tree-project>summary,.tree-epic>summary{display:grid;grid-template-columns:22px minmax(0,1fr) minmax(80px,180px) 42px;gap:9px;align-items:center;padding:11px 12px;cursor:pointer;list-style:none}.tree-project>summary::-webkit-details-marker,.tree-epic>summary::-webkit-details-marker{display:none}.tree-project>summary span:nth-child(2),.tree-epic>summary span:nth-child(2){display:grid;gap:2px}.tree-project b,.tree-epic b{font-size:10px}.tree-project small,.tree-epic small{color:#6d7888;font-size:8px}.tree-symbol{color:#56b8ad}.tree-symbol.epic{color:#9b83ef}.tree-progress{height:5px;border-radius:99px;background:#272f39;overflow:hidden}.tree-progress i{display:block;height:100%;background:#735ed1}.tree-project em,.tree-epic em{color:#7f8998;font-size:8px;font-style:normal;text-align:right}.tree-children{padding:0 10px 10px 28px}.tree-epic{margin:5px 0;border-left:1px solid #3b354e}.tree-epic>summary{grid-template-columns:20px minmax(0,1fr) 42px;padding:8px}.tree-issues{display:grid;gap:4px;margin-left:28px}.tree-issues button{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:7px;align-items:center;width:100%;padding:7px 9px;border:1px solid #29313b;border-radius:7px;background:#141a21;color:#cfd6df;text-align:left;cursor:pointer}.tree-issues button:hover{border-color:#5e52a0}.tree-issues button span{color:#61a9e6}.tree-issues button b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px}.tree-issues button small{font-size:7.5px}.tree-issues button.closed{opacity:.58}.tree-loose-title{margin:10px 0 5px 28px;color:#6f7989;font-size:8px;text-transform:uppercase}.visualization-empty{padding:60px;text-align:center;color:#687383}
   .roadmap-view{display:grid;gap:9px}.roadmap-axis{position:relative;display:flex;justify-content:space-between;padding:0 0 7px;color:#677282;font-size:8px}.roadmap-axis i{position:absolute;transform:translateX(-50%);color:#9b87e8;font-style:normal}.roadmap-lane{display:grid;grid-template-columns:210px minmax(260px,1fr);gap:7px 13px;padding:11px;border:1px solid #2a323d;border-radius:10px;background:#121820}.roadmap-lane>header{display:flex;justify-content:space-between;gap:8px}.roadmap-lane header span{display:grid;gap:3px}.roadmap-lane header b{font-size:10px}.roadmap-lane header small{color:#6c7787;font-size:7.5px}.roadmap-lane header em,.roadmap-unscheduled em{color:#9b88e8;font-size:9px;font-style:normal}.roadmap-track{position:relative;height:28px;border-radius:7px;background:repeating-linear-gradient(90deg,#171d25 0,#171d25 calc(10% - 1px),#252d37 10%);overflow:hidden}.roadmap-today{position:absolute;z-index:2;top:0;bottom:0;width:1px;background:#947de9}.roadmap-bar{position:absolute;top:7px;height:14px;overflow:hidden;border:1px solid #725ed0;border-radius:99px;background:#2a2350}.roadmap-bar i{display:block;height:100%;background:#6d58c7}.roadmap-bar.closed{opacity:.55}.roadmap-items{grid-column:2;display:flex;gap:5px;flex-wrap:wrap}.roadmap-items button,.roadmap-unscheduled button{max-width:260px;padding:4px 7px;border:1px solid #2e3742;border-radius:99px;background:#171e26;color:#aeb8c6;font-size:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.roadmap-items button.closed{opacity:.55}.roadmap-unscheduled{padding:11px;border:1px dashed #343d48;border-radius:10px}.roadmap-unscheduled header{display:flex;justify-content:space-between;margin-bottom:8px}.roadmap-unscheduled>div{display:flex;gap:5px;flex-wrap:wrap}
   .matrix-controls{display:flex;align-items:end;gap:10px;margin-bottom:10px}.matrix-controls span{padding-bottom:7px;color:#687383}.matrix-wrap{overflow:auto;border:1px solid #29313c;border-radius:10px}.matrix-table{width:100%;border-collapse:collapse;min-width:700px}.matrix-table th,.matrix-table td{min-width:108px;padding:7px;border-right:1px solid #29313c;border-bottom:1px solid #29313c}.matrix-table th{background:#171d24;color:#9da7b6;text-align:left;font-size:8px}.matrix-table th small{display:block;margin-top:2px;color:#5f6a79}.matrix-table td{text-align:center;background:#11171d;color:#4f5967}.matrix-table td button{display:grid;gap:2px;width:100%;padding:7px;border:0;border-radius:7px;background:#211d35;color:#d8d0f5;cursor:pointer}.matrix-table td button:hover{background:#2b2545}.matrix-table td b{font-size:14px}.matrix-table td span,.matrix-table td small{font-size:7.5px;color:#8f84b6}.matrix-table td.empty{background:#0f1419}
   @media(max-width:1200px){.visualization-filters{grid-template-columns:repeat(3,minmax(150px,1fr))}}
-  @media(max-width:800px){.visualizations{padding:11px}.visualization-toolbar{align-items:flex-start;flex-direction:column}.roadmap-lane{grid-template-columns:1fr}.roadmap-items{grid-column:1}.tree-project>summary{grid-template-columns:20px minmax(0,1fr) 35px}.tree-progress{display:none}.visualization-filters{grid-template-columns:1fr 1fr}.visualization-filters .clear-filters{grid-column:1/-1}}
+  @media(max-width:800px){.visualizations{padding:11px}.visualization-toolbar{align-items:flex-start;flex-direction:column}.visualization-modes{max-width:100%;overflow:auto}.roadmap-lane{grid-template-columns:1fr}.roadmap-items{grid-column:1}.tree-project>summary{grid-template-columns:20px minmax(0,1fr) 35px}.tree-progress{display:none}.visualization-filters{grid-template-columns:1fr 1fr}.visualization-filters .clear-filters{grid-column:1/-1}.squad-config-body{grid-template-columns:1fr}.squad-board{grid-template-columns:1fr}.qap-health{grid-template-columns:1fr 1fr}}
 </style>
