@@ -50,9 +50,9 @@ func TestImportFilterPanelSearchesLabelValues(t *testing.T) {
 	m := Model{workItemImport: im}
 	updated, _ := m.handleImportFilterKey(tea.KeyPressMsg{Code: '/'})
 	got := updated.(Model)
-	updated, _ = got.handleImportFilterKey(tea.KeyPressMsg{Code: 'p'})
+	updated, _ = got.handleImportFilterKey(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	got = updated.(Model)
-	updated, _ = got.handleImportFilterKey(tea.KeyPressMsg{Code: 'a'})
+	updated, _ = got.handleImportFilterKey(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	got = updated.(Model)
 	options := cachedFilterPanelOptions(got.workItemImport.Facets.Panel, func() []filterOption {
 		return got.importFilterOptions(importFilterIssues, FilterLabel, got.workItemImport.Facets.Panel.Draft)
