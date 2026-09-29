@@ -41,6 +41,58 @@ func TestFilterPanelCanBeClosed(t *testing.T) {
 	}
 }
 
+func TestFilterPanelCachesOptionsWhileMoving(t *testing.T) {
+	panel := &filterPanel{}
+	loads := 0
+	load := func() []filterOption {
+		loads++
+		return []filterOption{{Value: "backend", Label: "backend"}, {Value: "frontend", Label: "frontend"}}
+	}
+	if got := cachedFilterPanelOptions(panel, load); len(got) != 2 {
+		t.Fatalf("options=%#v", got)
+	}
+	panel.Option++
+	_ = cachedFilterPanelOptions(panel, load)
+	if loads != 1 {
+		t.Fatalf("options loaded %d times while moving, want once", loads)
+	}
+	panel.invalidateOptions()
+	_ = cachedFilterPanelOptions(panel, load)
+	if loads != 2 {
+		t.Fatalf("options loaded %d times after invalidation, want twice", loads)
+	}
+}
+
+func TestFilterPanelSearchesValuesFuzzily(t *testing.T) {
+	panel := &filterPanel{Query: "paym"}
+	options := cachedFilterPanelOptions(panel, func() []filterOption {
+		return []filterOption{
+			{Value: "squad::payments", Label: "squad::payments"},
+			{Value: "squad::identity", Label: "squad::identity"},
+		}
+	})
+	if len(options) != 1 || options[0].Value != "squad::payments" {
+		t.Fatalf("searched options=%#v", options)
+	}
+}
+
+func TestFilterPanelSlashStartsValueSearch(t *testing.T) {
+	m := Model{
+		page:        PageIssues,
+		filterPanel: &filterPanel{Draft: FilterSet{}, Facet: 5},
+	}
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: '/'})
+	got := updated.(Model)
+	if !got.filterPanel.Searching {
+		t.Fatal("slash did not start filter value search")
+	}
+	updated, _ = got.handleKey(tea.KeyPressMsg{Code: 'p'})
+	got = updated.(Model)
+	if got.filterPanel.Query != "p" {
+		t.Fatalf("query=%q, want p", got.filterPanel.Query)
+	}
+}
+
 func TestStructuredFiltersUseANDForLabelsAndORForOtherFacets(t *testing.T) {
 	m := Model{
 		projects: []*domain.Project{{ID: "api", Name: "API"}, {ID: "worker", Name: "Worker"}},
