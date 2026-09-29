@@ -69,13 +69,14 @@ func TestProjectAndMilestoneImportListsReconcileLoadedFiles(t *testing.T) {
 	}
 }
 
-func TestOnlyNewShortcutTogglesAndPersistsImportFilter(t *testing.T) {
+func TestActionableShortcutTogglesAndPersistsImportFilter(t *testing.T) {
 	m := testListModel(nil)
 	m.workItemImport = &workItemImportModel{
 		Kind: domain.KindEpic,
 		Items: []workItemImportEntry{
-			{Kind: domain.KindEpic, IID: "1", Imported: true},
+			{Kind: domain.KindEpic, IID: "1", Imported: true, ImportState: importItemUpToDate},
 			{Kind: domain.KindEpic, IID: "2"},
+			{Kind: domain.KindEpic, IID: "3", Imported: true, ImportState: importItemUpdateAvailable},
 		},
 		Facets: importFilterState{Filters: FilterSet{}},
 	}
@@ -83,13 +84,14 @@ func TestOnlyNewShortcutTogglesAndPersistsImportFilter(t *testing.T) {
 	next, _ := m.handleWorkItemImportKey(tea.KeyPressMsg{Code: 'n'})
 	got := next.(Model)
 	if !got.workItemImport.Facets.Filters.Has(FilterImported, "new") ||
-		len(got.workItemImport.Visible) != 1 || got.workItemImport.Visible[0] != 1 ||
-		!got.savedImportFilters(importFilterEpics).Has(FilterImported, "new") {
-		t.Fatalf("only new filter not applied or saved: %#v", got.workItemImport)
+		!got.workItemImport.Facets.Filters.Has(FilterImported, "update_available") ||
+		len(got.workItemImport.Visible) != 2 ||
+		!got.savedImportFilters(importFilterEpics).Has(FilterImported, "update_available") {
+		t.Fatalf("actionable filter not applied or saved: %#v", got.workItemImport)
 	}
 	next, _ = got.handleWorkItemImportKey(tea.KeyPressMsg{Code: 'n'})
 	got = next.(Model)
-	if got.workItemImport.Facets.Filters.Has(FilterImported, "new") || len(got.workItemImport.Visible) != 2 {
-		t.Fatalf("only new filter did not toggle off: %#v", got.workItemImport)
+	if got.workItemImport.Facets.Filters.Has(FilterImported, "new") || len(got.workItemImport.Visible) != 3 {
+		t.Fatalf("actionable filter did not toggle off: %#v", got.workItemImport)
 	}
 }
