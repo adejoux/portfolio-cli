@@ -441,7 +441,9 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 	panel := state.Panel
 	panel.Facet = min(max(0, panel.Facet), len(definitions)-1)
 	definition := definitions[panel.Facet]
-	options := m.importFilterOptions(kind, definition.Key, panel.Draft)
+	options := cachedFilterPanelOptions(panel, func() []filterOption {
+		return m.importFilterOptions(kind, definition.Key, panel.Draft)
+	})
 	if len(options) > 0 {
 		panel.Option = min(max(0, panel.Option), len(options)-1)
 	} else {
@@ -463,6 +465,16 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 		facets = append(facets, label)
 	}
 	lines = append(lines, truncateANSI(strings.Join(facets, " "), width), "")
+	search := "Search values: /"
+	if panel.Query != "" {
+		search = "Search values: " + panel.Query
+	}
+	if panel.Searching {
+		search += "_"
+		lines = append(lines, m.styles.Search.Render(truncate(search, width)))
+	} else {
+		lines = append(lines, m.styles.Muted.Render(truncate(search, width)))
+	}
 	if summary := importFilterSummary(kind, panel.Draft); summary != "" {
 		lines = append(lines, m.styles.Muted.Render("Active: "+truncate(summary, max(10, width-8))), "")
 	}
@@ -470,7 +482,11 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 	reserved := len(lines) + 5
 	listHeight := max(1, height-reserved)
 	if len(options) == 0 {
-		lines = append(lines, m.styles.Muted.Render("No values available with the other filters."))
+		message := "No values available with the other filters."
+		if panel.Query != "" {
+			message = "No values match the search."
+		}
+		lines = append(lines, m.styles.Muted.Render(message))
 	} else {
 		start := 0
 		if panel.Option >= listHeight {
@@ -494,7 +510,7 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 	if kind == importFilterIssues && m.workItemImport != nil {
 		counts += fmt.Sprintf(" · Selected: %d (%d visible)", m.workItemImport.selectedCount(), m.workItemImport.selectedVisibleCount())
 	}
-	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("space") + " toggle  " + m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("?") + " help  " + m.styles.FooterKey.Render("esc") + " cancel"
+	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("/") + " search  " + m.styles.FooterKey.Render("space") + " toggle  " + m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("?") + " help  " + m.styles.FooterKey.Render("esc") + " cancel"
 	lines = append(lines, "", m.styles.Muted.Render(counts), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -510,6 +526,15 @@ func (m Model) handleImportFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	panel := state.Panel
+	if handleFilterPanelSearch(panel, msg) {
+		options := cachedFilterPanelOptions(panel, func() []filterOption {
+			definition := definitions[panel.Facet]
+			return m.importFilterOptions(kind, definition.Key, panel.Draft)
+		})
+		panel.Option = min(panel.Option, max(0, len(options)-1))
+		state.Panel = panel
+		return m, nil
+	}
 	switch msg.String() {
 	case "esc":
 		state.Panel = nil
@@ -535,12 +560,14 @@ func (m Model) handleImportFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "h", "left":
 		panel.Facet = (panel.Facet - 1 + len(definitions)) % len(definitions)
-		panel.Option = 0
+		panel.resetFacet()
 	case "l", "right", "tab":
 		panel.Facet = (panel.Facet + 1) % len(definitions)
-		panel.Option = 0
+		panel.resetFacet()
 	case "j", "down":
-		options := m.importFilterOptions(kind, definitions[panel.Facet].Key, panel.Draft)
+		options := cachedFilterPanelOptions(panel, func() []filterOption {
+			return m.importFilterOptions(kind, definitions[panel.Facet].Key, panel.Draft)
+		})
 		if len(options) > 0 {
 			panel.Option = min(panel.Option+1, len(options)-1)
 		}
@@ -548,17 +575,25 @@ func (m Model) handleImportFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		panel.Option = max(0, panel.Option-1)
 	case " ", "space":
 		definition := definitions[panel.Facet]
-		options := m.importFilterOptions(kind, definition.Key, panel.Draft)
+		options := cachedFilterPanelOptions(panel, func() []filterOption {
+			return m.importFilterOptions(kind, definition.Key, panel.Draft)
+		})
 		if panel.Option >= 0 && panel.Option < len(options) {
 			panel.Draft.Toggle(definition.Key, options[panel.Option].Value)
-			panel.Option = min(panel.Option, max(0, len(m.importFilterOptions(kind, definition.Key, panel.Draft))-1))
+			panel.invalidateOptions()
+			options = cachedFilterPanelOptions(panel, func() []filterOption {
+				return m.importFilterOptions(kind, definition.Key, panel.Draft)
+			})
+			panel.Option = min(panel.Option, max(0, len(options)-1))
 		}
 	case "x":
 		delete(panel.Draft, definitions[panel.Facet].Key)
 		panel.Option = 0
+		panel.invalidateOptions()
 	case "c":
 		panel.Draft = FilterSet{}
 		panel.Option = 0
+		panel.invalidateOptions()
 	}
 	state.Panel = panel
 	return m, nil
