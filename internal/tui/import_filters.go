@@ -30,7 +30,7 @@ func importFiltersForKind(kind importFilterKind) []filterDefinition {
 	case importFilterProjects:
 		return []filterDefinition{{FilterImported, "Import state"}, {FilterNamespace, "Namespace"}}
 	case importFilterIssues:
-		return []filterDefinition{{FilterImported, "Import state"}, {FilterByState, "State"}, {FilterProject, "Project"}, {FilterNamespace, "Namespace"}, {FilterAge, "Age"}}
+		return []filterDefinition{{FilterImported, "Import state"}, {FilterByState, "State"}, {FilterProject, "Project"}, {FilterNamespace, "Namespace"}, {FilterLabel, "Labels"}, {FilterAge, "Age"}}
 	case importFilterEpics:
 		return []filterDefinition{{FilterImported, "Import state"}, {FilterByState, "State"}, {FilterAge, "Age"}}
 	case importFilterMilestones:
@@ -55,11 +55,8 @@ func importFilterTitle(kind importFilterKind) string {
 	}
 }
 
-func importStateValue(imported bool) string {
-	if imported {
-		return "imported"
-	}
-	return "new"
+func importStateValue(state importItemState, imported bool) string {
+	return string(effectiveImportState(state, imported))
 }
 
 func namespaceForPath(path string) string {
@@ -112,7 +109,7 @@ func dueFilterValue(raw string, now time.Time) string {
 func projectImportFilterValues(entry projectImportEntry, key FilterKey) []string {
 	switch key {
 	case FilterImported:
-		return []string{importStateValue(entry.Imported)}
+		return []string{importStateValue(entry.ImportState, entry.Imported)}
 	case FilterNamespace:
 		return []string{namespaceForPath(entry.Remote.PathWithNamespace)}
 	default:
@@ -123,7 +120,7 @@ func projectImportFilterValues(entry projectImportEntry, key FilterKey) []string
 func workItemImportFilterValues(entry workItemImportEntry, key FilterKey, now time.Time) []string {
 	switch key {
 	case FilterImported:
-		return []string{importStateValue(entry.Imported)}
+		return []string{importStateValue(entry.ImportState, entry.Imported)}
 	case FilterByState:
 		return []string{normalizeFilterValue(entry.State)}
 	case FilterProject:
@@ -136,6 +133,12 @@ func workItemImportFilterValues(entry workItemImportEntry, key FilterKey, now ti
 		return []string{namespaceForPath(entry.ProjectPath)}
 	case FilterAge:
 		return []string{ageFilterValue(entry.CreatedAt, now)}
+	case FilterLabel:
+		values := make([]string, 0, len(entry.Labels))
+		for _, label := range entry.Labels {
+			values = append(values, normalizeFilterValue(label))
+		}
+		return values
 	default:
 		return nil
 	}
@@ -144,7 +147,7 @@ func workItemImportFilterValues(entry workItemImportEntry, key FilterKey, now ti
 func milestoneImportFilterValues(entry milestoneImportEntry, key FilterKey, now time.Time) []string {
 	switch key {
 	case FilterImported:
-		return []string{importStateValue(entry.Imported)}
+		return []string{importStateValue(entry.ImportState, entry.Imported)}
 	case FilterByState:
 		return []string{normalizeFilterValue(entry.Remote.State)}
 	case FilterDue:
@@ -171,6 +174,11 @@ func importItemMatchesFilters(filters FilterSet, except FilterKey, values func(F
 		matched := false
 		for _, expected := range selected {
 			if containsString(available, expected) {
+				matched = true
+				break
+			}
+			if key == FilterImported && expected == "imported" &&
+				(containsString(available, string(importItemUpdateAvailable)) || containsString(available, string(importItemUpToDate))) {
 				matched = true
 				break
 			}
@@ -208,6 +216,7 @@ func workItemImportSearchScore(entry workItemImportEntry, query string) (int, bo
 		fuzzyField{Value: entry.ProjectID, Weight: 2},
 		fuzzyField{Value: entry.ProjectPath, Weight: 2},
 		fuzzyField{Value: entry.State, Weight: 1},
+		fuzzyField{Value: strings.Join(entry.Labels, " "), Weight: 1},
 	)
 }
 
@@ -383,16 +392,19 @@ func importFilterValueLabel(key FilterKey, value string) string {
 		return "(none)"
 	}
 	labels := map[string]string{
-		"new":          "New",
-		"imported":     "Already imported",
-		"last-7-days":  "Last 7 days",
-		"last-30-days": "Last 30 days",
-		"last-90-days": "Last 90 days",
-		"older":        "Older",
-		"overdue":      "Overdue",
-		"next-7-days":  "Next 7 days",
-		"next-30-days": "Next 30 days",
-		"later":        "Later",
+		"new":              "New",
+		"imported":         "Already imported",
+		"update_available": "Update available",
+		"up_to_date":       "Up to date",
+		"blocked":          "Blocked",
+		"last-7-days":      "Last 7 days",
+		"last-30-days":     "Last 30 days",
+		"last-90-days":     "Last 90 days",
+		"older":            "Older",
+		"overdue":          "Overdue",
+		"next-7-days":      "Next 7 days",
+		"next-30-days":     "Next 30 days",
+		"later":            "Later",
 	}
 	if label := labels[value]; label != "" {
 		return label
@@ -568,15 +580,16 @@ func (m *Model) toggleUnimportedImport(kind importFilterKind) tea.Cmd {
 	if state == nil || activeKind != kind {
 		return nil
 	}
-	if len(state.Filters[FilterImported]) == 1 && state.Filters[FilterImported][0] == "new" {
+	actionable := state.Filters[FilterImported]
+	if len(actionable) == 2 && containsString(actionable, string(importItemNew)) && containsString(actionable, string(importItemUpdateAvailable)) {
 		delete(state.Filters, FilterImported)
-		m.status = "Showing imported and non-imported items"
+		m.status = "Showing all import states"
 	} else {
 		if state.Filters == nil {
 			state.Filters = FilterSet{}
 		}
-		state.Filters[FilterImported] = []string{"new"}
-		m.status = "Showing non-imported items only"
+		state.Filters[FilterImported] = []string{string(importItemNew), string(importItemUpdateAvailable)}
+		m.status = "Showing actionable items only"
 	}
 	m.resetImportCursor(kind)
 	m.rebuildImport(kind)

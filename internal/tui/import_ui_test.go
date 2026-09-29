@@ -17,13 +17,13 @@ func TestProjectImportUsesSharedHeaderAndExplicitImportStates(t *testing.T) {
 		projectImport: &projectImportModel{
 			Items: []projectImportEntry{
 				{Remote: gitlabremote.Project{Name: "API", Path: "api", PathWithNamespace: "group/api"}},
-				{Remote: gitlabremote.Project{Name: "Web", Path: "web", PathWithNamespace: "group/web"}, Imported: true, LocalID: "web-local"},
+				{Remote: gitlabremote.Project{Name: "Web", Path: "web", PathWithNamespace: "group/web"}, Imported: true, LocalID: "web-local", ImportState: importItemUpToDate},
 			},
 			Visible: []int{0, 1},
 		},
 	}
 	output := ansi.Strip(m.renderProjectImport(120, 28))
-	for _, expected := range []string{"All 2", "To import 1", "Imported 1", "Search: /", "NEW", "IMPORTED", "local web-local", "? help"} {
+	for _, expected := range []string{"All 2", "New 1", "Up to date 1", "Search: /", "NEW", "UP TO DATE", "local web-local", "? help"} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("project import output does not contain %q: %q", expected, output)
 		}

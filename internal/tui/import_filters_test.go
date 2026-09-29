@@ -13,7 +13,7 @@ func TestProjectImportFacetsCombineAndKeepDynamicCounts(t *testing.T) {
 	im := &projectImportModel{
 		Items: []projectImportEntry{
 			{Remote: gitlabremote.Project{Name: "API", PathWithNamespace: "group/platform/api"}},
-			{Remote: gitlabremote.Project{Name: "Worker", PathWithNamespace: "group/platform/worker"}, Imported: true},
+			{Remote: gitlabremote.Project{Name: "Worker", PathWithNamespace: "group/platform/worker"}, Imported: true, ImportState: importItemUpToDate},
 			{Remote: gitlabremote.Project{Name: "Web", PathWithNamespace: "group/product/web"}},
 		},
 		Facets: importFilterState{Filters: FilterSet{
@@ -32,8 +32,8 @@ func TestProjectImportFacetsCombineAndKeepDynamicCounts(t *testing.T) {
 	for _, option := range options {
 		counts[option.Value] = option.Count
 	}
-	if counts["new"] != 1 || counts["imported"] != 1 {
-		t.Fatalf("import-state counts = %#v, want one new and one imported in namespace", counts)
+	if counts["new"] != 1 || counts["up_to_date"] != 1 {
+		t.Fatalf("import-state counts = %#v, want one new and one up-to-date in namespace", counts)
 	}
 }
 
@@ -67,10 +67,10 @@ func TestMilestoneImportFacetsIncludeImportedAndDueBuckets(t *testing.T) {
 	im := &milestoneImportModel{
 		Items: []milestoneImportEntry{
 			{Remote: gitlabremote.Milestone{IID: 1, Title: "Next", State: "active", DueDate: tomorrow}},
-			{Remote: gitlabremote.Milestone{IID: 2, Title: "Old", State: "closed", DueDate: overdue}, Imported: true},
+			{Remote: gitlabremote.Milestone{IID: 2, Title: "Old", State: "closed", DueDate: overdue}, Imported: true, ImportState: importItemUpToDate},
 		},
 		Facets: importFilterState{Filters: FilterSet{
-			FilterImported: []string{"imported"},
+			FilterImported: []string{"up_to_date"},
 			FilterDue:      []string{"overdue"},
 		}},
 	}
