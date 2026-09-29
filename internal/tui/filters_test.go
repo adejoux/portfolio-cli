@@ -86,7 +86,7 @@ func TestFilterPanelSlashStartsValueSearch(t *testing.T) {
 	if !got.filterPanel.Searching {
 		t.Fatal("slash did not start filter value search")
 	}
-	updated, _ = got.handleKey(tea.KeyPressMsg{Code: 'p'})
+	updated, _ = got.handleKey(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	got = updated.(Model)
 	if got.filterPanel.Query != "p" {
 		t.Fatalf("query=%q, want p", got.filterPanel.Query)
