@@ -23,6 +23,8 @@ func TestRecentGroupIssuesPageUsesRESTGroupEndpoint(t *testing.T) {
 		    "title": "OAuth callback",
 		    "state": "opened",
 		    "created_at": "2026-08-19T08:00:00Z",
+		    "updated_at": "2026-09-29T07:00:00Z",
+		    "labels": ["squad::identity", "2026-qap4::committed"],
 		    "web_url": "https://gitlab.example/group/backend/api/-/issues/42",
 		    "references": {
 		      "short": "#42",
@@ -66,6 +68,12 @@ func TestRecentGroupIssuesPageUsesRESTGroupEndpoint(t *testing.T) {
 	}
 	if got := page.Items[0].WebURL; got != "https://gitlab.example/group/backend/api/-/issues/42" {
 		t.Fatalf("web URL=%q", got)
+	}
+	if got := page.Items[0].Labels; len(got) != 2 || got[0] != "squad::identity" {
+		t.Fatalf("labels=%v", got)
+	}
+	if got := page.Items[0].UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"); got != "2026-09-29T07:00:00Z" {
+		t.Fatalf("updated at=%q", got)
 	}
 	if !page.HasNextPage || page.EndCursor != "3" {
 		t.Fatalf("pagination=%#v", page)

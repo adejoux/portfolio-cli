@@ -60,7 +60,10 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 	if jsRec.Code != http.StatusOK {
 		t.Fatalf("UI JavaScript status=%d body=%s", jsRec.Code, jsRec.Body.String())
 	}
-	for _, expected := range []string{"Import GitLab", "Sync plan", "Milestones", "Weight"} {
+	for _, expected := range []string{
+		"Import GitLab", "Sync plan", "Milestones", "Weight",
+		"New + updates", "Retry failures", "Update available",
+	} {
 		if !strings.Contains(jsRec.Body.String(), expected) {
 			t.Fatalf("embedded UI JavaScript missing %q", expected)
 		}
