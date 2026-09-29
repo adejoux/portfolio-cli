@@ -198,6 +198,7 @@ func (m Model) renderImportHelp(kind importFilterKind, filterOpen bool, width, h
 			m.styles.Heading.Render("Filter facets"),
 			"  h/l or ←/→   change facet",
 			"  j/k or ↑/↓   move through values",
+			"  /            search values",
 			"  space        toggle value",
 			"  enter        apply filters",
 			"  x            clear current facet",
