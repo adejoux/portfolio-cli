@@ -8,63 +8,55 @@ import (
 	"github.com/example/portfolio-cli/internal/domain"
 )
 
-func (m Model) importCounts(kind importFilterKind) (total, pending, imported int) {
+func (m Model) importCounts(kind importFilterKind) (int, map[importItemState]int) {
+	counts := map[importItemState]int{}
+	total := 0
+	count := func(state importItemState) {
+		if state == "" {
+			state = importItemNew
+		}
+		total++
+		counts[state]++
+	}
 	switch kind {
 	case importFilterProjects:
 		if m.projectImport == nil {
-			return 0, 0, 0
+			return total, counts
 		}
 		for _, item := range m.projectImport.Items {
-			total++
-			if item.Imported {
-				imported++
-			} else {
-				pending++
-			}
+			count(effectiveImportState(item.ImportState, item.Imported))
 		}
 	case importFilterIssues, importFilterEpics:
 		if m.workItemImport == nil {
-			return 0, 0, 0
+			return total, counts
 		}
 		for _, item := range m.workItemImport.Items {
-			total++
-			if item.Imported {
-				imported++
-			} else {
-				pending++
-			}
+			count(effectiveImportState(item.ImportState, item.Imported))
 		}
 	case importFilterMilestones:
 		if m.milestoneImport == nil {
-			return 0, 0, 0
+			return total, counts
 		}
 		for _, item := range m.milestoneImport.Items {
-			total++
-			if item.Imported {
-				imported++
-			} else {
-				pending++
-			}
+			count(effectiveImportState(item.ImportState, item.Imported))
 		}
 	}
-	return total, pending, imported
+	return total, counts
 }
 
 func importScope(filters FilterSet) string {
 	values := filters[FilterImported]
+	if len(values) == 2 && containsString(values, string(importItemNew)) && containsString(values, string(importItemUpdateAvailable)) {
+		return "actionable"
+	}
 	if len(values) != 1 {
 		return "all"
 	}
-	switch values[0] {
-	case "new", "imported":
-		return values[0]
-	default:
-		return "all"
-	}
+	return values[0]
 }
 
 func (m Model) renderImportScope(kind importFilterKind, filters FilterSet, width int) string {
-	total, pending, imported := m.importCounts(kind)
+	total, counts := m.importCounts(kind)
 	active := importScope(filters)
 	tabs := []struct {
 		key   string
@@ -72,8 +64,11 @@ func (m Model) renderImportScope(kind importFilterKind, filters FilterSet, width
 		count int
 	}{
 		{key: "all", label: "All", count: total},
-		{key: "new", label: "To import", count: pending},
-		{key: "imported", label: "Imported", count: imported},
+		{key: "actionable", label: "Actionable", count: counts[importItemNew] + counts[importItemUpdateAvailable]},
+		{key: string(importItemNew), label: "New", count: counts[importItemNew]},
+		{key: string(importItemUpdateAvailable), label: "Updates", count: counts[importItemUpdateAvailable]},
+		{key: string(importItemUpToDate), label: "Up to date", count: counts[importItemUpToDate]},
+		{key: string(importItemBlocked), label: "Blocked", count: counts[importItemBlocked]},
 	}
 	parts := make([]string, 0, len(tabs))
 	for _, tab := range tabs {
@@ -114,18 +109,21 @@ func (m Model) renderImportHeader(title, subtitle string, kind importFilterKind,
 	return lines
 }
 
-func (m Model) importStateBadge(imported bool) string {
-	if imported {
-		return m.styles.Closed.Render("IMPORTED")
+func (m Model) importStateBadge(state importItemState) string {
+	switch state {
+	case importItemUpdateAvailable:
+		return m.styles.ActiveTab.Render("UPDATE")
+	case importItemUpToDate:
+		return m.styles.Closed.Render("UP TO DATE")
+	case importItemBlocked:
+		return m.styles.Conflict.Render("BLOCKED")
+	default:
+		return m.styles.Open.Render("NEW")
 	}
-	return m.styles.Open.Render("NEW")
 }
 
-func importStateText(imported bool) string {
-	if imported {
-		return "imported"
-	}
-	return "new"
+func importStateText(state importItemState) string {
+	return importItemStateLabel(state)
 }
 
 func importSelectionMark(selected bool) string {
@@ -150,6 +148,32 @@ func importDate(value time.Time) string {
 		return ""
 	}
 	return value.Local().Format("2006-01-02")
+}
+
+func (m Model) appendImportDiffs(lines []string, diffs []importFieldDiff, blockedReason string, width int) []string {
+	if strings.TrimSpace(blockedReason) != "" {
+		lines = append(lines, "", m.styles.Heading.Render("Blocked"), wrapPlain(blockedReason, max(10, width-2)))
+	}
+	if len(diffs) == 0 {
+		return lines
+	}
+	lines = append(lines, "", m.styles.Heading.Render("Changes from local"))
+	for _, diff := range diffs {
+		local := diff.Local
+		remote := diff.Remote
+		if strings.TrimSpace(local) == "" {
+			local = "(empty)"
+		}
+		if strings.TrimSpace(remote) == "" {
+			remote = "(empty)"
+		}
+		lines = append(lines,
+			m.styles.Chip.Render(diff.Field),
+			m.styles.Muted.Render("  local  "+truncate(local, max(8, width-11))),
+			"  GitLab "+truncate(remote, max(8, width-11)),
+		)
+	}
+	return lines
 }
 
 func (m Model) renderImportSummary(total, matching, selected int, extra string, width int) string {
@@ -189,7 +213,7 @@ func (m Model) renderImportHelp(kind importFilterKind, filterOpen bool, width, h
 			m.styles.Heading.Render("Search and filters"),
 			"  /            search",
 			"  f            edit facets",
-			"  n            toggle only items to import",
+			"  n            toggle actionable items",
 			"  F            clear filters",
 			"",
 			m.styles.Heading.Render("Import"),
@@ -200,6 +224,7 @@ func (m Model) renderImportHelp(kind importFilterKind, filterOpen bool, width, h
 				"  a            select all visible entries",
 				"  enter        import selection or current entry",
 				"  m            load the next page when available",
+				"  g            cycle grouping",
 			)
 			if kind == importFilterEpics {
 				lines = append(lines, "  c            toggle recursive children")
@@ -215,6 +240,71 @@ func (m Model) renderImportHelp(kind importFilterKind, filterOpen bool, width, h
 	return cropLinesFrom(box, 0, height)
 }
 
+func (r *importBatchReport) failedEntries() []workItemImportEntry {
+	if r == nil {
+		return nil
+	}
+	entries := make([]workItemImportEntry, 0)
+	for _, result := range r.Items {
+		if result.Err != nil {
+			entries = append(entries, result.Entry)
+		}
+	}
+	return entries
+}
+
+func (m Model) renderImportBatchReport(width, height int) string {
+	report := m.importReport
+	if report == nil {
+		return ""
+	}
+	succeeded, failed, refreshed := 0, 0, 0
+	for _, result := range report.Items {
+		if result.Err != nil {
+			failed++
+			continue
+		}
+		succeeded++
+		if result.Refreshed {
+			refreshed++
+		}
+	}
+	lines := []string{
+		m.styles.Title.Render("Import report"),
+		m.styles.Muted.Render(fmt.Sprintf("%d succeeded · %d refreshed · %d failed", succeeded, refreshed, failed)),
+		"",
+	}
+	available := max(1, height-len(lines)-3)
+	for index, result := range report.Items {
+		if index >= available {
+			lines = append(lines, m.styles.Muted.Render(fmt.Sprintf("… %d more result(s)", len(report.Items)-index)))
+			break
+		}
+		ref := importWorkItemReference(result.Entry) + result.Entry.IID
+		if result.Err != nil {
+			line := m.styles.Conflict.Render("✗") + " " + ref + "  " + result.Entry.Title
+			lines = append(lines, truncateANSI(line, width), m.styles.Muted.Render("  "+truncate(result.Err.Error(), max(8, width-2))))
+			continue
+		}
+		verb := "imported"
+		if result.Refreshed {
+			verb = "refreshed"
+		}
+		line := m.styles.Open.Render("✓") + " " + ref + "  " + result.Entry.Title
+		meta := verb
+		if result.LocalID != "" {
+			meta += " · local " + result.LocalID
+		}
+		lines = append(lines, truncateANSI(line, width), m.styles.Muted.Render("  "+truncate(meta, max(8, width-2))))
+	}
+	footer := m.styles.FooterKey.Render("Enter/Esc") + " close"
+	if failed > 0 {
+		footer = m.styles.FooterKey.Render("r") + " retry failed   " + footer
+	}
+	lines = append(lines, "", truncateANSI(footer, width))
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
 func (m Model) renderProjectImportDetails(width, height int) string {
 	im := m.projectImport
 	if im == nil || len(im.Visible) == 0 {
@@ -226,7 +316,7 @@ func (m Model) renderProjectImportDetails(width, height int) string {
 		"",
 		detailFieldLine("Name      ", entry.Remote.Name, width, m.styles.Project),
 		detailFieldLine("Path      ", entry.Remote.PathWithNamespace, width, m.styles.Muted),
-		detailFieldLine("Import    ", importStateText(entry.Imported), width, m.styles.Muted),
+		detailFieldLine("Import    ", importStateText(effectiveImportState(entry.ImportState, entry.Imported)), width, m.styles.Muted),
 	}
 	if entry.LocalID != "" {
 		lines = append(lines, detailFieldLine("Local ID  ", entry.LocalID, width, m.styles.Muted))
@@ -237,6 +327,7 @@ func (m Model) renderProjectImportDetails(width, height int) string {
 	if entry.Remote.Description != "" {
 		lines = append(lines, "", m.styles.Heading.Render("Description"), wrapPlain(entry.Remote.Description, max(10, width-2)))
 	}
+	lines = m.appendImportDiffs(lines, entry.Diffs, entry.BlockedReason, width)
 	lines = append(lines, "", m.styles.Muted.Render("d or Esc closes details"))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -257,7 +348,7 @@ func (m Model) renderWorkItemImportDetails(width, height int) string {
 		detailFieldLine("Reference ", ref, width, m.styles.Muted),
 		detailFieldLine("Title     ", entry.Title, width, m.styles.Title),
 		detailFieldLine("State     ", entry.State, width, m.stateTitleStyle(entry.State)),
-		detailFieldLine("Import    ", importStateText(entry.Imported), width, m.styles.Muted),
+		detailFieldLine("Import    ", importStateText(effectiveImportState(entry.ImportState, entry.Imported)), width, m.styles.Muted),
 	}
 	if entry.ProjectPath != "" {
 		lines = append(lines, detailFieldLine("Project   ", entry.ProjectPath, width, m.styles.Project))
@@ -276,6 +367,10 @@ func (m Model) renderWorkItemImportDetails(width, height int) string {
 	if updated := importDate(entry.UpdatedAt); updated != "" {
 		lines = append(lines, detailFieldLine("Updated   ", updated, width, m.styles.Muted))
 	}
+	if len(entry.Labels) > 0 {
+		lines = append(lines, detailFieldLine("Labels    ", strings.Join(entry.Labels, ", "), width, m.styles.Muted))
+	}
+	lines = m.appendImportDiffs(lines, entry.Diffs, entry.BlockedReason, width)
 	lines = append(lines, "", m.styles.Muted.Render("d or Esc closes details"))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -292,7 +387,7 @@ func (m Model) renderMilestoneImportDetails(width, height int) string {
 		detailFieldLine("Reference ", fmt.Sprintf("%%%d", entry.Remote.IID), width, m.styles.Muted),
 		detailFieldLine("Title     ", entry.Remote.Title, width, m.styles.Milestone),
 		detailFieldLine("State     ", entry.Remote.State, width, m.stateTitleStyle(entry.Remote.State)),
-		detailFieldLine("Import    ", importStateText(entry.Imported), width, m.styles.Muted),
+		detailFieldLine("Import    ", importStateText(effectiveImportState(entry.ImportState, entry.Imported)), width, m.styles.Muted),
 	}
 	if entry.LocalID != "" {
 		lines = append(lines, detailFieldLine("Local ID  ", entry.LocalID, width, m.styles.Muted))
@@ -309,6 +404,7 @@ func (m Model) renderMilestoneImportDetails(width, height int) string {
 	if entry.Remote.Description != "" {
 		lines = append(lines, "", m.styles.Heading.Render("Description"), wrapPlain(entry.Remote.Description, max(10, width-2)))
 	}
+	lines = m.appendImportDiffs(lines, entry.Diffs, entry.BlockedReason, width)
 	lines = append(lines, "", m.styles.Muted.Render("d or Esc closes details"))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
