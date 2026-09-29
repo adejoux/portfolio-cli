@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -123,10 +124,108 @@ type filterOption struct {
 }
 
 type filterPanel struct {
-	Draft  FilterSet
-	Modes  FilterModes
-	Facet  int
-	Option int
+	Draft           FilterSet
+	Modes           FilterModes
+	Facet           int
+	Option          int
+	Query           string
+	Searching       bool
+	CachedOptions   []filterOption
+	FilteredOptions []filterOption
+	OptionsReady    bool
+	FilteredQuery   string
+}
+
+func (p *filterPanel) invalidateOptions() {
+	p.CachedOptions = nil
+	p.FilteredOptions = nil
+	p.OptionsReady = false
+	p.FilteredQuery = ""
+}
+
+func (p *filterPanel) resetFacet() {
+	p.Option = 0
+	p.Query = ""
+	p.Searching = false
+	p.invalidateOptions()
+}
+
+func cachedFilterPanelOptions(panel *filterPanel, load func() []filterOption) []filterOption {
+	if !panel.OptionsReady {
+		panel.CachedOptions = load()
+		panel.OptionsReady = true
+		panel.FilteredQuery = "\x00"
+	}
+	query := strings.TrimSpace(panel.Query)
+	if panel.FilteredQuery == query {
+		return panel.FilteredOptions
+	}
+	panel.FilteredQuery = query
+	if query == "" {
+		panel.FilteredOptions = panel.CachedOptions
+		return panel.FilteredOptions
+	}
+	type scoredOption struct {
+		option filterOption
+		score  int
+	}
+	scored := make([]scoredOption, 0, len(panel.CachedOptions))
+	for _, option := range panel.CachedOptions {
+		score, matched := fuzzyScoreFields(query,
+			fuzzyField{Value: option.Label, Weight: 3},
+			fuzzyField{Value: option.Value, Weight: 2},
+			fuzzyField{Value: option.Alias, Weight: 1},
+		)
+		if matched {
+			scored = append(scored, scoredOption{option: option, score: score})
+		}
+	}
+	sort.SliceStable(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
+	panel.FilteredOptions = make([]filterOption, 0, len(scored))
+	for _, result := range scored {
+		panel.FilteredOptions = append(panel.FilteredOptions, result.option)
+	}
+	return panel.FilteredOptions
+}
+
+func handleFilterPanelSearch(panel *filterPanel, msg tea.KeyPressMsg) bool {
+	key := msg.String()
+	if !panel.Searching {
+		if key == "/" {
+			panel.Searching = true
+			panel.Option = 0
+			return true
+		}
+		if key == "esc" && panel.Query != "" {
+			panel.Query = ""
+			panel.Option = 0
+			return true
+		}
+		return false
+	}
+	switch key {
+	case "esc", "enter":
+		panel.Searching = false
+	case "up":
+		panel.Option = max(0, panel.Option-1)
+	case "down":
+		panel.Option++
+	case "backspace":
+		if len(panel.Query) > 0 {
+			_, size := utf8.DecodeLastRuneInString(panel.Query)
+			panel.Query = panel.Query[:len(panel.Query)-size]
+			panel.Option = 0
+		}
+	case "ctrl+u":
+		panel.Query = ""
+		panel.Option = 0
+	default:
+		if text := msg.Key().Text; text != "" {
+			panel.Query += text
+			panel.Option = 0
+		}
+	}
+	return true
 }
 
 func filtersForPage(page Page) []filterDefinition {
@@ -663,7 +762,9 @@ func (m Model) renderFilterPanel(width, height int) string {
 	}
 	panel.Facet = min(max(0, panel.Facet), len(definitions)-1)
 	definition := definitions[panel.Facet]
-	options := m.filterOptions(definition.Key, panel.Draft, panel.Modes)
+	options := cachedFilterPanelOptions(panel, func() []filterOption {
+		return m.filterOptions(definition.Key, panel.Draft, panel.Modes)
+	})
 	if len(options) > 0 {
 		panel.Option = min(max(0, panel.Option), len(options)-1)
 	} else {
@@ -685,6 +786,16 @@ func (m Model) renderFilterPanel(width, height int) string {
 		facets = append(facets, label)
 	}
 	lines = append(lines, truncateANSI(strings.Join(facets, " "), width), "")
+	search := "Search values: /"
+	if panel.Query != "" {
+		search = "Search values: " + panel.Query
+	}
+	if panel.Searching {
+		search += "_"
+		lines = append(lines, m.styles.Search.Render(truncate(search, width)))
+	} else {
+		lines = append(lines, m.styles.Muted.Render(truncate(search, width)))
+	}
 	if supportsFilterMode(definition.Key) {
 		mode := strings.ToUpper(string(filterMode(panel.Modes, definition.Key)))
 		lines = append(lines, m.styles.Muted.Render("Match selected labels: ")+m.styles.ActiveTab.Render(mode)+m.styles.Muted.Render("  [o] change"), "")
@@ -695,7 +806,11 @@ func (m Model) renderFilterPanel(width, height int) string {
 
 	listHeight := max(1, height-len(lines)-3)
 	if len(options) == 0 {
-		lines = append(lines, m.styles.Muted.Render("No values available with the other filters."))
+		message := "No values available with the other filters."
+		if panel.Query != "" {
+			message = "No values match the search."
+		}
+		lines = append(lines, m.styles.Muted.Render(message))
 	} else {
 		start := 0
 		if panel.Option >= listHeight {
@@ -725,7 +840,7 @@ func (m Model) renderFilterPanel(width, height int) string {
 			lines = append(lines, line)
 		}
 	}
-	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("space") + " toggle  "
+	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("/") + " search  " + m.styles.FooterKey.Render("space") + " toggle  "
 	if supportsFilterMode(definition.Key) {
 		footer += m.styles.FooterKey.Render("o") + " any/all  "
 	}
@@ -742,6 +857,15 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	definitions := filtersForPage(m.page)
 	if len(definitions) == 0 {
 		m.filterPanel = nil
+		return m, nil
+	}
+	if handleFilterPanelSearch(panel, msg) {
+		options := cachedFilterPanelOptions(panel, func() []filterOption {
+			definition := definitions[panel.Facet]
+			return m.filterOptions(definition.Key, panel.Draft, panel.Modes)
+		})
+		panel.Option = min(panel.Option, max(0, len(options)-1))
+		m.filterPanel = panel
 		return m, nil
 	}
 	key := msg.String()
@@ -764,12 +888,14 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "h", "left":
 		panel.Facet = (panel.Facet - 1 + len(definitions)) % len(definitions)
-		panel.Option = 0
+		panel.resetFacet()
 	case "l", "right", "tab":
 		panel.Facet = (panel.Facet + 1) % len(definitions)
-		panel.Option = 0
+		panel.resetFacet()
 	case "j", "down":
-		options := m.filterOptions(definitions[panel.Facet].Key, panel.Draft, panel.Modes)
+		options := cachedFilterPanelOptions(panel, func() []filterOption {
+			return m.filterOptions(definitions[panel.Facet].Key, panel.Draft, panel.Modes)
+		})
 		if len(options) > 0 {
 			panel.Option = min(panel.Option+1, len(options)-1)
 		}
@@ -777,7 +903,9 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		panel.Option = max(0, panel.Option-1)
 	case " ", "space":
 		definition := definitions[panel.Facet]
-		options := m.filterOptions(definition.Key, panel.Draft, panel.Modes)
+		options := cachedFilterPanelOptions(panel, func() []filterOption {
+			return m.filterOptions(definition.Key, panel.Draft, panel.Modes)
+		})
 		if panel.Option >= 0 && panel.Option < len(options) {
 			value := options[panel.Option].Value
 			if value == emptyFilterValue && !panel.Draft.Has(definition.Key, value) {
@@ -794,7 +922,11 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				}
 				panel.Draft.Toggle(definition.Key, value)
 			}
-			panel.Option = min(panel.Option, max(0, len(m.filterOptions(definition.Key, panel.Draft, panel.Modes))-1))
+			panel.invalidateOptions()
+			options = cachedFilterPanelOptions(panel, func() []filterOption {
+				return m.filterOptions(definition.Key, panel.Draft, panel.Modes)
+			})
+			panel.Option = min(panel.Option, max(0, len(options)-1))
 		}
 	case "o":
 		key := definitions[panel.Facet].Key
@@ -807,13 +939,16 @@ func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			} else {
 				panel.Modes[key] = FilterMatchAll
 			}
+			panel.invalidateOptions()
 		}
 	case "x":
 		delete(panel.Draft, definitions[panel.Facet].Key)
 		panel.Option = 0
+		panel.invalidateOptions()
 	case "c":
 		panel.Draft = FilterSet{}
 		panel.Option = 0
+		panel.invalidateOptions()
 	}
 	m.filterPanel = panel
 	return m, nil
