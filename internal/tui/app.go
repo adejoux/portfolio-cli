@@ -1591,13 +1591,6 @@ func (m *projectImportModel) rebuild() {
 			return strings.ToLower(a.Remote.Name) < strings.ToLower(b.Remote.Name)
 		})
 	}
-	if m.GroupBy != importGroupNone {
-		sort.SliceStable(m.Visible, func(i, j int) bool {
-			a := workItemImportGroup(m.Items[m.Visible[i]], m.GroupBy)
-			b := workItemImportGroup(m.Items[m.Visible[j]], m.GroupBy)
-			return strings.ToLower(a) < strings.ToLower(b)
-		})
-	}
 	if m.Cursor >= len(m.Visible) {
 		m.Cursor = max(0, len(m.Visible)-1)
 	}
@@ -1820,6 +1813,13 @@ func (m *workItemImportModel) rebuild() {
 				return updatedA.After(updatedB)
 			}
 			return strings.ToLower(a.Title) < strings.ToLower(b.Title)
+		})
+	}
+	if m.GroupBy != "" && m.GroupBy != importGroupNone {
+		sort.SliceStable(m.Visible, func(i, j int) bool {
+			a := workItemImportGroup(m.Items[m.Visible[i]], m.GroupBy)
+			b := workItemImportGroup(m.Items[m.Visible[j]], m.GroupBy)
+			return strings.ToLower(a) < strings.ToLower(b)
 		})
 	}
 	if m.Cursor >= len(m.Visible) {
@@ -2192,7 +2192,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		}
 		end := min(len(im.Visible), start+listHeight)
 		groupCounts := map[string]int{}
-		if im.GroupBy != importGroupNone {
+		if im.GroupBy != "" && im.GroupBy != importGroupNone {
 			for _, index := range im.Visible {
 				groupCounts[workItemImportGroup(im.Items[index], im.GroupBy)]++
 			}
@@ -2200,7 +2200,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		previousGroup := ""
 		for pos := start; pos < end; pos++ {
 			item := im.Items[im.Visible[pos]]
-			if im.GroupBy != importGroupNone {
+			if im.GroupBy != "" && im.GroupBy != importGroupNone {
 				group := workItemImportGroup(item, im.GroupBy)
 				if group != previousGroup {
 					lines = append(lines, m.styles.Heading.Render(importGroupHeading(group, groupCounts[group])))
