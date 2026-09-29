@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/example/portfolio-cli/internal/domain"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
@@ -34,6 +35,30 @@ func TestProjectImportFacetsCombineAndKeepDynamicCounts(t *testing.T) {
 	}
 	if counts["new"] != 1 || counts["up_to_date"] != 1 {
 		t.Fatalf("import-state counts = %#v, want one new and one up-to-date in namespace", counts)
+	}
+}
+
+func TestImportFilterPanelSearchesLabelValues(t *testing.T) {
+	im := &workItemImportModel{
+		Kind: domain.KindIssue,
+		Items: []workItemImportEntry{
+			{Kind: domain.KindIssue, IID: "1", Labels: []string{"squad::payments"}},
+			{Kind: domain.KindIssue, IID: "2", Labels: []string{"squad::identity"}},
+		},
+		Facets: importFilterState{Panel: &filterPanel{Draft: FilterSet{}, Facet: 4}},
+	}
+	m := Model{workItemImport: im}
+	updated, _ := m.handleImportFilterKey(tea.KeyPressMsg{Code: '/'})
+	got := updated.(Model)
+	updated, _ = got.handleImportFilterKey(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	got = updated.(Model)
+	updated, _ = got.handleImportFilterKey(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	got = updated.(Model)
+	options := cachedFilterPanelOptions(got.workItemImport.Facets.Panel, func() []filterOption {
+		return got.importFilterOptions(importFilterIssues, FilterLabel, got.workItemImport.Facets.Panel.Draft)
+	})
+	if len(options) != 1 || options[0].Value != "squad::payments" {
+		t.Fatalf("searched import labels=%#v", options)
 	}
 }
 
