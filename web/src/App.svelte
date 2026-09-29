@@ -71,6 +71,15 @@
   let importLoading = $state(false);
   let importError = $state('');
   let importIncludeImported = $state(false);
+  let importStatusFilter = $state('actionable');
+  let importStateFilter = $state('all');
+  let importGroupBy = $state('none');
+  let importLabelFilter = $state('');
+  let importLabelMode = $state('any');
+  let importExpanded = $state({});
+  let importWithChildren = $state(false);
+  let importLastItems = $state.raw([]);
+  let importLastKind = $state('');
   let importIssues = $state(true);
   let importRefreshIssues = $state(true);
   let importIncludeClosedIssues = $state(false);
@@ -1298,22 +1307,99 @@
     }
   }
 
+  function importItemStatus(item) {
+    if (item.importStatus) return item.importStatus;
+    if (importKind === 'issues' && !item.mapped) return 'blocked';
+    return item.imported ? 'up_to_date' : 'new';
+  }
+
+  function importStatusLabel(status) {
+    return ({
+      new: 'new', update_available: 'update available', up_to_date: 'up to date',
+      blocked: 'blocked', failed: 'failed'
+    })[status] ?? status;
+  }
+
+  function importStatusCounts() {
+    const counts = {new: 0, update_available: 0, up_to_date: 0, blocked: 0};
+    for (const item of importItems) {
+      const status = importItemStatus(item);
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  function importStateOptions() {
+    return [...new Set(importItems.map((item) => String(item.state || '').trim().toLowerCase()).filter(Boolean))].sort();
+  }
+
+  function importRequestedLabels() {
+    return importLabelFilter.split(',').map((value) => value.trim().toLowerCase()).filter(Boolean);
+  }
+
   function importVisibleItems() {
     const query = importSearch.trim().toLowerCase();
-    if (!query) return importItems;
-    return importItems.filter((item) =>
-      [
+    const labels = importRequestedLabels();
+    return importItems.filter((item) => {
+      const status = importItemStatus(item);
+      if (importStatusFilter === 'actionable' && status !== 'new' && status !== 'update_available') return false;
+      if (importStatusFilter !== 'all' && importStatusFilter !== 'actionable' && status !== importStatusFilter) return false;
+      if (importStateFilter !== 'all' && String(item.state || '').toLowerCase() !== importStateFilter) return false;
+      if (labels.length) {
+        const itemLabels = (item.labels ?? []).map((value) => String(value).toLowerCase());
+        const matches = labels.map((label) => itemLabels.includes(label));
+        if (importLabelMode === 'all' ? !matches.every(Boolean) : !matches.some(Boolean)) return false;
+      }
+      if (!query) return true;
+      return [
         item.title, item.name, item.state, item.projectName, item.projectPath,
         item.path, item.pathWithNamespace, item.iid, item.localId,
-        item.startDate, item.dueDate
-      ].filter(Boolean).join(' ').toLowerCase().includes(query)
-    );
+        item.startDate, item.dueDate, ...(item.labels ?? [])
+      ].filter(Boolean).join(' ').toLowerCase().includes(query);
+    }).sort((left, right) => {
+      const rank = {update_available: 0, new: 1, blocked: 2, up_to_date: 3};
+      const statusOrder = (rank[importItemStatus(left)] ?? 9) - (rank[importItemStatus(right)] ?? 9);
+      if (statusOrder) return statusOrder;
+      return String(right.updatedAt || right.lastActivityAt || '').localeCompare(String(left.updatedAt || left.lastActivityAt || ''));
+    });
+  }
+
+  function importLabelGroup(item, namespace) {
+    const labels = item.labels ?? [];
+    if (namespace === 'qap') {
+      const label = labels.find((value) => /^\d{4}-qap\d+(?:::[^:]+)?$/i.test(value));
+      return label ? label.split('::')[0] : 'No QAP';
+    }
+    const prefixes = ['squad::', 'squad:', 'team::', 'team:'];
+    const label = labels.find((value) => prefixes.some((prefix) => value.toLowerCase().startsWith(prefix)));
+    if (!label) return 'No squad';
+    const separator = label.includes('::') ? '::' : ':';
+    return label.split(separator).slice(1).join(separator) || label;
+  }
+
+  function importGroupName(item) {
+    if (importGroupBy === 'project') return item.projectName || item.projectPath || item.pathWithNamespace || 'No project';
+    if (importGroupBy === 'state') return String(item.state || 'Unknown').toUpperCase();
+    if (importGroupBy === 'squad') return importLabelGroup(item, 'squad');
+    if (importGroupBy === 'qap') return importLabelGroup(item, 'qap');
+    return '';
+  }
+
+  function importVisibleGroups() {
+    const visible = importVisibleItems();
+    if (!visible.length) return [];
+    if (importGroupBy === 'none') return [{name: '', items: visible}];
+    const groups = new Map();
+    for (const item of visible) {
+      const name = importGroupName(item);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(item);
+    }
+    return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([name, items]) => ({name, items}));
   }
 
   function importItemEligible(item) {
-    if (importKind === 'issues' && !item.mapped) return false;
-    if (item.imported && !importIncludeImported) return false;
-    return true;
+    return importItemStatus(item) !== 'blocked';
   }
 
   function importIsSelected(item) {
@@ -1345,12 +1431,9 @@
     importSelected = [...next];
   }
 
-  function setImportIncludeImported(enabled) {
-    importIncludeImported = enabled;
-    if (!enabled) {
-      const importedKeys = new Set(importItems.filter((item) => item.imported).map(importItemKey));
-      importSelected = importSelected.filter((key) => !importedKeys.has(key));
-    }
+  function toggleImportExpanded(item) {
+    const key = importItemKey(item);
+    importExpanded = {...importExpanded, [key]: !importExpanded[key]};
   }
 
   async function loadRemoteItems(reset = true) {
@@ -1393,6 +1476,13 @@
     importError = '';
     importSelected = [];
     importIncludeImported = false;
+    importStatusFilter = 'actionable';
+    importStateFilter = 'all';
+    importGroupBy = 'none';
+    importLabelFilter = '';
+    importLabelMode = 'any';
+    importExpanded = {};
+    importWithChildren = false;
     importIssues = true;
     importRefreshIssues = true;
     importIncludeClosedIssues = false;
@@ -1408,38 +1498,46 @@
     if (kind === importKind) return;
     importKind = kind;
     importSelected = [];
+    importExpanded = {};
+    importStatusFilter = 'actionable';
+    importStateFilter = 'all';
+    importGroupBy = kind === 'issues' ? 'project' : 'none';
+    importLabelFilter = '';
     await loadRemoteItems(true);
   }
 
   async function changeImportRemote(remote) {
     importRemote = remote;
     importSelected = [];
+    importExpanded = {};
     await loadRemoteItems(true);
   }
 
-  async function runSelectedImport() {
-    const selectedItems = importItems.filter((item) => importIsSelected(item) && importItemEligible(item));
+  async function runSelectedImport(items = null) {
+    const selectedItems = items ?? importItems.filter((item) => importIsSelected(item) && importItemEligible(item));
     if (!selectedItems.length) return;
     importError = '';
     try {
+      const refreshImported = selectedItems.some((item) => item.imported);
+      importIncludeImported = refreshImported;
       let body;
       if (importKind === 'issues') {
         body = {
           remote: importRemote,
-          update: importIncludeImported,
+          update: refreshImported,
           items: selectedItems.map((item) => ({project: item.projectId, iid: item.iid})),
         };
       } else if (importKind === 'epics') {
         body = {
           remote: importRemote,
-          update: importIncludeImported,
-          withChildren: false,
+          update: refreshImported,
+          withChildren: importWithChildren,
           items: selectedItems.map((item) => ({iid: item.iid})),
         };
       } else if (importKind === 'projects') {
         body = {
           remote: importRemote,
-          update: importIncludeImported,
+          update: refreshImported,
           importIssues,
           refreshIssues: importRefreshIssues,
           includeClosedIssues: importIncludeClosedIssues,
@@ -1448,7 +1546,7 @@
       } else if (importKind === 'milestones') {
         body = {
           remote: importRemote,
-          update: importIncludeImported,
+          update: refreshImported,
           importIssues,
           refreshIssues: importRefreshIssues,
           includeClosedIssues: importIncludeClosedIssues,
@@ -1471,6 +1569,8 @@
         throw new Error(problem.detail || `import HTTP ${response.status}`);
       }
       const operation = await response.json();
+      importLastKind = importKind;
+      importLastItems = [...selectedItems];
       importSelected = [];
       activeOperation = operation;
       panel = 'operation';
@@ -1478,6 +1578,35 @@
     } catch (error) {
       importError = error.message;
     }
+  }
+
+  function importItemMatchesError(item, reference) {
+    const value = String(reference || '').toLowerCase();
+    if (importLastKind === 'issues') {
+      const suffix = `#${item.iid}`.toLowerCase();
+      const projects = [item.projectPath, item.projectId].map((candidate) => String(candidate || '').toLowerCase()).filter(Boolean);
+      return value.endsWith(suffix) && (!projects.length || projects.some((project) => value.includes(project)));
+    }
+    if (importLastKind === 'epics') return value === `&${item.iid}`.toLowerCase();
+    if (importLastKind === 'milestones') return value === `%${item.iid}`.toLowerCase();
+    if (importLastKind === 'projects') {
+      return value === String(item.pathWithNamespace || item.path || '').toLowerCase();
+    }
+    return false;
+  }
+
+  async function retryFailedImport() {
+    const errors = activeOperation?.result?.errors ?? [];
+    const failed = importLastItems.filter((item) => errors.some((error) => importItemMatchesError(item, error.reference)));
+    if (!failed.length || importLastKind !== importKind) return;
+    await runSelectedImport(failed);
+  }
+
+  async function returnToImportInbox() {
+    panel = 'import';
+    activeOperation = null;
+    importSelected = [];
+    await loadRemoteItems(true);
   }
 
   function actionSymbol(action) {
@@ -1650,6 +1779,9 @@
       } else if (activeOperation.status === 'completed') {
         await loadGraph();
         if (currentView === 'milestones' || currentView === 'board') await loadMilestones();
+        if (String(activeOperation.kind || '').startsWith('import.') && importRemote) {
+          await loadRemoteItems(true);
+        }
       }
     } catch (error) {
       panelError = error.message;
@@ -2418,17 +2550,18 @@
         </form>
 
       {:else if panel === 'import'}
+        {@const importCounts = importStatusCounts()}
         <div class="kind">gitlab import</div>
         <h2>Import from GitLab</h2>
 
+        <div class="import-inbox-summary">
+          <button class:active={importStatusFilter === 'new'} onclick={() => (importStatusFilter = 'new')}><b>{importCounts.new}</b><span>New</span></button>
+          <button class:active={importStatusFilter === 'update_available'} onclick={() => (importStatusFilter = 'update_available')}><b>{importCounts.update_available}</b><span>Updates</span></button>
+          <button class:active={importStatusFilter === 'up_to_date'} onclick={() => (importStatusFilter = 'up_to_date')}><b>{importCounts.up_to_date}</b><span>Up to date</span></button>
+          <button class:active={importStatusFilter === 'blocked'} onclick={() => (importStatusFilter = 'blocked')}><b>{importCounts.blocked}</b><span>Blocked</span></button>
+        </div>
+
         <div class="import-controls">
-          <label>Remote
-            <select value={importRemote} onchange={(event) => changeImportRemote(event.currentTarget.value)}>
-              {#each remoteOptions as remote}
-                <option value={remote.name} selected={remote.name === importRemote}>{remote.name}{remote.active ? ' · active' : ''}</option>
-              {/each}
-            </select>
-          </label>
           <div class="kind-tabs">
             <button class:active={importKind === 'issues'} onclick={() => changeImportKind('issues')}>Issues</button>
             <button class:active={importKind === 'epics'} onclick={() => changeImportKind('epics')}>Epics</button>
@@ -2444,18 +2577,63 @@
                   ? 'Issues require a mapped local project before they can be imported.'
                   : 'Epics are imported from the configured GitLab group.'}
           </div>
-          <label>Filter<input bind:value={importSearch} placeholder="title, path, project, IID…"></label>
-          <label class="import-refresh-toggle">
-            <input
-              type="checkbox"
-              checked={importIncludeImported}
-              onchange={(event) => setImportIncludeImported(event.currentTarget.checked)}
-            >
-            <span>
-              <b>Refresh imported</b>
-              <small>Allow selecting items already linked to local Markdown.</small>
-            </span>
-          </label>
+
+          <div class="import-filter-grid">
+            <label>Remote
+              <select value={importRemote} onchange={(event) => changeImportRemote(event.currentTarget.value)}>
+                {#each remoteOptions as remote}
+                  <option value={remote.name} selected={remote.name === importRemote}>{remote.name}{remote.active ? ' · active' : ''}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Import state
+              <select bind:value={importStatusFilter}>
+                <option value="actionable">New + updates</option>
+                <option value="all">All</option>
+                <option value="new">New</option>
+                <option value="update_available">Update available</option>
+                <option value="up_to_date">Up to date</option>
+                <option value="blocked">Blocked</option>
+              </select>
+            </label>
+            <label>GitLab state
+              <select bind:value={importStateFilter}>
+                <option value="all">All</option>
+                {#each importStateOptions() as state}
+                  <option value={state}>{state.toUpperCase()}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Group by
+              <select bind:value={importGroupBy}>
+                <option value="none">None</option>
+                <option value="project">Project</option>
+                <option value="state">GitLab state</option>
+                {#if importKind === 'issues'}
+                  <option value="squad">Squad label</option>
+                  <option value="qap">QAP label</option>
+                {/if}
+              </select>
+            </label>
+          </div>
+          <label>Search<input bind:value={importSearch} placeholder="title, path, project, IID or label…"></label>
+          {#if importKind === 'issues'}
+            <div class="import-label-filter">
+              <label>Labels
+                <input bind:value={importLabelFilter} placeholder="label-a, label-b">
+              </label>
+              <button type="button" onclick={() => (importLabelMode = importLabelMode === 'any' ? 'all' : 'any')}>
+                Match {importLabelMode}
+              </button>
+            </div>
+          {/if}
+
+          {#if importKind === 'epics'}
+            <label class="import-refresh-toggle">
+              <input type="checkbox" bind:checked={importWithChildren}>
+              <span><b>Import children</b><small>Recursively import issues and child epics.</small></span>
+            </label>
+          {/if}
 
           {#if importKind === 'projects' || importKind === 'milestones'}
             <div class="import-recursive-options">
@@ -2488,36 +2666,79 @@
           <button type="button" class="secondary-action" onclick={toggleVisibleImport}>
             {importAllVisibleSelected() ? 'Clear visible' : 'Select visible'}
           </button>
-          <span>{importSelected.length} selected</span>
+          <span>{importVisibleItems().length} shown · {importSelected.length} selected</span>
         </div>
 
         {#if importError}<div class="form-error">{importError}</div>{/if}
 
         <div class="import-list">
-          {#each importVisibleItems() as item (importItemKey(item))}
-            {@const disabled = !importItemEligible(item)}
-            <label class="import-row" class:disabled={disabled}>
-              <input
-                type="checkbox"
-                disabled={disabled}
-                checked={importIsSelected(item)}
-                onchange={() => toggleImportItem(item)}
-              >
-              <span class="import-row-main">
-                <b>{item.title || item.name || item.pathWithNamespace || item.path}</b>
-                <small>
-                  {importKind === 'issues'
-                    ? [item.projectName || item.projectPath || 'Unmapped project', `#${item.iid}`, item.state].filter(Boolean).join(' · ')
-                    : importKind === 'epics'
-                      ? [`&${item.iid}`, item.state].filter(Boolean).join(' · ')
-                      : importKind === 'projects'
-                        ? [item.pathWithNamespace || item.path, item.localId ? `local: ${item.localId}` : ''].filter(Boolean).join(' · ')
-                        : [`%${item.iid}`, item.state, item.dueDate ? `due ${item.dueDate}` : '', item.localId ? `local: ${item.localId}` : ''].filter(Boolean).join(' · ')}
-                </small>
-              </span>
-              {#if item.imported}<span class="import-badge">{importIncludeImported ? 'refresh' : 'imported'}</span>{/if}
-              {#if importKind === 'issues' && !item.mapped}<span class="import-badge warning">unmapped</span>{/if}
-            </label>
+          {#each importVisibleGroups() as group (group.name || 'all')}
+            {#if group.name}<div class="import-group-title"><b>{group.name}</b><span>{group.items.length}</span></div>{/if}
+            {#each group.items as item (importItemKey(item))}
+              {@const disabled = !importItemEligible(item)}
+              {@const itemStatus = importItemStatus(item)}
+              {@const expanded = !!importExpanded[importItemKey(item)]}
+              <div class="import-row-wrap" class:expanded>
+                <div class="import-row" class:disabled={disabled}>
+                  <input
+                    type="checkbox"
+                    disabled={disabled}
+                    checked={importIsSelected(item)}
+                    onchange={() => toggleImportItem(item)}
+                    aria-label={`Select ${item.title || item.name}`}
+                  >
+                  <div class="import-row-main">
+                    <button type="button" class="import-row-toggle" onclick={() => toggleImportExpanded(item)}>
+                      <b>{item.title || item.name || item.pathWithNamespace || item.path}</b>
+                      <small>
+                        {importKind === 'issues'
+                          ? [item.projectName || item.projectPath || 'Unmapped project', `#${item.iid}`, item.state].filter(Boolean).join(' · ')
+                          : importKind === 'epics'
+                            ? [`&${item.iid}`, item.state].filter(Boolean).join(' · ')
+                            : importKind === 'projects'
+                              ? [item.pathWithNamespace || item.path, item.localId ? `local: ${item.localId}` : ''].filter(Boolean).join(' · ')
+                              : [`%${item.iid}`, item.state, item.dueDate ? `due ${item.dueDate}` : '', item.localId ? `local: ${item.localId}` : ''].filter(Boolean).join(' · ')}
+                      </small>
+                    </button>
+                    {#if item.labels?.length}
+                      <span class="import-row-labels">
+                        {#each item.labels.slice(0, 4) as label}
+                          <button type="button" onclick={() => (importLabelFilter = label)}>{label}</button>
+                        {/each}
+                        {#if item.labels.length > 4}<em>+{item.labels.length - 4}</em>{/if}
+                      </span>
+                    {/if}
+                  </div>
+                  <span class="import-badge {itemStatus}">{importStatusLabel(itemStatus)}</span>
+                  <button type="button" class="import-expand" onclick={() => toggleImportExpanded(item)} aria-label="Toggle import details">{expanded ? '⌃' : '⌄'}</button>
+                </div>
+                {#if expanded}
+                  <div class="import-preview">
+                    {#if item.blockedReason}<div class="import-blocked-reason">{item.blockedReason}</div>{/if}
+                    {#if itemStatus === 'new'}
+                      <div class="import-preview-note">This item will be created in the local portfolio.</div>
+                    {:else if itemStatus === 'up_to_date'}
+                      <div class="import-preview-note">No GitLab changes have been detected since the last import.</div>
+                    {/if}
+                    {#if item.diffs?.length}
+                      <div class="import-diff-list">
+                        {#each item.diffs as diff}
+                          <div class="import-diff-row">
+                            <b>{diff.field}</b>
+                            <span><small>LOCAL</small>{diff.local || '∅'}</span>
+                            <span><small>GITLAB</small>{diff.remote || '∅'}</span>
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+                    <div class="import-preview-actions">
+                      {#if item.webUrl}<a href={item.webUrl} target="_blank" rel="noreferrer">Open in GitLab</a>{/if}
+                      {#if item.localId}<span>Local: {item.localId}</span>{/if}
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            {/each}
           {:else}
             <div class="description empty">{importLoading ? 'Loading GitLab items…' : 'No items match the current filter.'}</div>
           {/each}
@@ -2528,7 +2749,7 @@
             <button type="button" class="secondary-action" onclick={() => loadRemoteItems(false)} disabled={importLoading}>Load more</button>
           {/if}
           <button type="button" class="primary-action" onclick={runSelectedImport} disabled={!importSelected.length || importLoading}>
-            {importIncludeImported ? 'Import / refresh' : 'Import'} {importSelected.length || ''}
+            Import / refresh {importSelected.length || ''}
           </button>
         </div>
 
@@ -2890,10 +3111,44 @@
             <div><dt>ID</dt><dd>{activeOperation.id}</dd></div>
             <div><dt>Progress</dt><dd>{activeOperation.progress}/{activeOperation.total || '—'}</dd></div>
           </dl>
+          {#if activeOperation.total}
+            <div class="operation-progress"><i style={`width:${Math.min(100, Math.round((activeOperation.progress / activeOperation.total) * 100))}%`}></i></div>
+          {/if}
           {#if activeOperation.message}<div class="description">{activeOperation.message}</div>{/if}
           {#if activeOperation.error}<div class="description error">{activeOperation.error}</div>{/if}
           {#if activeOperation.result}
-            <pre class="operation-result">{JSON.stringify(activeOperation.result, null, 2)}</pre>
+            {#if String(activeOperation.kind || '').startsWith('import.')}
+              <div class="import-result-summary">
+                <div><b>{activeOperation.result.imported ?? 0}</b><span>Imported</span></div>
+                <div><b>{activeOperation.result.updated ?? 0}</b><span>Updated</span></div>
+                <div><b>{activeOperation.result.skipped ?? 0}</b><span>Skipped</span></div>
+                <div class:error={(activeOperation.result.failed ?? 0) > 0}><b>{activeOperation.result.failed ?? 0}</b><span>Failed</span></div>
+              </div>
+              {#if activeOperation.result.errors?.length}
+                <div class="import-result-list errors">
+                  <div class="import-result-title">Failures</div>
+                  {#each activeOperation.result.errors as error}
+                    <div class="import-result-row"><b>{error.reference}</b><span>{error.error}</span></div>
+                  {/each}
+                </div>
+              {/if}
+              {#if activeOperation.result.items?.length}
+                <details class="import-result-list">
+                  <summary>{activeOperation.result.items.length} processed result(s)</summary>
+                  {#each activeOperation.result.items as result}
+                    <div class="import-result-row"><b>{result.title || result.localId}</b><span>{result.action} · {result.kind}{result.localId ? ` · ${result.localId}` : ''}</span></div>
+                  {/each}
+                </details>
+              {/if}
+              <div class="drawer-actions">
+                <button type="button" class="secondary-action" onclick={returnToImportInbox}>Back to import inbox</button>
+                {#if activeOperation.result.errors?.length && importLastKind === importKind}
+                  <button type="button" class="primary-action" onclick={retryFailedImport}>Retry failures</button>
+                {/if}
+              </div>
+            {:else}
+              <pre class="operation-result">{JSON.stringify(activeOperation.result, null, 2)}</pre>
+            {/if}
           {/if}
         {/if}
       {/if}

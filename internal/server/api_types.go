@@ -190,6 +190,12 @@ type ImportErrorDTO struct {
 	Error     string `json:"error"`
 }
 
+type ImportFieldDiffDTO struct {
+	Field  string `json:"field"`
+	Local  string `json:"local"`
+	Remote string `json:"remote"`
+}
+
 type RemoteDTO struct {
 	Name      string `json:"name"`
 	Type      string `json:"type"`
@@ -204,12 +210,18 @@ type RemoteIssueDTO struct {
 	Title       string    `json:"title"`
 	State       string    `json:"state"`
 	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+	WebURL      string    `json:"webUrl,omitempty"`
+	Labels      []string  `json:"labels,omitempty"`
 	ProjectPath string    `json:"projectPath"`
 	ProjectName string    `json:"projectName,omitempty"`
 	ProjectID   string    `json:"projectId,omitempty"`
 	Mapped      bool      `json:"mapped"`
 	Imported    bool      `json:"imported"`
 	LocalID     string    `json:"localId,omitempty"`
+	ImportStatus string   `json:"importStatus"`
+	BlockedReason string  `json:"blockedReason,omitempty"`
+	Diffs       []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteEpicDTO struct {
@@ -218,8 +230,12 @@ type RemoteEpicDTO struct {
 	Title     string    `json:"title"`
 	State     string    `json:"state"`
 	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	WebURL    string    `json:"webUrl,omitempty"`
 	Imported  bool      `json:"imported"`
 	LocalID   string    `json:"localId,omitempty"`
+	ImportStatus string `json:"importStatus"`
+	Diffs     []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteProjectDTO struct {
@@ -229,8 +245,11 @@ type RemoteProjectDTO struct {
 	PathWithNamespace string `json:"pathWithNamespace"`
 	Description       string `json:"description,omitempty"`
 	WebURL            string `json:"webUrl,omitempty"`
+	LastActivityAt    time.Time `json:"lastActivityAt,omitempty"`
 	Imported          bool   `json:"imported"`
 	LocalID           string `json:"localId,omitempty"`
+	ImportStatus      string `json:"importStatus"`
+	Diffs             []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteMilestoneDTO struct {
@@ -242,8 +261,11 @@ type RemoteMilestoneDTO struct {
 	StartDate   string `json:"startDate,omitempty"`
 	DueDate     string `json:"dueDate,omitempty"`
 	WebURL      string `json:"webUrl,omitempty"`
+	UpdatedAt   string `json:"updatedAt,omitempty"`
 	Imported    bool   `json:"imported"`
 	LocalID     string `json:"localId,omitempty"`
+	ImportStatus string `json:"importStatus"`
+	Diffs       []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteListResponse[T any] struct {

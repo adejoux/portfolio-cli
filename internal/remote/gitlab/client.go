@@ -1425,6 +1425,7 @@ type RecentIssueSummary struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	WebURL      string
+	Labels      []string
 	ProjectPath string
 	ProjectName string
 }
@@ -1461,6 +1462,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 		CreatedAt  time.Time `json:"created_at"`
 		UpdatedAt  time.Time `json:"updated_at"`
 		WebURL     string    `json:"web_url"`
+		Labels     []string  `json:"labels"`
 		References struct {
 			Full string `json:"full"`
 		} `json:"references"`
@@ -1527,6 +1529,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 			CreatedAt:   issue.CreatedAt,
 			UpdatedAt:   issue.UpdatedAt,
 			WebURL:      issue.WebURL,
+			Labels:      append([]string(nil), issue.Labels...),
 			ProjectPath: projectPath,
 			ProjectName: projectName,
 		})

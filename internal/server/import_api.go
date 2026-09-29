@@ -231,13 +231,17 @@ func (s *Server) handleRemoteIssues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	snapshot := s.readModel.Snapshot()
+	syncSnapshot, _ := s.syncStore.Load(remoteName)
 	items := make([]RemoteIssueDTO, 0, len(page.Items))
 	for _, remote := range page.Items {
 		dto := RemoteIssueDTO{
 			ID: remote.ID, IID: remote.IID, Title: remote.Title, State: remote.State,
-			CreatedAt: remote.CreatedAt, ProjectPath: remote.ProjectPath,
+			CreatedAt: remote.CreatedAt, UpdatedAt: remote.UpdatedAt,
+			WebURL: remote.WebURL, Labels: append([]string(nil), remote.Labels...),
+			ProjectPath: remote.ProjectPath,
 			ProjectName: remote.ProjectName,
 		}
+		var local *domain.WorkItem
 		if snapshot.Index != nil {
 			if project := snapshot.Index.ProjectByGitLabPath(remote.ProjectPath); project != nil {
 				dto.Mapped = true
@@ -245,11 +249,20 @@ func (s *Server) handleRemoteIssues(w http.ResponseWriter, r *http.Request) {
 				if project.Name != "" {
 					dto.ProjectName = project.Name
 				}
-				if local := snapshot.Index.ItemByRemoteIID(project.ID, remote.IID, domain.KindIssue); local != nil {
+				if local = snapshot.Index.ItemByRemoteIID(project.ID, remote.IID, domain.KindIssue); local != nil {
 					dto.Imported = true
 					dto.LocalID = local.ID
 				}
 			}
+		}
+		if !dto.Mapped {
+			dto.ImportStatus, dto.BlockedReason = blockedImportState(
+				fmt.Sprintf("Import project %s before importing this issue.", remote.ProjectPath),
+			)
+		} else {
+			dto.ImportStatus, dto.Diffs = workItemImportState(
+				local, syncSnapshot.Items[dto.LocalID], remote.Title, remote.State, remote.UpdatedAt,
+			)
 		}
 		items = append(items, dto)
 	}
@@ -289,18 +302,24 @@ func (s *Server) handleRemoteEpics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	snapshot := s.readModel.Snapshot()
+	syncSnapshot, _ := s.syncStore.Load(remoteName)
 	items := make([]RemoteEpicDTO, 0, len(page.Items))
 	for _, remote := range page.Items {
 		dto := RemoteEpicDTO{
 			ID: remote.ID, IID: remote.IID, Title: remote.Title,
 			State: remote.State, CreatedAt: remote.CreatedAt,
+			UpdatedAt: remote.UpdatedAt, WebURL: remote.WebURL,
 		}
+		var local *domain.WorkItem
 		if snapshot.Index != nil {
-			if local := snapshot.Index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
+			if local = snapshot.Index.ItemByRemoteIID("", remote.IID, domain.KindEpic); local != nil {
 				dto.Imported = true
 				dto.LocalID = local.ID
 			}
 		}
+		dto.ImportStatus, dto.Diffs = workItemImportState(
+			local, syncSnapshot.Items[dto.LocalID], remote.Title, remote.State, remote.UpdatedAt,
+		)
 		items = append(items, dto)
 	}
 
@@ -342,16 +361,20 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request) {
 		dto := RemoteProjectDTO{
 			ID: remote.ID, Name: remote.Name, Path: remote.Path,
 			PathWithNamespace: remote.PathWithNamespace,
-			Description:       remote.Description, WebURL: remote.WebURL,
+			Description: remote.Description, WebURL: remote.WebURL,
+			LastActivityAt: remote.LastActivityAt,
 		}
-		for _, local := range snapshot.Projects {
-			if strings.EqualFold(strings.TrimSpace(local.GitLab.Path), strings.TrimSpace(remote.PathWithNamespace)) &&
-				(strings.TrimSpace(local.GitLab.Remote) == "" || local.GitLab.Remote == remoteName) {
+		var local *domain.Project
+		for _, candidate := range snapshot.Projects {
+			if strings.EqualFold(strings.TrimSpace(candidate.GitLab.Path), strings.TrimSpace(remote.PathWithNamespace)) &&
+				(strings.TrimSpace(candidate.GitLab.Remote) == "" || candidate.GitLab.Remote == remoteName) {
+				local = candidate
 				dto.Imported = true
-				dto.LocalID = local.ID
+				dto.LocalID = candidate.ID
 				break
 			}
 		}
+		dto.ImportStatus, dto.Diffs = projectImportState(local, remote.Name, remote.Description)
 		items = append(items, dto)
 	}
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, RemoteListResponse[RemoteProjectDTO]{
@@ -393,15 +416,21 @@ func (s *Server) handleRemoteMilestones(w http.ResponseWriter, r *http.Request) 
 			ID: remote.ID, IID: remote.IID, Title: remote.Title,
 			Description: remote.Description, State: remote.State,
 			StartDate: remote.StartDate, DueDate: remote.DueDate, WebURL: remote.WebURL,
+			UpdatedAt: remote.UpdatedAt,
 		}
-		for _, local := range snapshot.Milestones {
-			if ref, ok := local.Remotes[remoteName]; ok &&
+		var local *domain.Milestone
+		for _, candidate := range snapshot.Milestones {
+			if ref, ok := candidate.Remotes[remoteName]; ok &&
 				(ref.ID == strconv.Itoa(remote.ID) || ref.IID == strconv.Itoa(remote.IID)) {
+				local = candidate
 				dto.Imported = true
-				dto.LocalID = local.ID
+				dto.LocalID = candidate.ID
 				break
 			}
 		}
+		dto.ImportStatus, dto.Diffs = milestoneImportState(
+			local, remote.Title, remote.State, remote.Description, remote.StartDate, remote.DueDate,
+		)
 		items = append(items, dto)
 	}
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, RemoteListResponse[RemoteMilestoneDTO]{
