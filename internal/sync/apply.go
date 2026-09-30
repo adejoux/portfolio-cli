@@ -314,6 +314,13 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
 					return result, fmt.Errorf("adopt baseline for %s %s: %w", item.Kind, item.ID, err)
 				}
+			} else if remoteItem, ok := remoteItems[item.ID]; ok {
+				// The remote updatedAt may have advanced for unmanaged data such as
+				// comments. Persist the verified remote half of the baseline and clear
+				// any pending incremental candidate.
+				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+					return result, fmt.Errorf("refresh baseline for %s %s: %w", item.Kind, item.ID, err)
+				}
 			}
 			result.Skipped++
 			continue
@@ -525,6 +532,7 @@ func saveProgress(store *Store, remote string, snapshot *Snapshot, item *domain.
 	snapshot.Remote = remote
 	snapshot.RefreshedAt = time.Now().UTC()
 	snapshot.Items[item.ID] = SnapshotItem{ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State, Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: remoteUpdatedAt}
+	delete(snapshot.PendingRemoteChanges, ref.ID)
 	return store.Save(*snapshot)
 }
 
@@ -540,6 +548,7 @@ func saveProgressWithRemote(store *Store, remote string, snapshot *Snapshot, ite
 		Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference,
 		RemoteUpdatedAt: remoteItem.UpdatedAt, RemoteChecksum: RemoteWorkItemChecksum(remoteItem),
 	}
+	delete(snapshot.PendingRemoteChanges, ref.ID)
 	return store.Save(*snapshot)
 }
 

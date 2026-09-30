@@ -69,8 +69,9 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 	if input.Offline {
 		plan, err = portfoliosync.NewPlanner(s.syncStore).Plan(remoteName, items)
 	} else {
-		plan, err = portfoliosync.RemotePlan(
+		plan, err = portfoliosync.RemotePlanWithOptions(
 			r.Context(), s.cfg, remoteName, items, s.syncStore, false, io.Discard,
+			portfoliosync.RemotePlanOptions{Full: input.Full},
 		)
 	}
 	if err != nil {
@@ -87,8 +88,8 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		milestoneChanges = portfoliosync.PlanMilestones(remoteName, snapshot.Milestones, base)
 	} else {
-		milestoneChanges, err = portfoliosync.RemoteMilestonePlan(
-			r.Context(), s.cfg, remoteName, snapshot.Milestones, s.syncStore, false, io.Discard,
+		milestoneChanges, err = portfoliosync.RemoteMilestonePlanWithOptions(
+			r.Context(), s.cfg, remoteName, snapshot.Milestones, s.syncStore, false, io.Discard, plan.FullVerification,
 		)
 		if err != nil {
 			writeProblem(w, http.StatusBadGateway, err.Error())
@@ -97,7 +98,7 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var collectionChanges []portfoliosync.CollectionChange
-	if !input.Offline {
+	if !input.Offline && plan.FullVerification {
 		collectionPlan, collectionErr := portfoliosync.RemoteCollectionPlan(
 			r.Context(), s.cfg, remoteName, items,
 			snapshot.Projects, snapshot.Milestones, s.syncStore,
@@ -107,6 +108,10 @@ func (s *Server) handleSyncPlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		collectionChanges = collectionPlan.Changes
+		if err := s.syncStore.MarkRemoteFullScan(remoteName, plan.ScanStartedAt); err != nil {
+			writeProblem(w, http.StatusInternalServerError, fmt.Sprintf("record full verification: %v", err))
+			return
+		}
 	}
 
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, SyncPlanResponse{

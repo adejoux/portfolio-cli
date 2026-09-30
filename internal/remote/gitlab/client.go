@@ -1691,7 +1691,7 @@ type RecentWorkItemPage struct {
 	EndCursor   string
 }
 
-func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind string, limit int, after string) (RecentWorkItemPage, error) {
+func (c *Client) groupWorkItemsPage(ctx context.Context, operation OperationName, groupPath string, types []string, limit int, after string) (RecentWorkItemPage, error) {
 	groupPath = strings.TrimSpace(groupPath)
 	if groupPath == "" {
 		return RecentWorkItemPage{}, fmt.Errorf("GitLab group path is required")
@@ -1699,9 +1699,15 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	workItemType := strings.ToUpper(strings.TrimSpace(kind))
-	if workItemType != "ISSUE" && workItemType != "EPIC" {
-		return RecentWorkItemPage{}, fmt.Errorf("unsupported recent work item type %q", kind)
+	if len(types) == 0 {
+		return RecentWorkItemPage{}, fmt.Errorf("at least one work item type is required")
+	}
+	for i, itemType := range types {
+		itemType = strings.ToUpper(strings.TrimSpace(itemType))
+		if itemType != "ISSUE" && itemType != "EPIC" {
+			return RecentWorkItemPage{}, fmt.Errorf("unsupported recent work item type %q", types[i])
+		}
+		types[i] = itemType
 	}
 
 	var data struct {
@@ -1735,11 +1741,11 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 	}
 	vars := map[string]any{
 		"groupPath": groupPath,
-		"types":     []string{workItemType},
+		"types":     types,
 		"first":     limit,
 		"after":     afterValue,
 	}
-	if err := c.graphql(ctx, operationDocument(OpRecentGroupWorkItems), vars, &data); err != nil {
+	if err := c.graphql(ctx, operationDocument(operation), vars, &data); err != nil {
 		return RecentWorkItemPage{}, err
 	}
 	if data.Group == nil {
@@ -1754,9 +1760,9 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 	for _, node := range data.Group.WorkItems.Nodes {
 		item := RecentWorkItem{
 			ID: node.ID, IID: node.IID, Title: node.Title, State: node.State,
-			CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt, WebURL: node.WebURL, Type: workItemType,
+			CreatedAt: node.CreatedAt, UpdatedAt: node.UpdatedAt, WebURL: node.WebURL,
 		}
-		if node.WorkItemType != nil && node.WorkItemType.Name != "" {
+		if node.WorkItemType != nil {
 			item.Type = node.WorkItemType.Name
 		}
 		if node.Namespace != nil {
@@ -1765,6 +1771,51 @@ func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind s
 		page.Items = append(page.Items, item)
 	}
 	return page, nil
+}
+
+func (c *Client) RecentGroupWorkItemsPage(ctx context.Context, groupPath, kind string, limit int, after string) (RecentWorkItemPage, error) {
+	workItemType := strings.ToUpper(strings.TrimSpace(kind))
+	if workItemType != "ISSUE" && workItemType != "EPIC" {
+		return RecentWorkItemPage{}, fmt.Errorf("unsupported recent work item type %q", kind)
+	}
+	page, err := c.groupWorkItemsPage(ctx, OpRecentGroupWorkItems, groupPath, []string{workItemType}, limit, after)
+	if err != nil {
+		return RecentWorkItemPage{}, err
+	}
+	for i := range page.Items {
+		if strings.TrimSpace(page.Items[i].Type) == "" {
+			page.Items[i].Type = workItemType
+		}
+	}
+	return page, nil
+}
+
+// UpdatedGroupWorkItemsSince returns issues and epics updated at or after the
+// supplied watermark. GitLab sorts the connection by updatedAt descending, so
+// pagination stops as soon as a page reaches entries older than the watermark.
+func (c *Client) UpdatedGroupWorkItemsSince(ctx context.Context, groupPath string, since time.Time) ([]RecentWorkItem, error) {
+	const pageSize = 100
+	after := ""
+	var items []RecentWorkItem
+	for {
+		page, err := c.groupWorkItemsPage(ctx, OpUpdatedGroupWorkItems, groupPath, []string{"ISSUE", "EPIC"}, pageSize, after)
+		if err != nil {
+			return nil, err
+		}
+		reachedWatermark := false
+		for _, item := range page.Items {
+			if !since.IsZero() && !item.UpdatedAt.IsZero() && item.UpdatedAt.Before(since) {
+				reachedWatermark = true
+				continue
+			}
+			items = append(items, item)
+		}
+		if reachedWatermark || !page.HasNextPage || strings.TrimSpace(page.EndCursor) == "" {
+			break
+		}
+		after = page.EndCursor
+	}
+	return items, nil
 }
 
 func (c *Client) RecentGroupWorkItems(ctx context.Context, groupPath, kind string, limit int) ([]RecentWorkItem, error) {

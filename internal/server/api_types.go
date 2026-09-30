@@ -102,6 +102,7 @@ type PatchMilestoneRequest struct {
 type SyncPlanRequest struct {
 	Remote  string `json:"remote,omitempty"`
 	Offline bool   `json:"offline,omitempty"`
+	Full    bool   `json:"full,omitempty"`
 }
 
 type SyncPlanResponse struct {

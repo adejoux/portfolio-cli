@@ -199,7 +199,36 @@ func (m *Model) beginSyncBatch(request syncBatchRequest) tea.Cmd {
 
 func (m *Model) beginSyncPlan() tea.Cmd {
 	m.syncPlanGeneration++
-	return m.syncPlanCmd(m.syncPlanGeneration)
+	return m.syncPlanCmd(m.syncPlanGeneration, false)
+}
+
+func (m *Model) beginFullSyncPlan() tea.Cmd {
+	m.syncPlanGeneration++
+	return m.syncPlanCmd(m.syncPlanGeneration, true)
+}
+
+func (m *Model) removeAppliedSyncRows(ids []string) {
+	remove := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		remove[id] = true
+		delete(m.syncExecution, id)
+		delete(m.resolutions, id)
+		delete(m.syncSelected, id)
+	}
+	changes := m.syncChanges[:0]
+	for _, change := range m.syncChanges {
+		if !remove[change.ID] {
+			changes = append(changes, change)
+		}
+	}
+	m.syncChanges = changes
+	collections := m.collectionChanges[:0]
+	for _, change := range m.collectionChanges {
+		if !remove[change.ID] {
+			collections = append(collections, change)
+		}
+	}
+	m.collectionChanges = collections
 }
 
 func (m *Model) pruneSyncSelection() {

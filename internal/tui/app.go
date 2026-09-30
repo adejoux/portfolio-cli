@@ -106,6 +106,8 @@ type Model struct {
 	syncExecution       map[string]syncExecutionState
 	syncConfirm         *syncBatchRequest
 	syncReplanAfterLoad bool
+	syncAppliedAfterLoad []string
+	syncResultStatus     string
 	syncPlanGeneration  uint64
 
 	theme            Theme
@@ -338,6 +340,8 @@ type syncPlanMsg struct {
 	changes     []portfoliosync.Change
 	collections []portfoliosync.CollectionChange
 	generation  uint64
+	full        bool
+	candidates  int
 	err         error
 }
 
@@ -483,6 +487,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status, m.err = m.importResultStatus, m.importResultErr
 			m.importResultStatus, m.importResultErr = "", nil
 		}
+		if len(m.syncAppliedAfterLoad) > 0 {
+			m.removeAppliedSyncRows(m.syncAppliedAfterLoad)
+			m.syncAppliedAfterLoad = nil
+			m.switchPage(PageSync)
+			m.rebuildRows()
+			m.pruneSyncSelection()
+			if m.syncResultStatus != "" {
+				m.status = m.syncResultStatus
+				m.syncResultStatus = ""
+			}
+			return m, m.refreshAssigneeNamesCmd()
+		}
 		if m.syncReplanAfterLoad {
 			m.syncReplanAfterLoad = false
 			m.busy = true
@@ -528,7 +544,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncExecution = map[string]syncExecutionState{}
 		m.switchPage(PageSync)
 		m.cursor = 0
-		m.status = fmt.Sprintf("Sync plan: %d changes", countNonNoop(msg.changes)+len(msg.collections))
+		mode := "Incremental sync plan"
+		if msg.full {
+			mode = "Full sync verification"
+		}
+		m.status = fmt.Sprintf("%s: %d changes, %d remote candidate(s)", mode, countNonNoop(msg.changes)+len(msg.collections), msg.candidates)
 		m.err = nil
 		m.rebuildRows()
 		m.pruneSyncSelection()
@@ -566,11 +586,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			delete(m.resolutions, id)
 			delete(m.syncSelected, id)
 		}
-		m.status = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
+		m.syncResultStatus = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
+		m.status = m.syncResultStatus
 		m.err = nil
 		m.busy = true
 		m.diffView = false
-		m.syncReplanAfterLoad = true
+		m.syncReplanAfterLoad = false
+		m.syncAppliedAfterLoad = append([]string(nil), msg.request.RowIDs...)
 		return m, m.loadCmd()
 	case createResultMsg:
 		m.busy = false
@@ -1131,6 +1153,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.loadCmd()
 		}
 	case "R", "shift+r":
+		if m.page == PageSync {
+			if m.remote == "" {
+				m.err = fmt.Errorf("no remote configured")
+				return m, nil
+			}
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			m.busy = true
+			m.syncExecution = map[string]syncExecutionState{}
+			m.status = "Building full sync verification…"
+			return m, m.beginFullSyncPlan()
+		}
 		m.status = "Reloading local files"
 		return m, m.loadCmd()
 	case "u":
@@ -1403,7 +1439,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.syncConfirm = &request
 		m.status = fmt.Sprintf("Review %d ready sync item(s)", request.readyCount())
 	case "?":
-		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter details · Tab board kind · H/L board status · / search · n new · e edit · E description · s plan · S apply · q quit"
+		m.status = "1 portfolio · 2 epics · 3 issues · 4 milestones · 5 projects · 6 sync · 7 board · j/k move · Enter details · Tab board kind · H/L board status · / search · n new · e edit · E description · s incremental plan · R full verification · S apply · q quit"
 	}
 	return m, nil
 }
@@ -4057,7 +4093,7 @@ func (m Model) loadCmd() tea.Cmd {
 	}
 }
 
-func (m Model) syncPlanCmd(generation uint64) tea.Cmd {
+func (m Model) syncPlanCmd(generation uint64, full bool) tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
 	projects := append([]*domain.Project{}, m.projects...)
@@ -4069,20 +4105,26 @@ func (m Model) syncPlanCmd(generation uint64) tea.Cmd {
 	}
 	return func() tea.Msg {
 		ctx := context.Background()
-		plan, err := portfoliosync.RemotePlan(ctx, cfg, remote, items, store, debug, debugOut)
+		plan, err := portfoliosync.RemotePlanWithOptions(ctx, cfg, remote, items, store, debug, debugOut, portfoliosync.RemotePlanOptions{Full: full})
 		if err != nil {
 			return syncPlanMsg{generation: generation, err: err}
 		}
-		mchanges, err := portfoliosync.RemoteMilestonePlan(ctx, cfg, remote, milestones, store, debug, debugOut)
+		mchanges, err := portfoliosync.RemoteMilestonePlanWithOptions(ctx, cfg, remote, milestones, store, debug, debugOut, plan.FullVerification)
 		if err != nil {
 			return syncPlanMsg{generation: generation, err: err}
 		}
-		collectionPlan, err := portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
-		if err != nil {
-			return syncPlanMsg{generation: generation, err: err}
+		var collectionPlan portfoliosync.CollectionPlan
+		if plan.FullVerification {
+			collectionPlan, err = portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
+			if err != nil {
+				return syncPlanMsg{generation: generation, err: err}
+			}
+			if err := store.MarkRemoteFullScan(remote, plan.ScanStartedAt); err != nil {
+				return syncPlanMsg{generation: generation, err: err}
+			}
 		}
 		changes := append(mchanges, plan.Changes...)
-		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes, generation: generation}
+		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes, generation: generation, full: plan.FullVerification, candidates: plan.RemoteCandidates}
 	}
 }
 
