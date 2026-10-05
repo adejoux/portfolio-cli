@@ -858,7 +858,10 @@ func buildWorkItemUpdateInput(remoteID string, in UpdateInput) map[string]any {
 	if in.Description != nil {
 		input["descriptionWidget"] = map[string]any{"description": *in.Description}
 	}
-	if in.StateEvent != "" {
+	// GitLab rejects updates that combine stateEvent and statusWidget. A custom
+	// status already carries the lifecycle category that determines open/closed,
+	// so prefer it when both local fields changed during the same sync.
+	if in.StateEvent != "" && (in.StatusID == nil || strings.TrimSpace(*in.StatusID) == "") {
 		input["stateEvent"] = in.StateEvent
 	}
 	if in.ParentID != nil {
