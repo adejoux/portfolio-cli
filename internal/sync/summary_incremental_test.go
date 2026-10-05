@@ -24,3 +24,20 @@ func TestRemoteSummaryNewerTimestampNeedsDetails(t *testing.T) {
 		t.Fatal("newer updatedAt must require detail fetch")
 	}
 }
+
+func TestRemotePlanUsesIncrementalFeedBetweenFullVerifications(t *testing.T) {
+	now := time.Date(2026, time.September, 30, 8, 0, 0, 0, time.UTC)
+	snapshot := Snapshot{
+		RemoteScanAt:     now.Add(-time.Hour),
+		RemoteFullScanAt: now.Add(-time.Hour),
+	}
+	if remoteFullVerificationDue(snapshot, now, false) {
+		t.Fatal("recent full verification should keep the next plan incremental")
+	}
+	if !remoteFullVerificationDue(snapshot, now.Add(24*time.Hour), false) {
+		t.Fatal("a daily safety verification should become due")
+	}
+	if !remoteFullVerificationDue(snapshot, now, true) {
+		t.Fatal("explicit full verification must override the interval")
+	}
+}

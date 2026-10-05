@@ -198,9 +198,50 @@ func remoteSummaryMayHaveChanged(previous SnapshotItem, summary gitlabremote.Wor
 	return summary.UpdatedAt.After(previous.RemoteUpdatedAt)
 }
 
+const (
+	remoteScanOverlap        = 2 * time.Minute
+	fullVerificationInterval = 24 * time.Hour
+)
+
+type RemotePlanOptions struct {
+	Full bool
+	Now  func() time.Time
+}
+
+func (o RemotePlanOptions) now() time.Time {
+	if o.Now != nil {
+		return o.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func remoteFullVerificationDue(snapshot Snapshot, now time.Time, forced bool) bool {
+	return forced || snapshot.RemoteScanAt.IsZero() || snapshot.RemoteFullScanAt.IsZero() || now.Sub(snapshot.RemoteFullScanAt) >= fullVerificationInterval
+}
+
+func workItemSummaryFromRecent(item gitlabremote.RecentWorkItem) gitlabremote.WorkItem {
+	kind := domain.KindIssue
+	if strings.EqualFold(strings.TrimSpace(item.Type), "epic") {
+		kind = domain.KindEpic
+	}
+	return gitlabremote.WorkItem{
+		ID: item.ID, IID: item.IID, Kind: kind, Title: item.Title,
+		State: item.State, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
+		WebURL: item.WebURL, NamespacePath: item.NamespacePath,
+	}
+}
+
 // RemotePlan compares the last synchronization baseline with both the local
 // Markdown state and the current GitLab state.
 func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items []*domain.WorkItem, store *Store, debug bool, debugOut io.Writer) (Plan, error) {
+	return RemotePlanWithOptions(ctx, cfg, remoteName, items, store, debug, debugOut, RemotePlanOptions{})
+}
+
+// RemotePlanWithOptions builds an incremental plan by default. A cheap
+// updatedAt-ordered group feed discovers remote candidates since the last
+// successful scan; full summary verification is reserved for the first run,
+// an explicit request, or the periodic safety interval.
+func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName string, items []*domain.WorkItem, store *Store, debug bool, debugOut io.Writer, opts RemotePlanOptions) (Plan, error) {
 	localPlan, err := NewPlanner(store).Plan(remoteName, items)
 	if err != nil {
 		return Plan{}, err
@@ -224,23 +265,86 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		return Plan{}, err
 	}
 	index := NewPortfolioIndex(items, milestones, nil, remoteName)
+	scanStartedAt := opts.now()
+	fullVerification := remoteFullVerificationDue(snapshot, scanStartedAt, opts.Full)
+	localPlan.FullVerification = fullVerification
+	localPlan.ScanStartedAt = scanStartedAt
 
 	remoteIDs := make([]string, 0, len(items))
+	localIDByRemoteID := make(map[string]string, len(items))
 	for _, item := range items {
 		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
 			remoteIDs = append(remoteIDs, ref.ID)
+			localIDByRemoteID[ref.ID] = item.ID
 		}
 	}
 
-	// Phase 1: cheap summary read for every linked work item. This is enough to
-	// prove most items unchanged without loading description/labels/hierarchy.
-	summaries, err := client.GetManySummary(ctx, remoteIDs)
-	if err != nil {
-		return Plan{}, fmt.Errorf("summary batch: %w", err)
+	summaries := map[string]gitlabremote.WorkItem{}
+	remoteCandidates := map[string]bool{}
+	missingRemote := make(map[string]bool)
+	if fullVerification {
+		// The periodic safety pass catches deletions, moves and timestamp gaps.
+		summaries, err = client.GetManySummary(ctx, remoteIDs)
+		if err != nil {
+			return Plan{}, fmt.Errorf("summary batch: %w", err)
+		}
+		for remoteID, localID := range localIDByRemoteID {
+			summary, ok := summaries[remoteID]
+			if !ok {
+				missingRemote[localID] = true
+				continue
+			}
+			previous, known := snapshot.Items[localID]
+			if !known || remoteSummaryMayHaveChanged(previous, summary) {
+				remoteCandidates[localID] = true
+			}
+		}
+	} else {
+		cutoff := snapshot.RemoteScanAt.Add(-remoteScanOverlap)
+		updated, updatedErr := client.UpdatedGroupWorkItemsSince(ctx, remoteCfg.GroupPath, cutoff)
+		if updatedErr != nil {
+			// Compatibility fallback for GitLab installations whose schema does
+			// not expose UPDATED_DESC yet. Correctness wins over performance.
+			fullVerification = true
+			localPlan.FullVerification = true
+			summaries, err = client.GetManySummary(ctx, remoteIDs)
+			if err != nil {
+				return Plan{}, fmt.Errorf("incremental discovery: %v; summary fallback: %w", updatedErr, err)
+			}
+			for remoteID, localID := range localIDByRemoteID {
+				summary, ok := summaries[remoteID]
+				if !ok {
+					missingRemote[localID] = true
+					continue
+				}
+				previous, known := snapshot.Items[localID]
+				if !known || remoteSummaryMayHaveChanged(previous, summary) {
+					remoteCandidates[localID] = true
+				}
+			}
+		} else {
+			for _, recent := range updated {
+				localID, linked := localIDByRemoteID[recent.ID]
+				if !linked {
+					continue
+				}
+				summary := workItemSummaryFromRecent(recent)
+				summaries[recent.ID] = summary
+				previous, known := snapshot.Items[localID]
+				if !known || remoteSummaryMayHaveChanged(previous, summary) {
+					remoteCandidates[localID] = true
+				}
+			}
+		}
 	}
+	for remoteID := range snapshot.PendingRemoteChanges {
+		if localID, linked := localIDByRemoteID[remoteID]; linked {
+			remoteCandidates[localID] = true
+		}
+	}
+	localPlan.RemoteCandidates = len(remoteCandidates)
 
 	needsDetails := make(map[string]bool)
-	missingRemote := make(map[string]bool)
 	detailIDs := make([]string, 0)
 	for _, change := range localPlan.Changes {
 		item := index.Item(change.ID)
@@ -251,15 +355,12 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		if !linked || strings.TrimSpace(ref.ID) == "" {
 			continue
 		}
-		summary, ok := summaries[ref.ID]
-		if !ok {
-			missingRemote[item.ID] = true
+		if missingRemote[item.ID] {
 			continue
 		}
 		prev, known := snapshot.Items[item.ID]
 		localChanged := !known || prev.Checksum != Checksum(item)
-		remoteMayHaveChanged := !known || remoteSummaryMayHaveChanged(prev, summary)
-		if localChanged || remoteMayHaveChanged {
+		if localChanged || remoteCandidates[item.ID] {
 			needsDetails[item.ID] = true
 			detailIDs = append(detailIDs, ref.ID)
 		}
@@ -335,13 +436,38 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 		case ActionNoop:
 			c.Fields = nil
 		}
+
+		remoteHasChanged := !known || remoteChanged(prev, RemoteWorkItemChecksum(remoteItem), remoteItem.UpdatedAt)
+		if remoteHasChanged && (c.Action == ActionPull || c.Action == ActionConflict) {
+			snapshot.PendingRemoteChanges[ref.ID] = remoteItem.UpdatedAt
+		} else if known {
+			// updatedAt can advance for comments or other unmanaged GitLab data.
+			// Advancing only the remote half of the baseline prevents repeatedly
+			// loading full widgets while preserving any unsynchronized local edit.
+			prev.RemoteUpdatedAt = remoteItem.UpdatedAt
+			prev.RemoteChecksum = RemoteWorkItemChecksum(remoteItem)
+			snapshot.Items[item.ID] = prev
+			delete(snapshot.PendingRemoteChanges, ref.ID)
+		}
 	}
 
+	snapshot.Remote = remoteName
+	snapshot.RemoteScanAt = scanStartedAt
+	if err := store.Save(snapshot); err != nil {
+		return Plan{}, fmt.Errorf("save incremental sync cursor: %w", err)
+	}
 	localPlan.Offline = false
 	return localPlan, nil
 }
 
 func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName string, milestones []*domain.Milestone, store *Store, debug bool, debugOut io.Writer) ([]Change, error) {
+	return RemoteMilestonePlanWithOptions(ctx, cfg, remoteName, milestones, store, debug, debugOut, true)
+}
+
+// RemoteMilestonePlanWithOptions avoids remote reads for unchanged milestones
+// during incremental plans. Remote-only milestone changes are covered by the
+// periodic or explicitly requested full verification.
+func RemoteMilestonePlanWithOptions(ctx context.Context, cfg config.Config, remoteName string, milestones []*domain.Milestone, store *Store, debug bool, debugOut io.Writer, fullVerification bool) ([]Change, error) {
 	snapshot, err := store.Load(remoteName)
 	if err != nil {
 		return nil, err
@@ -367,6 +493,13 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 		if !linked || ref.ID == "" {
 			continue
 		}
+		prev, known := snapshot.Items[m.ID]
+		localChanged := !known || prev.Checksum != ChecksumMilestone(m)
+		if !fullVerification && !localChanged {
+			c.Action = ActionNoop
+			c.Fields = nil
+			continue
+		}
 		rm, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID)
 		if err != nil {
 			if isGitLabNotFound(err) {
@@ -381,7 +514,6 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 		c.Local = &localState
 		c.RemoteState = &remoteState
 		c.Diffs = DiffStates(localState, remoteState, domain.KindMilestone)
-		prev, known := snapshot.Items[m.ID]
 		if !known {
 			c.Action = ActionConflict
 			c.Fields = diffFieldNames(c.Diffs)
@@ -390,7 +522,7 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 			}
 			continue
 		}
-		localChanged := prev.Checksum != ChecksumMilestone(m)
+		localChanged = prev.Checksum != ChecksumMilestone(m)
 		updatedAt, _ := time.Parse(time.RFC3339, rm.UpdatedAt)
 		remoteHasChanged := remoteChanged(prev, RemoteMilestoneChecksum(rm), updatedAt)
 		switch {

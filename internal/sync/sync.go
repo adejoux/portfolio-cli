@@ -64,10 +64,13 @@ type Change struct {
 }
 
 type Plan struct {
-	GeneratedAt time.Time  `json:"generatedAt"`
-	Offline     bool       `json:"offline"`
-	BaseTime    *time.Time `json:"baseTime,omitempty"`
-	Changes     []Change   `json:"changes"`
+	GeneratedAt      time.Time  `json:"generatedAt"`
+	Offline          bool       `json:"offline"`
+	BaseTime         *time.Time `json:"baseTime,omitempty"`
+	FullVerification bool       `json:"fullVerification,omitempty"`
+	RemoteCandidates int        `json:"remoteCandidates,omitempty"`
+	ScanStartedAt    time.Time  `json:"scanStartedAt,omitempty"`
+	Changes          []Change   `json:"changes"`
 }
 
 func (p Plan) HasChanges() bool {
@@ -92,10 +95,13 @@ type SnapshotItem struct {
 }
 
 type Snapshot struct {
-	Remote      string                        `json:"remote"`
-	RefreshedAt time.Time                     `json:"refreshed_at"`
-	Items       map[string]SnapshotItem       `json:"items"`
-	Collections map[string]CollectionSnapshot `json:"collections,omitempty"`
+	Remote               string                        `json:"remote"`
+	RefreshedAt          time.Time                     `json:"refreshed_at"`
+	RemoteScanAt         time.Time                     `json:"remote_scan_at,omitempty"`
+	RemoteFullScanAt     time.Time                     `json:"remote_full_scan_at,omitempty"`
+	PendingRemoteChanges map[string]time.Time           `json:"pending_remote_changes,omitempty"`
+	Items                map[string]SnapshotItem       `json:"items"`
+	Collections          map[string]CollectionSnapshot `json:"collections,omitempty"`
 }
 
 type Store struct {
@@ -115,9 +121,10 @@ func (s *Store) Load(remote string) (Snapshot, error) {
 	b, err := os.ReadFile(s.path(remote))
 	if errors.Is(err, os.ErrNotExist) {
 		return Snapshot{
-			Remote:      remote,
-			Items:       map[string]SnapshotItem{},
-			Collections: map[string]CollectionSnapshot{},
+			Remote:               remote,
+			Items:                map[string]SnapshotItem{},
+			Collections:          map[string]CollectionSnapshot{},
+			PendingRemoteChanges: map[string]time.Time{},
 		}, nil
 	}
 	if err != nil {
@@ -133,7 +140,23 @@ func (s *Store) Load(remote string) (Snapshot, error) {
 	if snapshot.Collections == nil {
 		snapshot.Collections = map[string]CollectionSnapshot{}
 	}
+	if snapshot.PendingRemoteChanges == nil {
+		snapshot.PendingRemoteChanges = map[string]time.Time{}
+	}
 	return snapshot, nil
+}
+
+// MarkRemoteFullScan records a completed end-to-end verification. Callers do
+// this only after work items, milestones and tracked collections all planned
+// successfully, so a failed later phase cannot suppress the next verification.
+func (s *Store) MarkRemoteFullScan(remote string, at time.Time) error {
+	snapshot, err := s.Load(remote)
+	if err != nil {
+		return err
+	}
+	snapshot.Remote = remote
+	snapshot.RemoteFullScanAt = at.UTC()
+	return s.Save(snapshot)
 }
 
 func (s *Store) Save(snapshot Snapshot) error {
@@ -188,6 +211,7 @@ func (s *Store) RecordImportedWorkItem(remoteName string, item *domain.WorkItem,
 		RemoteUpdatedAt: remoteItem.UpdatedAt,
 		RemoteChecksum:  RemoteWorkItemChecksum(remoteItem),
 	}
+	delete(snapshot.PendingRemoteChanges, ref.ID)
 	return s.Save(snapshot)
 }
 
@@ -331,7 +355,7 @@ func Checksum(item *domain.WorkItem) string {
 }
 
 func SnapshotFromItems(remote string, items []*domain.WorkItem) Snapshot {
-	snapshot := Snapshot{Remote: remote, RefreshedAt: time.Now().UTC(), Items: map[string]SnapshotItem{}}
+	snapshot := Snapshot{Remote: remote, RefreshedAt: time.Now().UTC(), Items: map[string]SnapshotItem{}, PendingRemoteChanges: map[string]time.Time{}}
 	for _, item := range items {
 		ref, ok := item.Remotes[remote]
 		if !ok {

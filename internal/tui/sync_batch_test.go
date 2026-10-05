@@ -130,7 +130,7 @@ func TestGlobalSyncFailureStillMarksWholeBatch(t *testing.T) {
 	}
 }
 
-func TestSuccessfulSyncKeepsResultVisibleAndSchedulesSequentialRefresh(t *testing.T) {
+func TestSuccessfulSyncKeepsResultVisibleAndSchedulesLocalRefreshOnly(t *testing.T) {
 	m := Model{
 		busy:          true,
 		diffView:      true,
@@ -145,8 +145,11 @@ func TestSuccessfulSyncKeepsResultVisibleAndSchedulesSequentialRefresh(t *testin
 	if cmd == nil {
 		t.Fatal("successful sync should schedule a local reload")
 	}
-	if !got.syncReplanAfterLoad {
-		t.Fatal("sync plan should be deferred until after the local reload")
+	if got.syncReplanAfterLoad {
+		t.Fatal("a successful targeted sync must not schedule a global remote replan")
+	}
+	if len(got.syncAppliedAfterLoad) != 1 || got.syncAppliedAfterLoad[0] != "issue-1" {
+		t.Fatalf("applied rows=%v, want issue-1", got.syncAppliedAfterLoad)
 	}
 	if state := got.syncExecution["issue-1"].Status; state != syncExecutionSynced {
 		t.Fatalf("execution status = %q, want %q", state, syncExecutionSynced)
@@ -156,6 +159,32 @@ func TestSuccessfulSyncKeepsResultVisibleAndSchedulesSequentialRefresh(t *testin
 	}
 	if got.diffView {
 		t.Fatal("diff view should close after applying")
+	}
+}
+
+func TestRemoveAppliedSyncRowsPreservesUnrelatedPlanEntries(t *testing.T) {
+	m := Model{
+		syncChanges: []portfoliosync.Change{
+			{ID: "issue-1", Action: portfoliosync.ActionUpdate},
+			{ID: "issue-2", Action: portfoliosync.ActionPull},
+		},
+		collectionChanges: []portfoliosync.CollectionChange{
+			{ID: "collection-1", Action: portfoliosync.CollectionImport},
+		},
+		syncSelected:  map[string]bool{"issue-1": true, "issue-2": true},
+		resolutions:   map[string]portfoliosync.ConflictPolicy{},
+		syncExecution: map[string]syncExecutionState{"issue-1": {Status: syncExecutionSynced}},
+	}
+
+	m.removeAppliedSyncRows([]string{"issue-1", "collection-1"})
+	if len(m.syncChanges) != 1 || m.syncChanges[0].ID != "issue-2" {
+		t.Fatalf("work item changes=%#v, want only issue-2", m.syncChanges)
+	}
+	if len(m.collectionChanges) != 0 {
+		t.Fatalf("collection changes=%#v, want none", m.collectionChanges)
+	}
+	if m.syncSelected["issue-1"] || !m.syncSelected["issue-2"] {
+		t.Fatalf("selection=%v", m.syncSelected)
 	}
 }
 

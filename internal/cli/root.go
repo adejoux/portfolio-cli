@@ -1276,6 +1276,7 @@ func newSyncCmd() *cobra.Command {
 	c.PersistentFlags().BoolVar(&debugGraphQL, "debug-graphql", false, "print GitLab GraphQL queries, variables and responses (token is never printed)")
 
 	var offlinePlan bool
+	var fullPlan bool
 	planCmd := &cobra.Command{
 		Use:   "plan",
 		Short: "Build a three-way synchronization plan against GitLab",
@@ -1297,7 +1298,7 @@ func newSyncCmd() *cobra.Command {
 			if offlinePlan {
 				plan, err = portfoliosync.NewPlanner(store).Plan(remoteName, items)
 			} else {
-				plan, err = portfoliosync.RemotePlan(cmd.Context(), cfg, remoteName, items, store, debugGraphQL, cmd.ErrOrStderr())
+				plan, err = portfoliosync.RemotePlanWithOptions(cmd.Context(), cfg, remoteName, items, store, debugGraphQL, cmd.ErrOrStderr(), portfoliosync.RemotePlanOptions{Full: fullPlan})
 			}
 			if err != nil {
 				return err
@@ -1318,22 +1319,27 @@ func newSyncCmd() *cobra.Command {
 			if offlinePlan {
 				milestoneChanges = portfoliosync.PlanMilestones(remoteName, milestones, snapshot)
 			} else {
-				milestoneChanges, err = portfoliosync.RemoteMilestonePlan(cmd.Context(), cfg, remoteName, milestones, store, debugGraphQL, cmd.ErrOrStderr())
+				milestoneChanges, err = portfoliosync.RemoteMilestonePlanWithOptions(cmd.Context(), cfg, remoteName, milestones, store, debugGraphQL, cmd.ErrOrStderr(), plan.FullVerification)
 				if err != nil {
 					return err
 				}
 			}
 			var collectionPlan portfoliosync.CollectionPlan
-			if !offlinePlan {
+			if !offlinePlan && plan.FullVerification {
 				collectionPlan, err = portfoliosync.RemoteCollectionPlan(cmd.Context(), cfg, remoteName, items, projects, milestones, store)
 				if err != nil {
 					return err
 				}
+				if err := store.MarkRemoteFullScan(remoteName, plan.ScanStartedAt); err != nil {
+					return fmt.Errorf("record full verification: %w", err)
+				}
 			}
 			if offlinePlan {
 				fmt.Printf("OFFLINE PLAN for %s\n", remoteName)
+			} else if plan.FullVerification {
+				fmt.Printf("FULL SYNC VERIFICATION for %s\n", remoteName)
 			} else {
-				fmt.Printf("SYNC PLAN for %s\n", remoteName)
+				fmt.Printf("INCREMENTAL SYNC PLAN for %s (%d remote candidates)\n", remoteName, plan.RemoteCandidates)
 			}
 			if plan.BaseTime == nil {
 				fmt.Println("Base snapshot: none")
@@ -1382,6 +1388,7 @@ func newSyncCmd() *cobra.Command {
 		},
 	}
 	planCmd.Flags().BoolVar(&offlinePlan, "offline", false, "do not contact GitLab; compare only local files with the last snapshot")
+	planCmd.Flags().BoolVar(&fullPlan, "full", false, "verify every linked item, milestone, and tracked collection")
 	c.AddCommand(planCmd)
 
 	var forceApply bool

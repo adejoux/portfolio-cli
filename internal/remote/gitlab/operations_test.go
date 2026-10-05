@@ -23,6 +23,7 @@ func TestGraphQLOperationRegistryCoversRuntimeOperations(t *testing.T) {
 		OpUpdateWorkItem,
 		OpAllowedStatuses,
 		OpRecentGroupWorkItems,
+		OpUpdatedGroupWorkItems,
 		OpStatusInputSchema,
 		OpWorkItemsBatchSummary,
 		OpWorkItemsBatchDetails,
