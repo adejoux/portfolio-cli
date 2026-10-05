@@ -488,6 +488,15 @@ func isBatchLimitError(err error) bool {
 		(strings.Contains(msg, "exceed") || strings.Contains(msg, "maximum") || strings.Contains(msg, "max complexity") || strings.Contains(msg, "limit"))
 }
 
+func isMissingWorkItemError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "resource that you are attempting to access does not exist") ||
+		strings.Contains(msg, "work item does not exist")
+}
+
 func uniqueWorkItemIDs(ids []string) []string {
 	unique := make([]string, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
@@ -514,7 +523,7 @@ func (c *Client) getManyWithFields(ctx context.Context, ids []string, fields str
 		query, variables := buildWorkItemBatchQuery(chunk, fields)
 		var raw map[string]json.RawMessage
 		if err := c.graphql(ctx, query, variables, &raw); err != nil {
-			if isBatchLimitError(err) && len(chunk) > 1 {
+			if (isBatchLimitError(err) || isMissingWorkItemError(err)) && len(chunk) > 1 {
 				mid := len(chunk) / 2
 				left, leftErr := fetch(chunk[:mid])
 				if leftErr != nil {
@@ -528,6 +537,12 @@ func (c *Client) getManyWithFields(ctx context.Context, ids []string, fields str
 					left[id] = item
 				}
 				return left, nil
+			}
+			if isMissingWorkItemError(err) && len(chunk) == 1 {
+				// GitLab reports a missing or inaccessible aliased work item as a
+				// top-level GraphQL error. Treat the isolated item like a null result
+				// so callers can mark only its local counterpart as blocked.
+				return map[string]WorkItem{}, nil
 			}
 			return nil, fmt.Errorf("batch read GitLab work items (%d items, %d-byte query): %w", len(chunk), len(query), err)
 		}

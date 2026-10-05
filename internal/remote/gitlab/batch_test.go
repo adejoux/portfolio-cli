@@ -92,6 +92,65 @@ func TestGetManySplitsOn422QueryTooLarge(t *testing.T) {
 	}
 }
 
+func TestGetManyIsolatesMissingWorkItem(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		var req gqlRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(req.Query, "$id1") {
+			_, _ = w.Write([]byte(`{"data":{"w0":null,"w1":null},"errors":[{"message":"The resource that you are attempting to access does not exist or you don't have permission to perform this action"}]}`))
+			return
+		}
+		variables, ok := req.Variables.(map[string]any)
+		if !ok {
+			t.Fatalf("unexpected variables type %T", req.Variables)
+		}
+		if variables["id0"] == "gid://gitlab/WorkItem/2" {
+			_, _ = w.Write([]byte(`{"data":{"w0":null},"errors":[{"message":"The resource that you are attempting to access does not exist or you don't have permission to perform this action"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"w0":{"id":"gid://gitlab/WorkItem/1","iid":"1","title":"One","state":"OPEN","workItemType":{"name":"Issue"},"widgets":[]}}}`))
+	}))
+	defer server.Close()
+
+	client, _ := NewWithHTTP(server.URL, "token", server.Client())
+	items, err := client.GetMany(context.Background(), []string{
+		"gid://gitlab/WorkItem/1",
+		"gid://gitlab/WorkItem/2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("calls=%d, want initial batch plus two isolated reads", calls)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items=%d, want only the accessible item", len(items))
+	}
+	if _, ok := items["gid://gitlab/WorkItem/1"]; !ok {
+		t.Fatal("accessible work item was not returned")
+	}
+}
+
+func TestGetManyKeepsUnrelatedGraphQLError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"w0":null},"errors":[{"message":"request is not authorized"}]}`))
+	}))
+	defer server.Close()
+
+	client, _ := NewWithHTTP(server.URL, "token", server.Client())
+	_, err := client.GetMany(context.Background(), []string{"gid://gitlab/WorkItem/1"})
+	if err == nil || !strings.Contains(err.Error(), "request is not authorized") {
+		t.Fatalf("expected unrelated GraphQL error, got %v", err)
+	}
+}
+
 func TestWorkItemBatchChunkHonorsItemLimit(t *testing.T) {
 	ids := make([]string, workItemSummaryBatchMaxItems+10)
 	for i := range ids {
