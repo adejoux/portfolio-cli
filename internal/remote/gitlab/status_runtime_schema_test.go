@@ -62,6 +62,9 @@ func TestUpdateUsesDeclaredStatusWidgetField(t *testing.T) {
 		if got := statusWidget["status"]; got != statusID {
 			t.Fatalf("status=%#v, want %q", got, statusID)
 		}
+		if _, ok := input["stateEvent"]; ok {
+			t.Fatalf("stateEvent must be omitted when statusWidget is present: %#v", input)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":{"workItemUpdate":{"workItem":{"id":"gid://gitlab/WorkItem/42","iid":"42","title":"Updated","state":"OPEN","widgets":[]},"errors":[]}}}`))
 	}))
@@ -71,7 +74,7 @@ func TestUpdateUsesDeclaredStatusWidgetField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Update(context.Background(), "gid://gitlab/WorkItem/42", UpdateInput{StatusID: &statusID}); err != nil {
+	if _, err := client.Update(context.Background(), "gid://gitlab/WorkItem/42", UpdateInput{StateEvent: "CLOSE", StatusID: &statusID}); err != nil {
 		t.Fatal(err)
 	}
 }
