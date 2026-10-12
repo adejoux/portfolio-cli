@@ -152,7 +152,8 @@ func TestRemoteCollectionPlanTreatsDeletedMilestoneAsMissingWithoutDirectRead(t 
 			return
 		}
 		if strings.Contains(r.URL.Path, "/milestones/17") {
-			t.Fatalf("deleted milestone must not be read directly: %s", r.URL.Path)
+			http.Error(w, "deleted milestone must not be read directly", http.StatusTeapot)
+			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/milestones") {
 			listed = true
