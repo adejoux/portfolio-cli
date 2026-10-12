@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -845,14 +846,33 @@ func RemoteSnapshotWithMilestones(ctx context.Context, cfg config.Config, remote
 	if err != nil {
 		return Snapshot{}, err
 	}
+	needsRemoteList := false
+	for _, milestone := range milestones {
+		if ref, linked := milestone.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
+			needsRemoteList = true
+			break
+		}
+	}
+	remoteByID := map[string]gitlabremote.Milestone{}
+	if needsRemoteList {
+		remoteMilestones, listErr := client.ListGroupMilestones(ctx, remoteCfg.GroupPath)
+		if listErr != nil {
+			return Snapshot{}, fmt.Errorf("snapshot milestones: %w", listErr)
+		}
+		for _, remoteMilestone := range remoteMilestones {
+			remoteByID[strconv.Itoa(remoteMilestone.ID)] = remoteMilestone
+		}
+	}
 	for _, m := range milestones {
 		ref, ok := m.Remotes[remoteName]
 		if !ok || ref.ID == "" {
 			continue
 		}
-		rm, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID)
-		if err != nil {
-			return Snapshot{}, fmt.Errorf("snapshot milestone %s: %w", m.ID, err)
+		rm, exists := remoteByID[ref.ID]
+		if !exists {
+			// A stale local link to a deleted milestone must not prevent a
+			// baseline from being created for the remaining portfolio.
+			continue
 		}
 		var t time.Time
 		if rm.UpdatedAt != "" {
