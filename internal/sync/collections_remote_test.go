@@ -98,8 +98,8 @@ func TestMilestoneRefreshDiscoversClosedIssueInUnmappedProject(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.Contains(r.URL.Path, "/milestones/17"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 17, "iid": 3, "title": "Release"})
+		case strings.HasSuffix(r.URL.Path, "/milestones"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 17, "iid": 3, "title": "Release"}})
 		case strings.HasSuffix(r.URL.Path, "/issues"):
 			if r.URL.Query().Get("state") != "all" {
 				t.Errorf("milestone issue state = %q", r.URL.Query().Get("state"))
