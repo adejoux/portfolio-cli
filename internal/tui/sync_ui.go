@@ -193,8 +193,43 @@ func (m *Model) beginSyncBatch(request syncBatchRequest) tea.Cmd {
 	m.syncConfirm = nil
 	m.busy = true
 	m.err = nil
+	m.syncProgress = nil
 	m.status = fmt.Sprintf("Synchronizing %d ready item(s)…", request.readyCount())
-	return m.syncApplyBatchCmd(request)
+	progress := make(chan portfoliosync.ProgressEvent, 16)
+	return tea.Batch(m.syncApplyBatchCmd(request, progress), waitSyncProgress(progress))
+}
+
+func waitSyncProgress(updates <-chan portfoliosync.ProgressEvent) tea.Cmd {
+	return func() tea.Msg {
+		event, ok := <-updates
+		if !ok {
+			return syncProgressClosedMsg{}
+		}
+		return syncProgressMsg{event: event, updates: updates}
+	}
+}
+
+func syncProgressStatus(event portfoliosync.ProgressEvent) string {
+	const barWidth = 14
+	phaseFraction := 0.0
+	if event.Total > 0 {
+		phaseFraction = float64(event.Current) / float64(event.Total)
+	}
+	overall := 0.0
+	if event.PhaseCount > 0 {
+		overall = (float64(max(0, event.PhaseIndex-1)) + phaseFraction) / float64(event.PhaseCount)
+	}
+	filled := min(barWidth, max(0, int(overall*barWidth)))
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", barWidth-filled)
+	count := ""
+	if event.Total > 0 {
+		count = fmt.Sprintf(" · %d/%d", event.Current, event.Total)
+	}
+	item := ""
+	if event.ItemTitle != "" {
+		item = " · " + event.ItemTitle
+	}
+	return fmt.Sprintf("%s %d/%d · %s%s%s", bar, event.PhaseIndex, event.PhaseCount, event.Message, count, item)
 }
 
 func (m *Model) beginSyncPlan() tea.Cmd {
