@@ -464,9 +464,10 @@ func RemoteMilestonePlan(ctx context.Context, cfg config.Config, remoteName stri
 	return RemoteMilestonePlanWithOptions(ctx, cfg, remoteName, milestones, store, debug, debugOut, true)
 }
 
-// RemoteMilestonePlanWithOptions avoids remote reads for unchanged milestones
-// during incremental plans. Remote-only milestone changes are covered by the
-// periodic or explicitly requested full verification.
+// RemoteMilestonePlanWithOptions lists group milestones on every plan so a
+// remote deletion is detected even during an incremental synchronization. Full
+// details are still reconciled only for locally changed milestones or during a
+// full verification.
 func RemoteMilestonePlanWithOptions(ctx context.Context, cfg config.Config, remoteName string, milestones []*domain.Milestone, store *Store, debug bool, debugOut io.Writer, fullVerification bool) ([]Change, error) {
 	snapshot, err := store.Load(remoteName)
 	if err != nil {
@@ -482,6 +483,23 @@ func RemoteMilestonePlanWithOptions(ctx context.Context, cfg config.Config, remo
 		return nil, err
 	}
 	client.SetGraphQLDebug(debug, debugOut)
+	needsRemoteList := false
+	for _, milestone := range milestones {
+		if ref, linked := milestone.Remotes[remoteName]; linked && ref.ID != "" {
+			needsRemoteList = true
+			break
+		}
+	}
+	remoteByID := map[string]gitlabremote.Milestone{}
+	if needsRemoteList {
+		remoteMilestones, err := client.ListGroupMilestones(ctx, remoteCfg.GroupPath)
+		if err != nil {
+			return nil, fmt.Errorf("list group milestones: %w", err)
+		}
+		for _, milestone := range remoteMilestones {
+			remoteByID[strconv.Itoa(milestone.ID)] = milestone
+		}
+	}
 	index := NewPortfolioIndex(nil, milestones, nil, remoteName)
 	for i := range changes {
 		c := &changes[i]
@@ -495,20 +513,20 @@ func RemoteMilestonePlanWithOptions(ctx context.Context, cfg config.Config, remo
 		}
 		prev, known := snapshot.Items[m.ID]
 		localChanged := !known || prev.Checksum != ChecksumMilestone(m)
+		rm, exists := remoteByID[ref.ID]
+		if !exists {
+			localState, _ := milestoneStates(m, gitlabremote.Milestone{})
+			c.Action = ActionConflict
+			c.Local = &localState
+			c.RemoteState = nil
+			c.Fields = []string{"remote deletion"}
+			c.BlockedReason = "milestone was deleted on GitLab; choose local to recreate it or remote to accept the deletion"
+			continue
+		}
 		if !fullVerification && !localChanged {
 			c.Action = ActionNoop
 			c.Fields = nil
 			continue
-		}
-		rm, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID)
-		if err != nil {
-			if isGitLabNotFound(err) {
-				c.Action = ActionCreate
-				c.Fields = []string{"milestone missing on GitLab"}
-				c.BlockedReason = "milestone was deleted on GitLab and will be recreated before dependent work items"
-				continue
-			}
-			return nil, fmt.Errorf("plan remote milestone %s: %w", m.ID, err)
 		}
 		localState, remoteState := milestoneStates(m, rm)
 		c.Local = &localState
