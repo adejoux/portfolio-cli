@@ -74,6 +74,15 @@ type ApplyResult struct {
 	Blocked              int `json:"blocked"`
 	ImportedMembers      int `json:"importedMembers,omitempty"`
 	MissingRemoteMembers int `json:"missingRemoteMembers,omitempty"`
+	BlockedItems         []BlockedItem `json:"blockedItems,omitempty"`
+}
+
+type BlockedItem struct {
+	ID     string      `json:"id"`
+	Kind   domain.Kind `json:"kind"`
+	Title  string      `json:"title"`
+	Reason string      `json:"reason"`
+	Hint   string      `json:"hint,omitempty"`
 }
 
 type Applier struct {
@@ -204,6 +213,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			c.Action = ActionBlocked
 			c.Fields = []string{"milestone"}
 			c.BlockedReason = fmt.Sprintf("references unknown local milestone %q", item.Milestone)
+			c.BlockedHint = fmt.Sprintf("Choose an existing milestone, import or create %q locally, or remove the milestone reference from the item.", item.Milestone)
 			changes[item.ID] = c
 			continue
 		}
@@ -216,6 +226,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			c.Action = ActionBlocked
 			c.Fields = []string{"remote missing"}
 			c.BlockedReason = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
+			c.BlockedHint = "Check access to the item and its GitLab ID. If it was deleted, remove the stale remote mapping; if it moved, re-import it from the new project."
 			changes[item.ID] = c
 			continue
 		}
@@ -269,9 +280,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 	// Preflight dependency validation. Invalid milestone references block only
 	// the affected work item; independent items continue to synchronize.
-	blocked := map[string]string{}
+	blocked := map[string]BlockedItem{}
 	for id := range missingRemote {
-		blocked[id] = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
+		blocked[id] = BlockedItem{Reason: "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible", Hint: "Check access to the item and its GitLab ID. If it was deleted, remove the stale remote mapping; if it moved, re-import it from the new project."}
 	}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
@@ -282,12 +293,12 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		m := resolveMilestoneRef(milestoneByRef, item.Milestone)
 		if m == nil {
-			blocked[item.ID] = fmt.Sprintf("references unknown local milestone %q", item.Milestone)
+			blocked[item.ID] = BlockedItem{Reason: fmt.Sprintf("references unknown local milestone %q", item.Milestone), Hint: fmt.Sprintf("Choose an existing milestone, import or create %q locally, or remove the milestone reference from the item.", item.Milestone)}
 			continue
 		}
 		ref := m.Remotes[remoteName]
 		if strings.TrimSpace(ref.ID) == "" {
-			blocked[item.ID] = fmt.Sprintf("milestone %s is not synchronized to %s", m.ID, remoteName)
+			blocked[item.ID] = BlockedItem{Reason: fmt.Sprintf("milestone %s is not synchronized to %s", m.ID, remoteName), Hint: "Run a global synchronization so the milestone is created first, or remove the milestone reference from this item."}
 			continue
 		}
 	}
@@ -312,7 +323,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronizing %s %s", item.Kind, item.Title)})
 		processed++
-		if _, isBlocked := blocked[item.ID]; isBlocked {
+		if blockedItem, isBlocked := blocked[item.ID]; isBlocked {
+			blockedItem.ID = item.ID
+			blockedItem.Kind = item.Kind
+			blockedItem.Title = item.Title
+			result.BlockedItems = append(result.BlockedItems, blockedItem)
 			result.Blocked++
 			continue
 		}
