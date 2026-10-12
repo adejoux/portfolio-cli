@@ -35,7 +35,7 @@ func TestRemoteMilestonePlanDetectsDeletionDuringIncrementalPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(changes) != 1 || changes[0].Action != ActionConflict {
+	if len(changes) != 1 || changes[0].Action != ActionPull {
 		t.Fatalf("changes = %#v", changes)
 	}
 	if len(changes[0].Fields) != 1 || changes[0].Fields[0] != "remote deletion" {
@@ -76,7 +76,7 @@ func TestApplyTargetedItemCanAcceptRemoteMilestoneDeletion(t *testing.T) {
 	}
 
 	result, byRef, err := applyMilestones(context.Background(), client, itemRepo, []*domain.WorkItem{issue}, milestoneRepo, store, "gitlab-main", "platform", &snapshot, ApplyOptions{
-		ItemIDs: []string{issue.ID}, ConflictPolicy: ConflictRemote,
+		ItemIDs: []string{issue.ID}, ConflictPolicy: ConflictFail,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +110,35 @@ func TestApplyTargetedItemCanAcceptRemoteMilestoneDeletion(t *testing.T) {
 	}
 	if _, exists := saved.Items[milestone.ID]; exists {
 		t.Fatalf("deleted milestone remains in snapshot: %#v", saved.Items[milestone.ID])
+	}
+}
+
+func TestRemoteMilestoneDeletionConflictsWhenLocalMilestoneChanged(t *testing.T) {
+	server := emptyMilestoneServer(t)
+	defer server.Close()
+
+	t.Setenv("MILESTONE_DELETION_CONFLICT_TOKEN", "secret")
+	cfg := config.Default()
+	cfg.Storage.Root = t.TempDir()
+	cfg.Remotes = map[string]config.Remote{"gitlab-main": {
+		Type: "gitlab", URL: server.URL, TokenEnv: "MILESTONE_DELETION_CONFLICT_TOKEN", GroupPath: "platform",
+	}}
+	milestone := deletionTestMilestone()
+	store := NewStore(cfg.Storage.Root)
+	baseline := *milestone
+	baseline.Title = "Previous release title"
+	if err := store.Save(Snapshot{Remote: "gitlab-main", Items: map[string]SnapshotItem{
+		milestone.ID: {ID: milestone.ID, Kind: domain.KindMilestone, Checksum: ChecksumMilestone(&baseline), RemoteID: "42"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := RemoteMilestonePlanWithOptions(context.Background(), cfg, "gitlab-main", []*domain.Milestone{milestone}, store, false, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Action != ActionConflict {
+		t.Fatalf("changes = %#v", changes)
 	}
 }
 
