@@ -1229,7 +1229,7 @@ func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
 				}
 			}
 			result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
-			if err := store.RecordCollectionBaselines(selectedRemote, plan.Current); err != nil {
+			if err := store.RecordCollectionPlan(selectedRemote, plan); err != nil {
 				return fmt.Errorf("record collection baseline: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Refreshed %s %s\nImported members: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nMissing remote members: %d\n", label, localID, result.ImportedMembers, result.Updated, result.Pulled, result.Closed, result.MissingRemoteMembers)
@@ -1461,7 +1461,7 @@ func newSyncCmd() *cobra.Command {
 			}
 			if len(applyIDs) == 0 {
 				result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
-				if err := store.RecordCollectionBaselines(remoteName, collectionPlan.Current); err != nil {
+				if err := store.RecordCollectionPlan(remoteName, collectionPlan); err != nil {
 					return fmt.Errorf("record collection baselines: %w", err)
 				}
 			}
