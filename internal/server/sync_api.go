@@ -157,11 +157,7 @@ func (s *Server) handleSyncApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	snapshot := s.readModel.Snapshot()
-	total := len(input.ItemIDs)
-	if total == 0 {
-		total = len(snapshot.Epics) + len(snapshot.Issues)
-	}
-	op := s.operations.create("sync.apply", total, map[string]any{
+	op := s.operations.create("sync.apply", portfoliosync.ProgressPhaseCount, map[string]any{
 		"remote": remoteName, "revision": snapshot.Revision,
 	})
 	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
@@ -223,7 +219,10 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 	}
 
 	ctx := context.Background()
-	s.operations.progress(operationID, 0, "Discovering tracked collection changes")
+	s.operations.syncProgress(operationID, portfoliosync.ProgressEvent{
+		Phase: portfoliosync.ProgressPrepare, PhaseIndex: 1, PhaseCount: portfoliosync.ProgressPhaseCount,
+		Current: 0, Total: 1, Message: "Discovering tracked collection changes", Indeterminate: true,
+	})
 	initialItems := snapshotItems(snapshot.Revision, snapshot.Epics, snapshot.Issues)
 	collectionPlan, err := portfoliosync.RemoteCollectionPlan(
 		ctx, s.cfg, remoteName, initialItems,
@@ -249,12 +248,18 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		return
 	}
 
-	s.operations.progress(operationID, importedMembers, "Applying synchronization to GitLab")
+	s.operations.syncProgress(operationID, portfoliosync.ProgressEvent{
+		Phase: portfoliosync.ProgressPrepare, PhaseIndex: 1, PhaseCount: portfoliosync.ProgressPhaseCount,
+		Current: 0, Total: 1, Message: fmt.Sprintf("Collection discovery completed · %d imported", importedMembers), Indeterminate: true,
+	})
 	applier := portfoliosync.NewApplier(s.cfg, s.items, s.projects, s.syncStore)
 	result, err := applier.Apply(ctx, remoteName, items, portfoliosync.ApplyOptions{
 		ConflictPolicy:    input.ConflictPolicy,
 		ConflictOverrides: input.ConflictOverrides,
 		ItemIDs:           input.ItemIDs,
+		Progress: func(event portfoliosync.ProgressEvent) {
+			s.operations.syncProgress(operationID, event)
+		},
 	})
 	if err != nil {
 		s.operations.fail(operationID, err)
