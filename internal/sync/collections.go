@@ -61,6 +61,7 @@ type CollectionChange struct {
 	CollectionTitle string           `json:"collectionTitle"`
 	Member          CollectionMember `json:"member"`
 	Reason          string           `json:"reason,omitempty"`
+	BlockedHint     string           `json:"blockedHint,omitempty"`
 }
 
 type CollectionPlan struct {
@@ -537,6 +538,7 @@ func RemoteCollectionPlanWithCollections(
 						ID: key + "::" + memberKey, Action: CollectionBlocked,
 						CollectionKind: tracked.Kind, CollectionID: tracked.LocalID, CollectionTitle: tracked.Title,
 						Member: member, Reason: fmt.Sprintf("GitLab project %q is outside configured group %q", member.ProjectPath, remoteCfg.GroupPath),
+						BlockedHint: fmt.Sprintf("Configure a remote whose group_path contains %q, or import and synchronize this issue separately.", member.ProjectPath),
 					})
 					continue
 				}
