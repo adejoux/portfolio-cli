@@ -112,7 +112,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if strings.TrimSpace(remoteCfg.GroupPath) == "" {
 		return ApplyResult{}, fmt.Errorf("remote %q requires group_path for global epics and milestones", remoteName)
 	}
-	milestoneResult, milestoneByRef, err := applyMilestones(ctx, client, a.milestones, a.store, remoteName, remoteCfg.GroupPath, &snapshot, opts)
+	milestoneResult, milestoneByRef, err := applyMilestones(ctx, client, a.repo, items, a.milestones, a.store, remoteName, remoteCfg.GroupPath, &snapshot, opts)
 	if err != nil {
 		return milestoneResult, err
 	}
@@ -279,18 +279,6 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		if strings.TrimSpace(ref.ID) == "" {
 			blocked[item.ID] = fmt.Sprintf("milestone %s is not synchronized to %s", m.ID, remoteName)
 			continue
-		}
-		// For a per-item apply the milestone phase is intentionally not run.
-		// Verify that the referenced group milestone still exists remotely so
-		// an issue/epic cannot fail the whole mutation with a stale milestone ID.
-		if len(opts.ItemIDs) > 0 {
-			if _, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID); err != nil {
-				if isGitLabNotFound(err) {
-					blocked[item.ID] = fmt.Sprintf("milestone %s no longer exists on GitLab", m.ID)
-					continue
-				}
-				return milestoneResult, fmt.Errorf("verify milestone %s for %s %s: %w", m.ID, item.Kind, item.ID, err)
-			}
 		}
 	}
 
