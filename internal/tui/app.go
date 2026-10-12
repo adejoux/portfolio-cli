@@ -4214,7 +4214,7 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portf
 		if request.IncludeCollections {
 			result.ImportedMembers = collectionResult.ImportedMembers
 			result.MissingRemoteMembers = collectionResult.MissingRemoteMembers
-			if err := store.RecordCollectionBaselines(remote, collectionPlan.Current); err != nil {
+			if err := store.RecordCollectionPlan(remote, collectionPlan); err != nil {
 				return syncApplyMsg{result: result, request: request, err: fmt.Errorf("record collection baselines: %w", err)}
 			}
 		}
@@ -4278,7 +4278,7 @@ func (m Model) collectionRefreshCmd(kind portfoliosync.CollectionKind, localID s
 			}
 		}
 		result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
-		if err := store.RecordCollectionBaselines(remote, plan.Current); err != nil {
+		if err := store.RecordCollectionPlan(remote, plan); err != nil {
 			return collectionRefreshedMsg{kind: kind, id: localID, result: result, err: err}
 		}
 		return collectionRefreshedMsg{kind: kind, id: localID, result: result}
