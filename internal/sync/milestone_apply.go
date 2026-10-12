@@ -12,7 +12,7 @@ import (
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
 
-func applyMilestones(ctx context.Context, client *gitlabremote.Client, repo *markdown.MilestoneRepository, store *Store, remoteName, groupPath string, snapshot *Snapshot, opts ApplyOptions) (ApplyResult, map[string]*domain.Milestone, error) {
+func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo *markdown.Repository, items []*domain.WorkItem, repo *markdown.MilestoneRepository, store *Store, remoteName, groupPath string, snapshot *Snapshot, opts ApplyOptions) (ApplyResult, map[string]*domain.Milestone, error) {
 	milestones, err := repo.List()
 	if err != nil {
 		return ApplyResult{}, nil, err
@@ -23,25 +23,54 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, repo *mar
 		byRef[m.Slug] = m
 		byRef[strings.ToLower(m.Title)] = m
 	}
+	changes := PlanMilestones(remoteName, milestones, *snapshot)
+	needsRemoteList := false
+	for _, change := range changes {
+		m := byRef[change.ID]
+		if !milestoneSelected(opts, m, items) {
+			continue
+		}
+		if ref, linked := m.Remotes[remoteName]; linked && ref.ID != "" {
+			needsRemoteList = true
+			break
+		}
+	}
+	remoteByID := map[string]gitlabremote.Milestone{}
+	if needsRemoteList {
+		remoteMilestones, err := client.ListGroupMilestones(ctx, groupPath)
+		if err != nil {
+			return ApplyResult{}, nil, fmt.Errorf("list group milestones: %w", err)
+		}
+		for _, milestone := range remoteMilestones {
+			remoteByID[strconv.Itoa(milestone.ID)] = milestone
+		}
+	}
 	result := ApplyResult{}
-	for _, change := range PlanMilestones(remoteName, milestones, *snapshot) {
-		if !opts.selected(change.ID) {
+	for _, change := range changes {
+		if !milestoneSelected(opts, byRef[change.ID], items) {
 			continue
 		}
 		m := byRef[change.ID]
 		var remoteMilestone gitlabremote.Milestone
 		if ref, linked := m.Remotes[remoteName]; linked && ref.ID != "" {
-			remoteMilestone, err = client.GetGroupMilestone(ctx, groupPath, ref.ID)
-			if err != nil {
-				if isGitLabNotFound(err) {
-					// The local milestone still exists but its GitLab counterpart was
-					// deleted. Recreate it during a normal/global apply instead of
-					// failing every dependent work item.
+			var exists bool
+			remoteMilestone, exists = remoteByID[ref.ID]
+			if !exists {
+				switch opts.conflictPolicyFor(m.ID) {
+				case ConflictLocal:
 					delete(m.Remotes, remoteName)
 					delete(snapshot.Items, m.ID)
 					change.Action = ActionCreate
-				} else {
-					return result, byRef, fmt.Errorf("read milestone %s from GitLab: %w", m.ID, err)
+				case ConflictRemote:
+					if err := acceptRemoteMilestoneDeletion(itemRepo, items, repo, store, snapshot, m, byRef); err != nil {
+						return result, byRef, err
+					}
+					result.Pulled++
+					continue
+				default:
+					removeMilestoneFromIndex(byRef, m)
+					result.Blocked++
+					continue
 				}
 			} else {
 				prev, known := snapshot.Items[m.ID]
@@ -150,6 +179,58 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, repo *mar
 	return result, byRef, nil
 }
 
+func milestoneSelected(opts ApplyOptions, milestone *domain.Milestone, items []*domain.WorkItem) bool {
+	if milestone == nil {
+		return false
+	}
+	if opts.selected(milestone.ID) {
+		return true
+	}
+	if len(opts.ItemIDs) == 0 {
+		return false
+	}
+	for _, item := range items {
+		if opts.selected(item.ID) && localReferencesMilestone(item, milestone) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeMilestoneFromIndex(byRef map[string]*domain.Milestone, milestone *domain.Milestone) {
+	for ref, candidate := range byRef {
+		if candidate == milestone {
+			delete(byRef, ref)
+		}
+	}
+}
+
+func acceptRemoteMilestoneDeletion(itemRepo *markdown.Repository, items []*domain.WorkItem, repo *markdown.MilestoneRepository, store *Store, snapshot *Snapshot, milestone *domain.Milestone, byRef map[string]*domain.Milestone) error {
+	for _, item := range items {
+		if !localReferencesMilestone(item, milestone) {
+			continue
+		}
+		item.Milestone = ""
+		item.UpdatedAt = time.Now().UTC()
+		if err := itemRepo.Save(item); err != nil {
+			return fmt.Errorf("clear deleted milestone from %s %s: %w", item.Kind, item.ID, err)
+		}
+		if previous, ok := snapshot.Items[item.ID]; ok {
+			previous.Checksum = Checksum(item)
+			snapshot.Items[item.ID] = previous
+		}
+	}
+	if _, err := repo.Delete(milestone.ID); err != nil {
+		return fmt.Errorf("delete local milestone %s: %w", milestone.ID, err)
+	}
+	delete(snapshot.Items, milestone.ID)
+	removeMilestoneFromIndex(byRef, milestone)
+	if err := store.Save(*snapshot); err != nil {
+		return fmt.Errorf("save accepted milestone deletion %s: %w", milestone.ID, err)
+	}
+	return nil
+}
+
 func pullMilestone(repo *markdown.MilestoneRepository, store *Store, remoteName string, snapshot *Snapshot, m *domain.Milestone, remoteMilestone gitlabremote.Milestone) error {
 	m.Title = remoteMilestone.Title
 	m.Description = remoteMilestone.Description
@@ -183,14 +264,6 @@ func saveMilestoneProgress(store *Store, remote string, snapshot *Snapshot, m *d
 	snapshot.RefreshedAt = time.Now().UTC()
 	snapshot.Items[m.ID] = SnapshotItem{ID: m.ID, Kind: domain.KindMilestone, Title: m.Title, State: m.State, Checksum: ChecksumMilestone(m), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: t, RemoteChecksum: RemoteMilestoneChecksum(remoteMilestone)}
 	return store.Save(*snapshot)
-}
-
-func isGitLabNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "http 404") || strings.Contains(msg, "404 not found")
 }
 
 func resolveMilestoneRef(byRef map[string]*domain.Milestone, ref string) *domain.Milestone {

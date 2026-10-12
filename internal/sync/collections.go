@@ -594,10 +594,10 @@ func findCollectionEpic(items []*domain.WorkItem, id string) *domain.WorkItem {
 }
 
 func discoverEpicMembers(ctx context.Context, client *gitlabremote.Client, rootRemoteID string) ([]CollectionMember, error) {
-	type pendingEpic struct {
+	type pendingParent struct {
 		ID string
 	}
-	queue := []pendingEpic{{ID: strings.TrimSpace(rootRemoteID)}}
+	queue := []pendingParent{{ID: strings.TrimSpace(rootRemoteID)}}
 	visited := map[string]bool{}
 	members := []CollectionMember{}
 	for len(queue) > 0 {
@@ -627,8 +627,11 @@ func discoverEpicMembers(ctx context.Context, client *gitlabremote.Client, rootR
 			}
 			if child.Kind == domain.KindEpic {
 				member.ProjectPath = ""
-				queue = append(queue, pendingEpic{ID: child.ID})
 			}
+			// GitLab work-item hierarchy can contain issue -> issue relations.
+			// Traverse every supported child kind so descendants below an issue
+			// remain part of a tracked epic collection.
+			queue = append(queue, pendingParent{ID: child.ID})
 			members = append(members, member)
 		}
 	}

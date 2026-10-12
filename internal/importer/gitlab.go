@@ -120,7 +120,15 @@ func (i *GitLabImporter) ImportIssue(ctx context.Context, iid string, opts GitLa
 		return nil, fmt.Errorf("GitLab work item %s in %q is %s, not an issue", iid, opts.ProjectPath, remote.Kind)
 	}
 	var results []Result
-	_, err = i.importWorkItem(ctx, remote, opts.ProjectID, opts, &results, map[string]bool{}, nil)
+	root, err := i.importWorkItem(ctx, remote, opts.ProjectID, opts, &results, map[string]bool{}, nil)
+	if err != nil {
+		return results, err
+	}
+	if opts.WithChildren {
+		if err := i.importChildren(ctx, remote, root, opts, &results, map[string]bool{}); err != nil {
+			return results, err
+		}
+	}
 	return results, err
 }
 
@@ -152,7 +160,7 @@ func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote
 	if parentOverride != nil {
 		parentID = *parentOverride
 	} else if remote.ParentID != "" {
-		if local, err := i.findByRemoteID(domain.KindEpic, opts.RemoteName, remote.ParentID); err != nil {
+		if local, err := i.findByRemoteIDAny(opts.RemoteName, remote.ParentID); err != nil {
 			return nil, err
 		} else if local != nil {
 			parentID = local.ID
@@ -161,10 +169,18 @@ func (i *GitLabImporter) importWorkItem(ctx context.Context, remote gitlabremote
 			if err != nil {
 				return nil, fmt.Errorf("read parent of %q: %w", remote.Title, err)
 			}
-			if parentRemote.Kind != domain.KindEpic {
-				return nil, fmt.Errorf("parent %s of %q is %s, expected epic", remote.ParentID, remote.Title, parentRemote.Kind)
+			if parentRemote.Kind != domain.KindEpic && parentRemote.Kind != domain.KindIssue {
+				return nil, fmt.Errorf("parent %s of %q has unsupported kind %s", remote.ParentID, remote.Title, parentRemote.Kind)
 			}
-			parent, err := i.importWorkItem(ctx, parentRemote, "", opts, results, visiting, nil)
+			parentProjectID := ""
+			if parentRemote.Kind == domain.KindIssue {
+				project, err := i.findProjectByGitLabPath(parentRemote.NamespacePath, opts.RemoteName)
+				if err != nil {
+					return nil, fmt.Errorf("import parent issue %q: %w", parentRemote.Title, err)
+				}
+				parentProjectID = project.ID
+			}
+			parent, err := i.importWorkItem(ctx, parentRemote, parentProjectID, opts, results, visiting, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -286,10 +302,8 @@ func (i *GitLabImporter) importChildren(ctx context.Context, remote gitlabremote
 		if err != nil {
 			return err
 		}
-		if childRemote.Kind == domain.KindEpic {
-			if err := i.importChildren(ctx, childRemote, childLocal, opts, results, visiting); err != nil {
-				return err
-			}
+		if err := i.importChildren(ctx, childRemote, childLocal, opts, results, visiting); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -318,6 +332,19 @@ func (i *GitLabImporter) findByRemoteID(kind domain.Kind, remoteName, remoteID s
 	}
 	for _, item := range items {
 		if ref, ok := item.Remotes[remoteName]; ok && ref.ID == remoteID {
+			return item, nil
+		}
+	}
+	return nil, nil
+}
+
+func (i *GitLabImporter) findByRemoteIDAny(remoteName, remoteID string) (*domain.WorkItem, error) {
+	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+		item, err := i.findByRemoteID(kind, remoteName, remoteID)
+		if err != nil {
+			return nil, err
+		}
+		if item != nil {
 			return item, nil
 		}
 	}
