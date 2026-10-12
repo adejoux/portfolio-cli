@@ -1855,6 +1855,12 @@
               } else if (type === 'portfolio.reload_failed') {
                 status = 'error';
                 lastEvent = event?.data?.error ?? 'reload failed';
+			  } else if (type.startsWith('operation.')) {
+				const operation = event?.data?.operation;
+				if (operation && activeOperation?.id === operation.id) activeOperation = operation;
+				if (operation && operations.length) {
+					operations = operations.map((candidate) => candidate.id === operation.id ? operation : candidate);
+				}
               }
             }
           }
@@ -3109,12 +3115,17 @@
         {:else}
           <dl>
             <div><dt>ID</dt><dd>{activeOperation.id}</dd></div>
-            <div><dt>Progress</dt><dd>{activeOperation.progress}/{activeOperation.total || '—'}</dd></div>
+			<div><dt>Phase</dt><dd>{activeOperation.phase || activeOperation.status}{activeOperation.phaseCount ? ` · ${activeOperation.phaseIndex}/${activeOperation.phaseCount}` : ''}</dd></div>
+			<div><dt>Progress</dt><dd>{activeOperation.phaseTotal ? `${activeOperation.current}/${activeOperation.phaseTotal}` : `${activeOperation.progress}/${activeOperation.total || '—'}`}</dd></div>
           </dl>
           {#if activeOperation.total}
-            <div class="operation-progress"><i style={`width:${Math.min(100, Math.round((activeOperation.progress / activeOperation.total) * 100))}%`}></i></div>
+			<div class="operation-progress overall"><i style={`width:${Math.min(100, Math.round((activeOperation.progress / activeOperation.total) * 100))}%`}></i></div>
+		  {/if}
+		  {#if activeOperation.phaseTotal}
+			<div class:indeterminate={activeOperation.indeterminate} class="operation-progress phase"><i style={`width:${activeOperation.indeterminate ? 35 : Math.min(100, Math.round((activeOperation.current / activeOperation.phaseTotal) * 100))}%`}></i></div>
           {/if}
           {#if activeOperation.message}<div class="description">{activeOperation.message}</div>{/if}
+		  {#if activeOperation.itemTitle}<div class="operation-current-item"><b>{activeOperation.itemTitle}</b>{activeOperation.itemId ? ` · ${activeOperation.itemId}` : ''}</div>{/if}
           {#if activeOperation.error}<div class="description error">{activeOperation.error}</div>{/if}
           {#if activeOperation.result}
             {#if String(activeOperation.kind || '').startsWith('import.')}
