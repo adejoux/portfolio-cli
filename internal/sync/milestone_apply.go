@@ -53,9 +53,18 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 		m := byRef[change.ID]
 		var remoteMilestone gitlabremote.Milestone
 		if ref, linked := m.Remotes[remoteName]; linked && ref.ID != "" {
+			prev, known := snapshot.Items[m.ID]
+			localChanged := !known || prev.Checksum != ChecksumMilestone(m)
 			var exists bool
 			remoteMilestone, exists = remoteByID[ref.ID]
 			if !exists {
+				if known && !localChanged {
+					if err := acceptRemoteMilestoneDeletion(itemRepo, items, repo, store, snapshot, m, byRef); err != nil {
+						return result, byRef, err
+					}
+					result.Pulled++
+					continue
+				}
 				switch opts.conflictPolicyFor(m.ID) {
 				case ConflictLocal:
 					delete(m.Remotes, remoteName)
@@ -73,7 +82,6 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 					continue
 				}
 			} else {
-				prev, known := snapshot.Items[m.ID]
 				if !known {
 					switch opts.conflictPolicyFor(m.ID) {
 					case ConflictRemote:
@@ -88,7 +96,7 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 						return result, byRef, fmt.Errorf("conflict on milestone %s: GitLab link exists but no sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
 					}
 				} else {
-					localChanged := prev.Checksum != ChecksumMilestone(m)
+					localChanged = prev.Checksum != ChecksumMilestone(m)
 					updatedAt, _ := time.Parse(time.RFC3339, remoteMilestone.UpdatedAt)
 					remoteHasChanged := remoteChanged(prev, RemoteMilestoneChecksum(remoteMilestone), updatedAt)
 					switch {
