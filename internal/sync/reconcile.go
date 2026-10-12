@@ -384,6 +384,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		if reason := milestoneBlockReason(item, milestones, remoteName); reason != "" {
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
+			c.BlockedHint = fmt.Sprintf("Choose an existing milestone, import or create %q locally, or remove the milestone reference from the item.", item.Milestone)
 			c.Fields = []string{"milestone"}
 			localState := ItemState{
 				Title: item.Title, Description: normalizeManagedDescription(item.Description),
@@ -403,6 +404,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 			c.Action = ActionBlocked
 			c.Fields = []string{"remote missing"}
 			c.BlockedReason = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
+			c.BlockedHint = "Check access to the item and its GitLab ID. If it was deleted, remove the stale remote mapping; if it moved, re-import it from the new project."
 			continue
 		}
 
