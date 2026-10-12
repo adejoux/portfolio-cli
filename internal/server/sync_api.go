@@ -271,7 +271,7 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 	// Only advance collection baselines once work-item/milestone reconciliation
 	// has completed successfully. A partial/failed sync therefore retries the
 	// same collection discovery next time instead of silently accepting it.
-	if err := s.syncStore.RecordCollectionBaselines(remoteName, collectionPlan.Current); err != nil {
+	if err := s.syncStore.RecordCollectionPlan(remoteName, collectionPlan); err != nil {
 		s.operations.fail(operationID, fmt.Errorf("record collection baselines: %w", err))
 		return
 	}
