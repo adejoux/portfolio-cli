@@ -516,11 +516,16 @@ func RemoteMilestonePlanWithOptions(ctx context.Context, cfg config.Config, remo
 		rm, exists := remoteByID[ref.ID]
 		if !exists {
 			localState, _ := milestoneStates(m, gitlabremote.Milestone{})
-			c.Action = ActionConflict
 			c.Local = &localState
 			c.RemoteState = nil
 			c.Fields = []string{"remote deletion"}
-			c.BlockedReason = "milestone was deleted on GitLab; choose local to recreate it or remote to accept the deletion"
+			if known && !localChanged {
+				c.Action = ActionPull
+				c.BlockedReason = "milestone was deleted on GitLab; the deletion will be accepted locally"
+			} else {
+				c.Action = ActionConflict
+				c.BlockedReason = "milestone was deleted on GitLab after local changes; choose local to recreate it or remote to accept the deletion"
+			}
 			continue
 		}
 		if !fullVerification && !localChanged {
