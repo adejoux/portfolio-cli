@@ -1394,6 +1394,7 @@ func newSyncCmd() *cobra.Command {
 	var forceApply bool
 	var conflictPolicy string
 	var applyIDs []string
+	var noProgress bool
 	applyCmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply the local synchronization plan to GitLab",
@@ -1446,8 +1447,15 @@ func newSyncCmd() *cobra.Command {
 					return err
 				}
 			}
+			var progress portfoliosync.ProgressFunc
+			var renderer *syncProgressRenderer
+			if !noProgress {
+				renderer = newSyncProgressRenderer(cmd.ErrOrStderr())
+				progress = renderer.Update
+				defer renderer.Finish()
+			}
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, store)
-			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr()})
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr(), Progress: progress})
 			if err != nil {
 				return err
 			}
@@ -1464,6 +1472,7 @@ func newSyncCmd() *cobra.Command {
 	applyCmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy: fail, local (local wins), or remote (GitLab wins and is pulled locally)")
 	applyCmd.Flags().BoolVar(&forceApply, "force", false, "deprecated alias for --conflict=local")
 	applyCmd.Flags().StringSliceVar(&applyIDs, "id", nil, "apply only the selected local work item or milestone ID (repeatable)")
+	applyCmd.Flags().BoolVar(&noProgress, "no-progress", false, "disable synchronization progress output")
 	c.AddCommand(applyCmd)
 
 	c.AddCommand(&cobra.Command{
