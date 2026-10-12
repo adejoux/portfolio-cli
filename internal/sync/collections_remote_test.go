@@ -144,6 +144,94 @@ func TestMilestoneRefreshDiscoversClosedIssueInUnmappedProject(t *testing.T) {
 	}
 }
 
+func TestRemoteCollectionPlanTreatsDeletedMilestoneAsMissingWithoutDirectRead(t *testing.T) {
+	listed := false
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "secret" {
+			http.Error(w, "missing token", http.StatusUnauthorized)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/milestones/17") {
+			t.Fatalf("deleted milestone must not be read directly: %s", r.URL.Path)
+		}
+		if strings.HasSuffix(r.URL.Path, "/milestones") {
+			listed = true
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	t.Setenv("DELETED_MILESTONE_TOKEN", "secret")
+	cfg := config.Default()
+	cfg.Remotes = map[string]config.Remote{"gitlab-main": {
+		Type: "gitlab", URL: api.URL, TokenEnv: "DELETED_MILESTONE_TOKEN", GroupPath: "platform",
+	}}
+	milestone := &domain.Milestone{ID: "mil_1", Title: "Release", Remotes: map[string]domain.RemoteRef{
+		"gitlab-main": {ID: "17", IID: "3"},
+	}}
+	key := CollectionKey(CollectionMilestone, milestone.ID)
+	tracked := CollectionSnapshot{
+		Key: key, Kind: CollectionMilestone, LocalID: milestone.ID, RemoteID: "17", Title: milestone.Title,
+		Members: []CollectionMember{{Kind: domain.KindIssue, IID: "42", ProjectPath: "platform/api"}},
+	}
+
+	plan, err := RemoteCollectionPlanWithCollections(
+		context.Background(), cfg, "gitlab-main", nil, nil, []*domain.Milestone{milestone},
+		map[string]CollectionSnapshot{key: tracked},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !listed {
+		t.Fatal("group milestones were not listed")
+	}
+	if len(plan.Changes) != 0 || len(plan.Removed) != 0 {
+		t.Fatalf("deleted remote milestone should be left to milestone reconciliation: %#v", plan)
+	}
+	if current, ok := plan.Current[key]; !ok || current.RemoteID != "17" || len(current.Members) != 1 {
+		t.Fatalf("collection baseline should be retained until deletion is reconciled: %#v", plan.Current)
+	}
+}
+
+func TestRemoteCollectionPlanRemovesMilestoneCollectionAfterLocalDeletion(t *testing.T) {
+	t.Setenv("UNUSED_TOKEN", "secret")
+	cfg := config.Default()
+	cfg.Remotes = map[string]config.Remote{"gitlab-main": {
+		Type: "gitlab", URL: "https://gitlab.example.com", TokenEnv: "UNUSED_TOKEN", GroupPath: "platform",
+	}}
+	key := CollectionKey(CollectionMilestone, "mil_1")
+	tracked := CollectionSnapshot{Key: key, Kind: CollectionMilestone, LocalID: "mil_1", RemoteID: "17"}
+
+	plan, err := RemoteCollectionPlanWithCollections(
+		context.Background(), cfg, "gitlab-main", nil, nil, nil,
+		map[string]CollectionSnapshot{key: tracked},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Removed) != 1 || plan.Removed[0] != key {
+		t.Fatalf("removed collections=%#v", plan.Removed)
+	}
+
+	store := NewStore(t.TempDir())
+	if err := store.RecordCollectionBaseline("gitlab-main", tracked); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordCollectionPlan("gitlab-main", plan); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := store.Load("gitlab-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := snapshot.Collections[key]; exists {
+		t.Fatalf("obsolete milestone collection was retained: %#v", snapshot.Collections)
+	}
+}
+
 func TestRemoteCollectionPlanForSeedsUntrackedProjectFromLocalMembers(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("PRIVATE-TOKEN") != "secret" {
