@@ -90,6 +90,18 @@ func TestBeginSyncBatchMarksRowsBeforeCommandCompletes(t *testing.T) {
 	}
 }
 
+func TestSyncProgressStatusIncludesPhaseCountAndCurrentItem(t *testing.T) {
+	status := syncProgressStatus(portfoliosync.ProgressEvent{
+		Phase: portfoliosync.ProgressItems, PhaseIndex: 5, PhaseCount: 6,
+		Current: 2, Total: 4, ItemTitle: "Upgrade API", Message: "Synchronizing issue",
+	})
+	for _, want := range []string{"5/6", "2/4", "Synchronizing issue", "Upgrade API"} {
+		if !strings.Contains(status, want) {
+			t.Fatalf("status %q does not contain %q", status, want)
+		}
+	}
+}
+
 func TestFailedSyncMarksOnlyItemNamedByError(t *testing.T) {
 	m := Model{
 		busy: true,
