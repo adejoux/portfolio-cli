@@ -66,6 +66,7 @@ type CollectionChange struct {
 type CollectionPlan struct {
 	Changes []CollectionChange
 	Current map[string]CollectionSnapshot
+	Removed []string
 }
 
 func CollectionKey(kind CollectionKind, localID string) string {
@@ -119,7 +120,14 @@ func (s *Store) RecordCollectionBaseline(remoteName string, collection Collectio
 }
 
 func (s *Store) RecordCollectionBaselines(remoteName string, collections map[string]CollectionSnapshot) error {
-	if s == nil || len(collections) == 0 {
+	return s.RecordCollectionPlan(remoteName, CollectionPlan{Current: collections})
+}
+
+// RecordCollectionPlan advances collection baselines after a successful sync.
+// Removed contains collections whose local owner no longer exists, for example
+// after accepting the deletion of a milestone on GitLab.
+func (s *Store) RecordCollectionPlan(remoteName string, plan CollectionPlan) error {
+	if s == nil || (len(plan.Current) == 0 && len(plan.Removed) == 0) {
 		return nil
 	}
 	snapshot, err := s.Load(remoteName)
@@ -130,13 +138,16 @@ func (s *Store) RecordCollectionBaselines(remoteName string, collections map[str
 		snapshot.Collections = map[string]CollectionSnapshot{}
 	}
 	now := time.Now().UTC()
-	for key, collection := range collections {
+	for key, collection := range plan.Current {
 		if strings.TrimSpace(collection.Key) == "" {
 			collection.Key = key
 		}
 		collection.RefreshedAt = now
 		collection.Members = sortedCollectionMembers(collection.Members)
 		snapshot.Collections[collection.Key] = collection
+	}
+	for _, key := range plan.Removed {
+		delete(snapshot.Collections, strings.TrimSpace(key))
 	}
 	snapshot.Remote = remoteName
 	snapshot.RefreshedAt = now
@@ -382,6 +393,21 @@ func RemoteCollectionPlanWithCollections(
 	sort.Strings(keys)
 
 	plan := CollectionPlan{Current: map[string]CollectionSnapshot{}}
+	var groupMilestonesByID map[string]gitlabremote.Milestone
+	loadGroupMilestones := func() error {
+		if groupMilestonesByID != nil {
+			return nil
+		}
+		remoteMilestones, listErr := client.ListGroupMilestones(ctx, remoteCfg.GroupPath)
+		if listErr != nil {
+			return listErr
+		}
+		groupMilestonesByID = make(map[string]gitlabremote.Milestone, len(remoteMilestones))
+		for _, milestone := range remoteMilestones {
+			groupMilestonesByID[strconv.Itoa(milestone.ID)] = milestone
+		}
+		return nil
+	}
 	for _, key := range keys {
 		tracked := collections[key]
 		baseline := map[string]CollectionMember{}
@@ -410,18 +436,30 @@ func RemoteCollectionPlanWithCollections(
 
 		case CollectionMilestone:
 			remoteID := strings.TrimSpace(tracked.RemoteID)
-			if milestone := milestonesByID[tracked.LocalID]; milestone != nil {
-				if ref, linked := milestone.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
-					remoteID = ref.ID
-				}
-				tracked.Title = milestone.Title
+			milestone := milestonesByID[tracked.LocalID]
+			if milestone == nil {
+				plan.Removed = append(plan.Removed, key)
+				continue
 			}
+			if ref, linked := milestone.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
+				remoteID = ref.ID
+			}
+			tracked.Title = milestone.Title
 			if remoteID == "" {
 				return CollectionPlan{}, fmt.Errorf("tracked milestone collection %s has no remote id", key)
 			}
-			remoteMilestone, getErr := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, remoteID)
-			if getErr != nil {
-				return CollectionPlan{}, fmt.Errorf("read tracked milestone %s: %w", remoteID, getErr)
+			if listErr := loadGroupMilestones(); listErr != nil {
+				return CollectionPlan{}, fmt.Errorf("list group milestones: %w", listErr)
+			}
+			remoteMilestone, exists := groupMilestonesByID[remoteID]
+			if !exists {
+				// The milestone reconciliation phase decides whether the deletion
+				// can be accepted or requires conflict resolution. Keep the last
+				// collection baseline until that decision has been applied.
+				tracked.RemoteID = remoteID
+				tracked.Key = key
+				plan.Current[key] = tracked
+				continue
 			}
 			summaries, err = client.ListGroupMilestoneIssues(ctx, remoteCfg.GroupPath, remoteMilestone.Title, true)
 			if err != nil {
