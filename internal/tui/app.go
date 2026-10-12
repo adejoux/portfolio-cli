@@ -109,6 +109,7 @@ type Model struct {
 	syncAppliedAfterLoad []string
 	syncResultStatus     string
 	syncPlanGeneration  uint64
+	syncProgress        *portfoliosync.ProgressEvent
 
 	theme            Theme
 	styles           Styles
@@ -351,6 +352,13 @@ type syncApplyMsg struct {
 	err     error
 }
 
+type syncProgressMsg struct {
+	event   portfoliosync.ProgressEvent
+	updates <-chan portfoliosync.ProgressEvent
+}
+
+type syncProgressClosedMsg struct{}
+
 type collectionRefreshedMsg struct {
 	kind   portfoliosync.CollectionKind
 	id     string
@@ -527,6 +535,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.boardStatuses = msg.statuses
 		m.status = fmt.Sprintf("Loaded %d GitLab work item statuses", len(msg.statuses))
 		return m, nil
+	case syncProgressMsg:
+		event := msg.event
+		m.syncProgress = &event
+		m.status = event.Message
+		return m, waitSyncProgress(msg.updates)
+	case syncProgressClosedMsg:
+		return m, nil
 	case syncPlanMsg:
 		if msg.generation != m.syncPlanGeneration {
 			m.logDebug("ignored stale sync plan", "generation", msg.generation, "current", m.syncPlanGeneration)
@@ -567,6 +582,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.loadCmd()
 	case syncApplyMsg:
 		m.busy = false
+		m.syncProgress = nil
 		if msg.err != nil {
 			failed := syncFailureRowIDs(msg.request, msg.err)
 			for _, id := range msg.request.RowIDs {
@@ -3672,6 +3688,9 @@ func (m Model) renderStatusBar(width int) string {
 		}
 		prefix = "✕ "
 		style = m.styles.Error
+	} else if m.busy && m.syncProgress != nil {
+		message = syncProgressStatus(*m.syncProgress)
+		prefix = ""
 	} else if m.busy {
 		prefix = "◌ "
 	}
@@ -4128,7 +4147,7 @@ func (m Model) syncPlanCmd(generation uint64, full bool) tea.Cmd {
 	}
 }
 
-func (m Model) syncApplyBatchCmd(request syncBatchRequest) tea.Cmd {
+func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portfoliosync.ProgressEvent) tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	itemsRepo, projectRepo, milestoneRepo := m.itemsRepo, m.projectRepo, m.milestoneRepo
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
@@ -4144,6 +4163,7 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest) tea.Cmd {
 		debugOut = m.logger.Writer()
 	}
 	return func() tea.Msg {
+		defer close(progress)
 		ctx := context.Background()
 		result := portfoliosync.ApplyResult{}
 		itemIDs := append([]string{}, request.ItemIDs...)
@@ -4183,6 +4203,9 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest) tea.Cmd {
 				ItemIDs:           itemIDs,
 				DebugGraphQL:      debug,
 				DebugOut:          debugOut,
+				Progress: func(event portfoliosync.ProgressEvent) {
+					progress <- event
+				},
 			})
 			if err != nil {
 				return syncApplyMsg{result: result, request: request, err: err}
@@ -4191,7 +4214,7 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest) tea.Cmd {
 		if request.IncludeCollections {
 			result.ImportedMembers = collectionResult.ImportedMembers
 			result.MissingRemoteMembers = collectionResult.MissingRemoteMembers
-			if err := store.RecordCollectionBaselines(remote, collectionPlan.Current); err != nil {
+			if err := store.RecordCollectionPlan(remote, collectionPlan); err != nil {
 				return syncApplyMsg{result: result, request: request, err: fmt.Errorf("record collection baselines: %w", err)}
 			}
 		}
@@ -4255,7 +4278,7 @@ func (m Model) collectionRefreshCmd(kind portfoliosync.CollectionKind, localID s
 			}
 		}
 		result.ImportedMembers, result.MissingRemoteMembers = collectionResult.ImportedMembers, collectionResult.MissingRemoteMembers
-		if err := store.RecordCollectionBaselines(remote, plan.Current); err != nil {
+		if err := store.RecordCollectionPlan(remote, plan); err != nil {
 			return collectionRefreshedMsg{kind: kind, id: localID, result: result, err: err}
 		}
 		return collectionRefreshedMsg{kind: kind, id: localID, result: result}

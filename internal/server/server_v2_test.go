@@ -199,3 +199,24 @@ func TestOperationEndpoint(t *testing.T) {
 		t.Fatalf("operation=%#v", got)
 	}
 }
+
+func TestSyncProgressUpdatesOperationPhaseAndItem(t *testing.T) {
+	srv, _ := serverFixture(t)
+	op := srv.operations.create("sync.apply", portfoliosync.ProgressPhaseCount, nil)
+	srv.operations.start(op.ID, "running")
+	srv.operations.syncProgress(op.ID, portfoliosync.ProgressEvent{
+		Phase: portfoliosync.ProgressItems, PhaseIndex: 5, PhaseCount: portfoliosync.ProgressPhaseCount,
+		Current: 3, Total: 10, ItemID: "issue-3", ItemTitle: "Third issue", Message: "Synchronizing issue Third issue",
+	})
+
+	got, ok := srv.operations.get(op.ID)
+	if !ok {
+		t.Fatal("operation not found")
+	}
+	if got.Phase != string(portfoliosync.ProgressItems) || got.Progress != 4 || got.Current != 3 || got.PhaseTotal != 10 {
+		t.Fatalf("operation progress = %#v", got)
+	}
+	if got.ItemID != "issue-3" || got.ItemTitle != "Third issue" {
+		t.Fatalf("operation item = %#v", got)
+	}
+}

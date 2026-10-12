@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ type ApplyOptions struct {
 	ItemIDs           []string
 	DebugGraphQL      bool
 	DebugOut          io.Writer
+	Progress          ProgressFunc
 }
 
 func (o ApplyOptions) conflictPolicy() ConflictPolicy {
@@ -87,6 +89,7 @@ func NewApplier(cfg config.Config, repo *markdown.Repository, projects *markdown
 }
 
 func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.WorkItem, opts ApplyOptions) (ApplyResult, error) {
+	opts.reportProgress(ProgressEvent{Phase: ProgressPrepare, PhaseIndex: 1, Current: 0, Total: 1, Message: "Preparing synchronization"})
 	remoteCfg, ok := a.cfg.Remotes[remoteName]
 	if !ok {
 		return ApplyResult{}, fmt.Errorf("remote %q is not configured", remoteName)
@@ -112,10 +115,13 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if strings.TrimSpace(remoteCfg.GroupPath) == "" {
 		return ApplyResult{}, fmt.Errorf("remote %q requires group_path for global epics and milestones", remoteName)
 	}
+	opts.reportProgress(ProgressEvent{Phase: ProgressPrepare, PhaseIndex: 1, Current: 1, Total: 1, Message: "Synchronization prepared"})
+	opts.reportProgress(ProgressEvent{Phase: ProgressMilestones, PhaseIndex: 2, Current: 0, Total: 1, Message: "Reconciling milestones", Indeterminate: true})
 	milestoneResult, milestoneByRef, err := applyMilestones(ctx, client, a.repo, items, a.milestones, a.store, remoteName, remoteCfg.GroupPath, &snapshot, opts)
 	if err != nil {
 		return milestoneResult, err
 	}
+	opts.reportProgress(ProgressEvent{Phase: ProgressMilestones, PhaseIndex: 2, Current: 1, Total: 1, Message: "Milestones reconciled"})
 	planner := NewPlanner(a.store)
 	plan, err := planner.Plan(remoteName, items)
 	if err != nil {
@@ -144,10 +150,12 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	}
 
 	// Phase 1: low-complexity summary read for every linked selected item.
+	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: 0, Total: len(selectedRemoteIDs), Message: "Reading GitLab summaries", Indeterminate: len(selectedRemoteIDs) == 0})
 	summaries, err := client.GetManySummary(ctx, selectedRemoteIDs)
 	if err != nil {
 		return milestoneResult, fmt.Errorf("summary batch: %w", err)
 	}
+	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: len(selectedRemoteIDs), Total: len(selectedRemoteIDs), Message: "GitLab summaries loaded"})
 
 	needsDetails := make(map[string]bool)
 	missingRemote := make(map[string]bool)
@@ -175,6 +183,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	}
 
 	// Phase 2: full widgets only for actual candidates.
+	opts.reportProgress(ProgressEvent{Phase: ProgressDetails, PhaseIndex: 4, Current: 0, Total: len(detailIDs), Message: "Loading changed item details", Indeterminate: len(detailIDs) == 0})
 	detailedRemote, err := client.GetManyDetails(ctx, detailIDs)
 	if err != nil {
 		return milestoneResult, fmt.Errorf("detail batch: %w", err)
@@ -182,6 +191,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if err := cacheRemoteUsers(a.store.root, remoteName, detailedRemote); err != nil {
 		return milestoneResult, fmt.Errorf("cache GitLab assignees: %w", err)
 	}
+	opts.reportProgress(ProgressEvent{Phase: ProgressDetails, PhaseIndex: 4, Current: len(detailIDs), Total: len(detailIDs), Message: "Changed item details loaded"})
 
 	remoteItems := map[string]gitlabremote.WorkItem{}
 	adoptBaseline := map[string]gitlabremote.WorkItem{}
@@ -288,10 +298,20 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	}
 
 	result := milestoneResult
+	selectedCount := 0
+	for _, item := range order {
+		if opts.selected(item.ID) {
+			selectedCount++
+		}
+	}
+	processed := 0
+	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: 0, Total: selectedCount, Message: "Applying work item changes", Indeterminate: selectedCount == 0})
 	for _, item := range order {
 		if !opts.selected(item.ID) {
 			continue
 		}
+		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronizing %s %s", item.Kind, item.Title)})
+		processed++
 		if _, isBlocked := blocked[item.ID]; isBlocked {
 			result.Blocked++
 			continue
@@ -502,13 +522,16 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 		}
 	}
+	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: selectedCount, Total: selectedCount, Message: "Work items synchronized"})
 
+	opts.reportProgress(ProgressEvent{Phase: ProgressFinalize, PhaseIndex: 6, Current: 0, Total: 1, Message: "Saving synchronization state"})
 	if plan.HasChanges() {
 		snapshot.RefreshedAt = time.Now().UTC()
 		if err := a.store.Save(snapshot); err != nil {
 			return result, err
 		}
 	}
+	opts.reportProgress(ProgressEvent{Phase: ProgressFinalize, PhaseIndex: 6, Current: 1, Total: 1, Message: "Synchronization completed"})
 	return result, nil
 }
 
@@ -823,14 +846,33 @@ func RemoteSnapshotWithMilestones(ctx context.Context, cfg config.Config, remote
 	if err != nil {
 		return Snapshot{}, err
 	}
+	needsRemoteList := false
+	for _, milestone := range milestones {
+		if ref, linked := milestone.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
+			needsRemoteList = true
+			break
+		}
+	}
+	remoteByID := map[string]gitlabremote.Milestone{}
+	if needsRemoteList {
+		remoteMilestones, listErr := client.ListGroupMilestones(ctx, remoteCfg.GroupPath)
+		if listErr != nil {
+			return Snapshot{}, fmt.Errorf("snapshot milestones: %w", listErr)
+		}
+		for _, remoteMilestone := range remoteMilestones {
+			remoteByID[strconv.Itoa(remoteMilestone.ID)] = remoteMilestone
+		}
+	}
 	for _, m := range milestones {
 		ref, ok := m.Remotes[remoteName]
 		if !ok || ref.ID == "" {
 			continue
 		}
-		rm, err := client.GetGroupMilestone(ctx, remoteCfg.GroupPath, ref.ID)
-		if err != nil {
-			return Snapshot{}, fmt.Errorf("snapshot milestone %s: %w", m.ID, err)
+		rm, exists := remoteByID[ref.ID]
+		if !exists {
+			// A stale local link to a deleted milestone must not prevent a
+			// baseline from being created for the remaining portfolio.
+			continue
 		}
 		var t time.Time
 		if rm.UpdatedAt != "" {
