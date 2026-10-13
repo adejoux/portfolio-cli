@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/example/portfolio-cli/internal/completion"
+	"github.com/example/portfolio-cli/internal/authoring"
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
@@ -72,6 +73,21 @@ type createForm struct {
 	Context       string
 	Submitting    bool
 	Picker        *pickerState
+	Description   string
+	Assistant     *llmAssistantState
+}
+
+type llmAssistantState struct {
+	Prompt    textinput.Model
+	Mode      int
+	Busy      bool
+	Proposal  *authoring.Proposal
+	Error     string
+}
+
+type llmDraftMsg struct {
+	proposal authoring.Proposal
+	err      error
 }
 
 type assigneeNamesRefreshedMsg struct {
@@ -909,6 +925,9 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	f := m.createForm
+	if f.Assistant != nil {
+		return m.handleLLMAssistantKey(msg)
+	}
 
 	if f.Picker != nil {
 		return m.handlePickerKey(msg)
@@ -973,6 +992,27 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.submitCreateForm()
 	case "ctrl+s":
 		return m.submitCreateForm()
+	case "ctrl+g":
+		if f.Import || f.Project || (f.Kind != domain.KindIssue && f.Kind != domain.KindEpic) {
+			return m, nil
+		}
+		if !m.llmStatus.Available {
+			m.err = fmt.Errorf("writing assistant unavailable: %s", m.llmStatus.Reason)
+			m.status = "Writing assistant unavailable"
+			return m, nil
+		}
+		for i := range f.Fields {
+			if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion { f.Fields[i].Input.Blur() }
+		}
+		prompt := textinput.New()
+		prompt.Prompt = ""
+		prompt.Placeholder = "What should this item achieve?"
+		prompt.CharLimit = 0
+		prompt.SetWidth(60)
+		f.Assistant = &llmAssistantState{Prompt: prompt}
+		m.err = nil
+		m.status = "Writing assistant"
+		return m, f.Assistant.Prompt.Focus()
 	}
 
 	if field.Kind == createText || field.Kind == createCompletion {
@@ -985,6 +1025,91 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+var llmModes = []authoring.Mode{
+	authoring.ModeGenerate, authoring.ModeImprove, authoring.ModeComplete,
+	authoring.ModeShorten, authoring.ModeAcceptance,
+}
+
+func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	f := m.createForm
+	if f == nil || f.Assistant == nil { return m, nil }
+	a := f.Assistant
+	switch msg.String() {
+	case "esc":
+		f.Assistant = nil
+		return m, focusCreateField(f)
+	case "left":
+		if a.Proposal == nil && !a.Busy { a.Mode = (a.Mode-1+len(llmModes))%len(llmModes) }
+		return m, nil
+	case "right":
+		if a.Proposal == nil && !a.Busy { a.Mode = (a.Mode+1)%len(llmModes) }
+		return m, nil
+	case "1":
+		if a.Proposal != nil { m.applyLLMProposal(true, false, false); return m, nil }
+	case "2":
+		if a.Proposal != nil { m.applyLLMProposal(false, true, false); return m, nil }
+	case "3":
+		if a.Proposal != nil { m.applyLLMProposal(false, false, true); return m, nil }
+	case "enter":
+		if a.Proposal != nil {
+			m.applyLLMProposal(true, true, true)
+			return m, nil
+		}
+		if a.Busy { return m, nil }
+		if strings.TrimSpace(a.Prompt.Value()) == "" && strings.TrimSpace(f.fieldValue("title")) == "" && strings.TrimSpace(f.Description) == "" {
+			a.Error = "Add an instruction or an existing title first"
+			return m, nil
+		}
+		a.Busy, a.Error, m.busy = true, "", true
+		m.status = "Drafting with writing assistant…"
+		return m, m.llmDraftCmd(*f, llmModes[a.Mode])
+	}
+	if a.Proposal == nil && !a.Busy {
+		var cmd tea.Cmd
+		a.Prompt, cmd = a.Prompt.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) llmDraftCmd(form createForm, mode authoring.Mode) tea.Cmd {
+	return func() tea.Msg {
+		proposal, err := m.authoring.Draft(context.Background(), authoring.Request{
+			Mode: mode, Kind: form.Kind, Instruction: form.Assistant.Prompt.Value(),
+			Title: form.fieldValue("title"), Description: form.Description,
+			Project: form.fieldValue("project"), Parent: form.fieldValue("parent"),
+			Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
+			Labels: splitCSV(form.fieldValue("labels")), AllowedLabels: m.localLabelCandidates(),
+		})
+		return llmDraftMsg{proposal: proposal, err: err}
+	}
+}
+
+func (m *Model) applyLLMProposal(title, description, labels bool) {
+	f := m.createForm
+	if f == nil || f.Assistant == nil || f.Assistant.Proposal == nil { return }
+	p := f.Assistant.Proposal
+	if title && p.Title != "" { setPreparedFormValue(f, "title", p.Title) }
+	if description && p.Description != "" { f.Description = p.Description }
+	if labels { setPreparedFormValue(f, "labels", strings.Join(p.Labels, ", ")) }
+	f.Assistant = nil
+	m.err = nil
+	m.status = "Writing proposal applied; review before saving"
+}
+
+func setPreparedFormValue(f *createForm, key, value string) {
+	for i := range f.Fields {
+		field := &f.Fields[i]
+		if field.Key != key { continue }
+		field.Value = value
+		if field.Kind == createText || field.Kind == createCompletion {
+			field.Input.SetValue(value)
+			if field.Kind == createCompletion { refreshCompletion(field) }
+		}
+		return
+	}
 }
 
 func (m Model) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1201,6 +1326,7 @@ func (m Model) createCmd(form createForm) tea.Cmd {
 			Kind: form.Kind, Title: form.fieldValue("title"), Project: form.fieldValue("project"),
 			Parent: form.fieldValue("parent"), Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
 			Weight: mustWeight(form.fieldValue("weight")), Labels: splitCSV(form.fieldValue("labels")),
+			Description: form.Description,
 		})
 		if err != nil {
 			return createResultMsg{Err: err}
@@ -1278,6 +1404,7 @@ func (m Model) newContextualEditForm() (*createForm, error) {
 		f.Title = "Edit epic"
 	}
 	f.Editing, f.OriginalID, f.OriginalTitle, f.OriginalPath = true, item.ID, item.Title, item.Path
+	f.Description = item.Description
 	setFormValue(f, "title", item.Title)
 	setFormValue(f, "project", item.Project)
 	setFormValue(f, "parent", epicIDForRef(m.epics, item.Parent))
@@ -1402,6 +1529,7 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 		item.Template = form.fieldValue("template")
 		item.Weight = mustWeight(form.fieldValue("weight"))
 		item.Labels = splitCSV(form.fieldValue("labels"))
+		item.Description = form.Description
 		item.Assignees = splitCSV(form.fieldValue("assignees"))
 		item.DependsOn = splitCSV(form.fieldValue("depends_on"))
 		item.State = form.fieldValue("state")
@@ -1456,6 +1584,9 @@ func (m Model) renderCreateForm(width, height int) string {
 		return ""
 	}
 	f := m.createForm
+	if f.Assistant != nil {
+		return m.renderLLMAssistant(width, height)
+	}
 	if f.Picker != nil {
 		return m.renderFieldPicker(width, height)
 	}
@@ -1517,8 +1648,32 @@ func (m Model) renderCreateForm(width, height int) string {
 			m.styles.FooterKey.Render("shift+tab")+" previous   "+
 			m.styles.FooterKey.Render("enter")+" choose/next   "+
 			m.styles.FooterKey.Render("ctrl+s")+" "+action+"   "+
+			func() string { if !f.Import && !f.Project && (f.Kind == domain.KindIssue || f.Kind == domain.KindEpic) { return m.styles.FooterKey.Render("ctrl+g")+" assist   " }; return "" }()+
 			m.styles.FooterKey.Render("esc")+" cancel",
 	)
+	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+}
+
+func (m Model) renderLLMAssistant(width, height int) string {
+	f := m.createForm
+	if f == nil || f.Assistant == nil { return "" }
+	a := f.Assistant
+	contentW := max(28, min(88, width-8))
+	lines := []string{m.styles.Title.Render("Writing assistant"), m.styles.Muted.Render("A proposal only; nothing is saved automatically."), ""}
+	if a.Proposal == nil {
+		a.Prompt.SetWidth(max(20, contentW-14))
+		lines = append(lines,
+			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
+			"Prompt  "+a.Prompt.View(), "",
+		)
+		if a.Busy { lines = append(lines, "Drafting…") } else { lines = append(lines, m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel") }
+	} else {
+		p := a.Proposal
+		lines = append(lines, m.styles.Title.Render(p.Title), "", cropLinesFrom(p.Description, 0, max(4, height-11)))
+		if len(p.Labels) > 0 { lines = append(lines, "", m.styles.Muted.Render("Labels: "+strings.Join(p.Labels, ", "))) }
+		lines = append(lines, "", m.styles.FooterKey.Render("1")+" title   "+m.styles.FooterKey.Render("2")+" description   "+m.styles.FooterKey.Render("3")+" labels   "+m.styles.FooterKey.Render("enter")+" apply all   "+m.styles.FooterKey.Render("esc")+" discard")
+	}
+	if a.Error != "" { lines = append(lines, "", m.styles.Error.Render(a.Error)) }
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
