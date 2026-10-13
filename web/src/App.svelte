@@ -1710,9 +1710,7 @@
       ...syncDependencyResolutions,
       [change.id]: {...current, [dependency]: {action: 'detach'}},
     };
-    const nextSources = {...syncSourceOverrides};
-    delete nextSources[change.id];
-    syncSourceOverrides = nextSources;
+    syncSourceOverrides = {...syncSourceOverrides, [change.id]: 'local'};
     panelError = '';
   }
 
@@ -1726,9 +1724,7 @@
       ...syncDependencyResolutions,
       [change.id]: {...current, [dependency]: {action: 'replace', replacement: replacement.trim()}},
     };
-    const nextSources = {...syncSourceOverrides};
-    delete nextSources[change.id];
-    syncSourceOverrides = nextSources;
+    syncSourceOverrides = {...syncSourceOverrides, [change.id]: 'local'};
     panelError = '';
   }
 
