@@ -96,12 +96,9 @@ func New(cfg *config.LLM) (*Client, Status) {
 }
 
 type chatRequest struct {
-	Model          string    `json:"model"`
-	Messages       []Message `json:"messages"`
-	MaxTokens      int       `json:"max_tokens,omitempty"`
-	ResponseFormat struct {
-		Type string `json:"type"`
-	} `json:"response_format"`
+	Model               string    `json:"model"`
+	Messages            []Message `json:"messages"`
+	MaxCompletionTokens int       `json:"max_completion_tokens,omitempty"`
 }
 
 type chatResponse struct {
@@ -114,8 +111,7 @@ type chatResponse struct {
 }
 
 func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string, error) {
-	payload := chatRequest{Model: c.model, Messages: []Message{{Role: "system", Content: input.System}, {Role: "user", Content: input.User}}, MaxTokens: c.maxOutputTokens}
-	payload.ResponseFormat.Type = "json_object"
+	payload := chatRequest{Model: c.model, Messages: []Message{{Role: "system", Content: input.System}, {Role: "user", Content: input.User}}, MaxCompletionTokens: c.maxOutputTokens}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
