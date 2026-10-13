@@ -117,6 +117,9 @@ type SyncApplyRequest struct {
 	Remote            string                                  `json:"remote,omitempty"`
 	ConflictPolicy    portfoliosync.ConflictPolicy            `json:"conflictPolicy,omitempty"`
 	ConflictOverrides map[string]portfoliosync.ConflictPolicy `json:"conflictOverrides,omitempty"`
+	Source             portfoliosync.SyncSource                `json:"source,omitempty"`
+	SourceOverrides    map[string]portfoliosync.SyncSource     `json:"sourceOverrides,omitempty"`
+	DependencyResolutions map[string]portfoliosync.DependencyResolution `json:"dependencyResolutions,omitempty"`
 	ItemIDs           []string                                `json:"itemIds,omitempty"`
 }
 
