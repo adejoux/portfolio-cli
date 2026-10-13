@@ -86,6 +86,9 @@
   let panel = $state('node');
   let syncPlan = $state(null);
   let syncOverrides = $state({});
+  let syncSource = $state('auto');
+  let syncSourceOverrides = $state({});
+  let syncDependencyResolutions = $state({});
   let syncExpanded = $state({});
   let operations = $state.raw([]);
   let activeOperation = $state(null);
@@ -1631,7 +1634,16 @@
   }
 
   function unresolvedSyncConflicts() {
-    return syncConflicts().filter((change) => !syncOverrides[change.id]);
+    if (syncSource !== 'auto') return [];
+    return syncConflicts().filter((change) => !syncOverrides[change.id] && !syncSourceOverrides[change.id]);
+  }
+
+  function syncConflictDecision(id) {
+    if (syncSource === 'local') return 'local';
+    if (syncSource === 'gitlab') return 'remote';
+    if (syncSourceOverrides[id] === 'local') return 'local';
+    if (syncSourceOverrides[id] === 'gitlab') return 'remote';
+    return syncOverrides[id] || '';
   }
 
   function syncFieldLabel(field = '') {
@@ -1677,7 +1689,55 @@
 
   function clearSyncResolutions() {
     syncOverrides = {};
+    syncSourceOverrides = {};
+    syncDependencyResolutions = {};
     panelError = '';
+  }
+
+  function forceSyncItem(id, source) {
+    syncSourceOverrides = {...syncSourceOverrides, [id]: source};
+    const nextDependencies = {...syncDependencyResolutions};
+    delete nextDependencies[id];
+    syncDependencyResolutions = nextDependencies;
+    panelError = '';
+  }
+
+  function detachBlockedDependency(change) {
+    const dependency = change.blockedDependency;
+    if (dependency !== 'parent' && dependency !== 'milestone') return;
+    const current = syncDependencyResolutions[change.id] ?? {};
+    syncDependencyResolutions = {
+      ...syncDependencyResolutions,
+      [change.id]: {...current, [dependency]: {action: 'detach'}},
+    };
+    const nextSources = {...syncSourceOverrides};
+    delete nextSources[change.id];
+    syncSourceOverrides = nextSources;
+    panelError = '';
+  }
+
+  function replaceBlockedDependency(change) {
+    const dependency = change.blockedDependency;
+    if (dependency !== 'parent' && dependency !== 'milestone') return;
+    const replacement = window.prompt(`Local ${dependency} ID to use instead`, '');
+    if (!replacement?.trim()) return;
+    const current = syncDependencyResolutions[change.id] ?? {};
+    syncDependencyResolutions = {
+      ...syncDependencyResolutions,
+      [change.id]: {...current, [dependency]: {action: 'replace', replacement: replacement.trim()}},
+    };
+    const nextSources = {...syncSourceOverrides};
+    delete nextSources[change.id];
+    syncSourceOverrides = nextSources;
+    panelError = '';
+  }
+
+  function syncRepairLabel(change) {
+    if (syncSourceOverrides[change.id] === 'gitlab') return 'GitLab + dependencies';
+    const choice = syncDependencyResolutions[change.id]?.[change.blockedDependency];
+    if (choice?.action === 'detach') return `Detach ${change.blockedDependency}`;
+    if (choice?.action === 'replace') return `Replace with ${choice.replacement}`;
+    return '';
   }
 
   function toggleSyncConflict(id) {
@@ -1689,6 +1749,9 @@
     selected = null;
     syncPlan = null;
     syncOverrides = {};
+    syncSource = 'auto';
+    syncSourceOverrides = {};
+    syncDependencyResolutions = {};
     syncExpanded = {};
     panelError = '';
     try {
@@ -1713,6 +1776,9 @@
       remote: syncPlan.remote,
       conflictPolicy: 'fail',
       conflictOverrides: {...syncOverrides},
+      source: syncSource,
+      sourceOverrides: {...syncSourceOverrides},
+      dependencyResolutions: {...syncDependencyResolutions},
     };
   }
 
@@ -2890,6 +2956,13 @@
           <div class="sync-plan-meta">
             <span>{syncPlan.remote || 'GitLab'}</span>
             <span>revision {syncPlan.revision}</span>
+            <label class="sync-source-choice">Source
+              <select bind:value={syncSource}>
+                <option value="auto">Automatic</option>
+                <option value="local">Force local → GitLab</option>
+                <option value="gitlab">Force GitLab → local</option>
+              </select>
+            </label>
             <button type="button" onclick={showSyncPlan}>Recalculate</button>
           </div>
 
@@ -2916,7 +2989,7 @@
 
             <div class="sync-conflicts">
               {#each conflicts as change (change.id)}
-                {@const decision = syncOverrides[change.id] || ''}
+                {@const decision = syncConflictDecision(change.id)}
                 {@const expanded = syncExpanded[change.id] !== false}
                 <section class="sync-conflict-card" class:unresolved={!decision} class:resolved={!!decision} class:local={decision === 'local'} class:remote={decision === 'remote'}>
                   <button type="button" class="sync-conflict-head" onclick={() => toggleSyncConflict(change.id)}>
@@ -3038,6 +3111,21 @@
                     <small>{change.kind} · {change.action}{change.fields?.length ? ` · ${change.fields.join(', ')}` : ''}</small>
                     {#if change.blockedReason}<div class="sync-blocked-reason"><b>Why:</b> {change.blockedReason}</div>{/if}
                     {#if change.blockedHint}<div class="sync-blocked-hint"><b>How to fix:</b> {change.blockedHint}</div>{/if}
+
+                    {#if change.action === 'blocked' && change.blockedDependency}
+                      <div class="sync-repair-actions">
+                        <button type="button" class:selected={syncSourceOverrides[change.id] === 'gitlab'} onclick={() => forceSyncItem(change.id, 'gitlab')}>
+                          Take GitLab + import dependency
+                        </button>
+                        <button type="button" class:selected={syncDependencyResolutions[change.id]?.[change.blockedDependency]?.action === 'detach'} onclick={() => detachBlockedDependency(change)}>
+                          Detach {change.blockedDependency}
+                        </button>
+                        <button type="button" class:selected={syncDependencyResolutions[change.id]?.[change.blockedDependency]?.action === 'replace'} onclick={() => replaceBlockedDependency(change)}>
+                          Replace…
+                        </button>
+                        {#if syncRepairLabel(change)}<small>Selected: {syncRepairLabel(change)}</small>{/if}
+                      </div>
+                    {/if}
 
                     {#if change.diffs?.length}
                       <details class="sync-nonconflict-details">
