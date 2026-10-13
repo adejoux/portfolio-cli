@@ -27,3 +27,11 @@ func TestResolveMilestoneRef(t *testing.T) {
 		t.Fatal("expected milestone by id")
 	}
 }
+
+func TestParentBlockReasonUnknownLocalParent(t *testing.T) {
+	item := &domain.WorkItem{ID: "iss_1", Kind: domain.KindIssue, Parent: "epc_deleted"}
+	index := NewPortfolioIndex([]*domain.WorkItem{item}, nil, nil, "gitlab-main")
+	if got := parentBlockReason(item, index, "gitlab-main"); got == "" {
+		t.Fatal("expected missing parent to block only the affected item")
+	}
+}
