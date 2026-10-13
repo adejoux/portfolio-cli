@@ -1408,7 +1408,12 @@ func newSyncCmd() *cobra.Command {
 
 	var forceApply bool
 	var conflictPolicy string
+	var syncSource string
 	var applyIDs []string
+	var detachParents []string
+	var detachMilestones []string
+	var replaceParents []string
+	var replaceMilestones []string
 	var noProgress bool
 	applyCmd := &cobra.Command{
 		Use:   "apply",
@@ -1432,8 +1437,20 @@ func newSyncCmd() *cobra.Command {
 			default:
 				return fmt.Errorf("invalid --conflict value %q: expected fail, local, or remote", conflictPolicy)
 			}
-			if forceApply && policy != portfoliosync.ConflictFail && policy != portfoliosync.ConflictLocal {
-				return fmt.Errorf("--force cannot be combined with --conflict=%s; use --conflict=local instead", policy)
+			source := portfoliosync.SyncSource(strings.ToLower(strings.TrimSpace(syncSource)))
+			if source == "" {
+				source = portfoliosync.SourceAuto
+			}
+			switch source {
+			case portfoliosync.SourceAuto, portfoliosync.SourceLocal, portfoliosync.SourceGitLab:
+			default:
+				return fmt.Errorf("invalid --source value %q: expected auto, local, or gitlab", syncSource)
+			}
+			if forceApply {
+				if source != portfoliosync.SourceAuto && source != portfoliosync.SourceLocal {
+					return fmt.Errorf("--force cannot be combined with --source=%s; use --source=local instead", source)
+				}
+				source = portfoliosync.SourceLocal
 			}
 			projectRepo := markdown.NewProjectRepository(cfg)
 			milestoneRepo := markdown.NewMilestoneRepository(cfg)
@@ -1462,6 +1479,48 @@ func newSyncCmd() *cobra.Command {
 					return err
 				}
 			}
+			if source == portfoliosync.SourceGitLab {
+				if _, err := portfolioimport.RefreshMappedWorkItems(cmd.Context(), cfg, remoteName, repo, projectRepo, milestoneRepo, applyIDs); err != nil {
+					return fmt.Errorf("prepare forced GitLab source: %w", err)
+				}
+				items, err = allItems(svc)
+				if err != nil {
+					return err
+				}
+			}
+			dependencyResolutions := map[string]portfoliosync.DependencyResolution{}
+			for _, id := range detachParents {
+				resolution := dependencyResolutions[id]
+				resolution.Parent = &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyDetach}
+				dependencyResolutions[id] = resolution
+			}
+			for _, id := range detachMilestones {
+				resolution := dependencyResolutions[id]
+				resolution.Milestone = &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyDetach}
+				dependencyResolutions[id] = resolution
+			}
+			for _, value := range replaceParents {
+				id, replacement, ok := strings.Cut(value, "=")
+				if !ok || strings.TrimSpace(id) == "" || strings.TrimSpace(replacement) == "" {
+					return fmt.Errorf("invalid --replace-parent %q: expected ITEM=LOCAL_PARENT", value)
+				}
+				resolution := dependencyResolutions[strings.TrimSpace(id)]
+				resolution.Parent = &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyReplace, Replacement: strings.TrimSpace(replacement)}
+				dependencyResolutions[strings.TrimSpace(id)] = resolution
+			}
+			for _, value := range replaceMilestones {
+				id, replacement, ok := strings.Cut(value, "=")
+				if !ok || strings.TrimSpace(id) == "" || strings.TrimSpace(replacement) == "" {
+					return fmt.Errorf("invalid --replace-milestone %q: expected ITEM=LOCAL_MILESTONE", value)
+				}
+				resolution := dependencyResolutions[strings.TrimSpace(id)]
+				resolution.Milestone = &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyReplace, Replacement: strings.TrimSpace(replacement)}
+				dependencyResolutions[strings.TrimSpace(id)] = resolution
+			}
+			sourceOverrides := map[string]portfoliosync.SyncSource{}
+			for id := range dependencyResolutions {
+				sourceOverrides[id] = portfoliosync.SourceLocal
+			}
 			var progress portfoliosync.ProgressFunc
 			var renderer *syncProgressRenderer
 			if !noProgress {
@@ -1470,7 +1529,7 @@ func newSyncCmd() *cobra.Command {
 				defer renderer.Finish()
 			}
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, store)
-			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{Force: forceApply, ConflictPolicy: policy, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr(), Progress: progress})
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{ConflictPolicy: policy, Source: source, SourceOverrides: sourceOverrides, DependencyResolutions: dependencyResolutions, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr(), Progress: progress})
 			if err != nil {
 				return err
 			}
@@ -1491,8 +1550,13 @@ func newSyncCmd() *cobra.Command {
 		},
 	}
 	applyCmd.Flags().StringVar(&conflictPolicy, "conflict", "fail", "conflict policy: fail, local (local wins), or remote (GitLab wins and is pulled locally)")
-	applyCmd.Flags().BoolVar(&forceApply, "force", false, "deprecated alias for --conflict=local")
+	applyCmd.Flags().StringVar(&syncSource, "source", "auto", "force reconciliation source: auto, local, or gitlab")
+	applyCmd.Flags().BoolVar(&forceApply, "force", false, "deprecated alias for --source=local")
 	applyCmd.Flags().StringSliceVar(&applyIDs, "id", nil, "apply only the selected local work item or milestone ID (repeatable)")
+	applyCmd.Flags().StringSliceVar(&detachParents, "detach-parent", nil, "remove the stale parent from the selected local item ID (repeatable)")
+	applyCmd.Flags().StringSliceVar(&detachMilestones, "detach-milestone", nil, "remove the stale milestone from the selected local item ID (repeatable)")
+	applyCmd.Flags().StringSliceVar(&replaceParents, "replace-parent", nil, "replace a parent using ITEM=LOCAL_PARENT (repeatable)")
+	applyCmd.Flags().StringSliceVar(&replaceMilestones, "replace-milestone", nil, "replace a milestone using ITEM=LOCAL_MILESTONE (repeatable)")
 	applyCmd.Flags().BoolVar(&noProgress, "no-progress", false, "disable synchronization progress output")
 	c.AddCommand(applyCmd)
 

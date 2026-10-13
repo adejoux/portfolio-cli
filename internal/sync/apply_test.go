@@ -30,6 +30,18 @@ func TestTopologicalOrderDetectsCycle(t *testing.T) {
 	}
 }
 
+func TestTopologicalOrderKeepsIndependentItemsWhenParentIsMissing(t *testing.T) {
+	broken := &domain.WorkItem{ID: "broken", Kind: domain.KindIssue, Parent: "deleted-parent"}
+	independent := &domain.WorkItem{ID: "independent", Kind: domain.KindIssue, Title: "Independent"}
+	got, err := topologicalOrder([]*domain.WorkItem{broken, independent})
+	if err != nil {
+		t.Fatalf("missing parent must be handled as an item-level block, got %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ordered %d items, want 2", len(got))
+	}
+}
+
 func TestLabelDiff(t *testing.T) {
 	add, remove := labelDiff([]string{"a", "b"}, []string{"b", "c"})
 	if len(add) != 1 || add[0] != "c" || len(remove) != 1 || remove[0] != "a" {
@@ -56,6 +68,25 @@ func TestApplyOptionsConflictPolicyForUsesPerItemOverride(t *testing.T) {
 	}
 }
 
+func TestApplyOptionsSourceForUsesPerItemOverride(t *testing.T) {
+	opts := ApplyOptions{
+		Source: SourceAuto,
+		SourceOverrides: map[string]SyncSource{
+			"iss_local": SourceLocal,
+			"iss_remote": SourceGitLab,
+		},
+	}
+	if got := opts.sourceFor("iss_local"); got != SourceLocal {
+		t.Fatalf("local source = %q, want %q", got, SourceLocal)
+	}
+	if got := opts.sourceFor("iss_remote"); got != SourceGitLab {
+		t.Fatalf("remote source = %q, want %q", got, SourceGitLab)
+	}
+	if got := opts.sourceFor("other"); got != SourceAuto {
+		t.Fatalf("fallback source = %q, want %q", got, SourceAuto)
+	}
+}
+
 func TestApplyOptionsSelectedFiltersIDs(t *testing.T) {
 	opts := ApplyOptions{ItemIDs: []string{"iss_1", "epc_2"}}
 	if !opts.selected("iss_1") || !opts.selected("epc_2") {
@@ -66,5 +97,14 @@ func TestApplyOptionsSelectedFiltersIDs(t *testing.T) {
 	}
 	if !(ApplyOptions{}).selected("anything") {
 		t.Fatal("empty ItemIDs should mean apply all")
+	}
+}
+
+func TestApplyOptionsReportsNormalizedProgress(t *testing.T) {
+	var got ProgressEvent
+	opts := ApplyOptions{Progress: func(event ProgressEvent) { got = event }}
+	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: 2, Total: 4})
+	if got.PhaseCount != ProgressPhaseCount || got.Message != string(ProgressItems) {
+		t.Fatalf("progress = %#v", got)
 	}
 }

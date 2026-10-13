@@ -62,6 +62,8 @@ type Change struct {
 	Diffs         []FieldDiff `json:"diffs,omitempty"`
 	BlockedReason string      `json:"blockedReason,omitempty"`
 	BlockedHint   string      `json:"blockedHint,omitempty"`
+	BlockedDependency string   `json:"blockedDependency,omitempty"`
+	BlockedReference  string   `json:"blockedReference,omitempty"`
 }
 
 type Plan struct {

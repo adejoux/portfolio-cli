@@ -491,13 +491,13 @@ portfolio sync apply --remote gitlab-main
 
 Epics are created in `remotes.<name>.group_path`. Issues are created in the GitLab project configured by `project.gitlab.path`. Parent relationships are applied with the Work Item hierarchy widget, so an issue in a project can reference a global group epic.
 
-For already-linked Markdown imported from GitLab or snapshots created by an older version, establish the initial remote timestamp baseline explicitly:
+To overwrite GitLab from local Markdown regardless of which side is newer, force the source explicitly:
 
 ```bash
-portfolio sync apply --remote gitlab-main --force
+portfolio sync apply --remote gitlab-main --source=local
 ```
 
-After every successful push or pull, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. The baseline stores both the local checksum and the normalized GitLab checksum. If only GitLab changed, the change is pulled into Markdown. If only Markdown changed, it is pushed. If both sides changed, apply stops with a conflict unless `--force` is supplied, in which case local wins.
+After every successful push or pull, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. The baseline stores both the local checksum and the normalized GitLab checksum. If only GitLab changed, the change is pulled into Markdown. If only Markdown changed, it is pushed. If both sides changed, apply stops with a conflict unless a source is chosen.
 
 ## Global milestones
 
@@ -578,7 +578,19 @@ portfolio sync apply --remote gitlab-main --conflict=local
 portfolio sync apply --remote gitlab-main --conflict=remote
 ```
 
-`--force` remains available as a deprecated compatibility alias for `--conflict=local`.
+`--conflict` resolves detected three-way conflicts. `--source` is stronger: it
+forces the direction even when timestamps or the existing plan would normally
+choose the other side.
+
+```bash
+# Always overwrite GitLab from Markdown for the selected item
+portfolio sync apply --remote gitlab-main --id iss_01ABC --source=local
+
+# Always take GitLab. Missing remote parents and milestones are imported first.
+portfolio sync apply --remote gitlab-main --id iss_01ABC --source=gitlab
+```
+
+`--force` remains available as a deprecated compatibility alias for `--source=local`.
 
 ## Interactive TUI
 
@@ -718,7 +730,16 @@ portfolio sync apply --remote gitlab-main --id iss_01ABC --conflict=remote
 portfolio sync apply --remote gitlab-main --id epc_01XYZ --conflict=local
 ```
 
-`--id` is repeatable. A selected issue is not allowed to implicitly create an unsynchronized parent epic or milestone; synchronize those dependencies first.
+`--id` is repeatable. Broken local dependencies block only their own item. They
+can be repaired by taking GitLab with `--source=gitlab`, detached explicitly,
+or replaced with another local object:
+
+```bash
+portfolio sync apply --id iss_01ABC --detach-parent iss_01ABC
+portfolio sync apply --id iss_01ABC --detach-milestone iss_01ABC
+portfolio sync apply --id iss_01ABC --replace-parent iss_01ABC=epc_01XYZ
+portfolio sync apply --id iss_01ABC --replace-milestone iss_01ABC=mil_01QAP4
+```
 
 The TUI diff view shows structured fields side by side and renders the Markdown description as a unified line diff (`-` local, `+` GitLab).
 

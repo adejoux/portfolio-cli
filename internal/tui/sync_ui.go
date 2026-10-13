@@ -70,24 +70,48 @@ func (m Model) buildSyncBatch(global bool) syncBatchRequest {
 			}
 			continue
 		}
+		source := m.sourceOverrides[r.ID]
 		switch r.Action {
 		case portfoliosync.ActionBlocked:
-			request.BlockedCount++
-			continue
-		case portfoliosync.ActionConflict:
-			switch m.resolutions[r.ID] {
-			case portfoliosync.ConflictLocal:
-				request.LocalCount++
-			case portfoliosync.ConflictRemote:
-				request.RemoteCount++
-			default:
-				request.UnresolvedCount++
+			_, hasDependencyResolution := m.dependencyResolutions[r.ID]
+			if source != portfoliosync.SourceGitLab && !hasDependencyResolution {
+				request.BlockedCount++
 				continue
 			}
+			if source == portfoliosync.SourceGitLab {
+				request.RemoteCount++
+			} else {
+				request.LocalCount++
+			}
+		case portfoliosync.ActionConflict:
+			switch source {
+			case portfoliosync.SourceLocal:
+				request.LocalCount++
+			case portfoliosync.SourceGitLab:
+				request.RemoteCount++
+			default:
+				switch m.resolutions[r.ID] {
+				case portfoliosync.ConflictLocal:
+					request.LocalCount++
+				case portfoliosync.ConflictRemote:
+					request.RemoteCount++
+				default:
+					request.UnresolvedCount++
+					continue
+				}
+			}
 		case portfoliosync.ActionPull:
-			request.RemoteCount++
+			if source == portfoliosync.SourceLocal {
+				request.LocalCount++
+			} else {
+				request.RemoteCount++
+			}
 		case portfoliosync.ActionCreate, portfoliosync.ActionUpdate, portfoliosync.ActionClose:
-			request.LocalCount++
+			if source == portfoliosync.SourceGitLab {
+				request.RemoteCount++
+			} else {
+				request.LocalCount++
+			}
 		default:
 			continue
 		}
@@ -183,6 +207,67 @@ func (m *Model) resolveSyncSelection(policy portfoliosync.ConflictPolicy) int {
 	return resolved
 }
 
+func (m *Model) forceSyncSelection(source portfoliosync.SyncSource) int {
+	if m.sourceOverrides == nil {
+		m.sourceOverrides = map[string]portfoliosync.SyncSource{}
+	}
+	forced := 0
+	apply := func(r row) {
+		if r.CollectionAction != "" || r.Action == portfoliosync.ActionNoop {
+			return
+		}
+		m.sourceOverrides[r.ID] = source
+		if source == portfoliosync.SourceGitLab {
+			delete(m.dependencyResolutions, r.ID)
+		}
+		if m.syncSelected == nil {
+			m.syncSelected = map[string]bool{}
+		}
+		m.syncSelected[r.ID] = true
+		forced++
+	}
+	if len(m.syncSelected) == 0 {
+		if r, ok := m.selected(); ok {
+			apply(r)
+		}
+		return forced
+	}
+	for _, r := range m.syncRows() {
+		if m.syncSelected[r.ID] {
+			apply(r)
+		}
+	}
+	return forced
+}
+
+func (m *Model) detachSelectedSyncDependency() bool {
+	r, ok := m.selected()
+	if !ok || r.Action != portfoliosync.ActionBlocked || (r.BlockedDependency != "parent" && r.BlockedDependency != "milestone") {
+		return false
+	}
+	if m.dependencyResolutions == nil {
+		m.dependencyResolutions = map[string]portfoliosync.DependencyResolution{}
+	}
+	resolution := m.dependencyResolutions[r.ID]
+	choice := &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyDetach}
+	if r.BlockedDependency == "parent" {
+		resolution.Parent = choice
+	} else {
+		resolution.Milestone = choice
+	}
+	m.dependencyResolutions[r.ID] = resolution
+	if m.sourceOverrides == nil {
+		m.sourceOverrides = map[string]portfoliosync.SyncSource{}
+	}
+	m.sourceOverrides[r.ID] = portfoliosync.SourceLocal
+	if m.syncSelected == nil {
+		m.syncSelected = map[string]bool{}
+	}
+	m.syncSelected[r.ID] = true
+	m.status = fmt.Sprintf("%s will be detached from %s during sync", r.BlockedDependency, r.ID)
+	return true
+}
+
 func (m *Model) beginSyncBatch(request syncBatchRequest) tea.Cmd {
 	if m.syncExecution == nil {
 		m.syncExecution = map[string]syncExecutionState{}
@@ -248,6 +333,8 @@ func (m *Model) removeAppliedSyncRows(ids []string) {
 		remove[id] = true
 		delete(m.syncExecution, id)
 		delete(m.resolutions, id)
+		delete(m.sourceOverrides, id)
+		delete(m.dependencyResolutions, id)
 		delete(m.syncSelected, id)
 	}
 	changes := m.syncChanges[:0]
@@ -279,6 +366,16 @@ func (m *Model) pruneSyncSelection() {
 	for id := range m.resolutions {
 		if !valid[id] {
 			delete(m.resolutions, id)
+		}
+	}
+	for id := range m.sourceOverrides {
+		if !valid[id] {
+			delete(m.sourceOverrides, id)
+		}
+	}
+	for id := range m.dependencyResolutions {
+		if !valid[id] {
+			delete(m.dependencyResolutions, id)
 		}
 	}
 }
@@ -406,6 +503,14 @@ func (m Model) syncPlanBadge(r row) string {
 	if badge := m.syncExecutionBadge(r); badge != "" {
 		return badge
 	}
+	if r.Action != portfoliosync.ActionBlocked {
+		switch m.sourceOverrides[r.ID] {
+		case portfoliosync.SourceLocal:
+			return m.styles.Push.Render("↑ LOCAL")
+		case portfoliosync.SourceGitLab:
+			return m.styles.Pull.Render("↓ GITLAB")
+		}
+	}
 	switch r.Action {
 	case portfoliosync.ActionConflict:
 		switch m.resolutions[r.ID] {
@@ -421,6 +526,12 @@ func (m Model) syncPlanBadge(r row) string {
 	case portfoliosync.ActionCreate, portfoliosync.ActionUpdate, portfoliosync.ActionClose:
 		return m.styles.Push.Render("↑ LOCAL")
 	case portfoliosync.ActionBlocked:
+		if m.sourceOverrides[r.ID] == portfoliosync.SourceGitLab {
+			return m.styles.Pull.Render("↓ REPAIR")
+		}
+		if _, ok := m.dependencyResolutions[r.ID]; ok {
+			return m.styles.Push.Render("↑ DETACH")
+		}
 		return m.styles.Conflict.Render("⚠ BLOCKED")
 	default:
 		return ""

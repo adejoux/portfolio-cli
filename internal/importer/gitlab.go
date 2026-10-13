@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/markdown"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
@@ -130,6 +131,83 @@ func (i *GitLabImporter) ImportIssue(ctx context.Context, iid string, opts GitLa
 		}
 	}
 	return results, err
+}
+
+// ImportRemoteID refreshes one mapped GitLab work item and recursively imports
+// any parent or milestone that is missing locally. It is used by forced
+// GitLab-to-local synchronization to repair stale local relationships before
+// the regular reconciliation pass records its baseline.
+func (i *GitLabImporter) ImportRemoteID(ctx context.Context, remoteID string, opts GitLabOptions) ([]Result, error) {
+	remote, err := i.client.Get(ctx, strings.TrimSpace(remoteID))
+	if err != nil {
+		return nil, err
+	}
+	projectID := ""
+	if remote.Kind == domain.KindIssue {
+		project, err := i.findProjectByGitLabPath(remote.NamespacePath, opts.RemoteName)
+		if err != nil {
+			return nil, fmt.Errorf("refresh issue %q: %w", remote.Title, err)
+		}
+		projectID = project.ID
+	}
+	opts.Update = true
+	var results []Result
+	_, err = i.importWorkItem(ctx, remote, projectID, opts, &results, map[string]bool{}, nil)
+	return results, err
+}
+
+// RefreshMappedWorkItems refreshes the selected linked items from GitLab. An
+// empty itemIDs slice selects every linked item, matching sync apply semantics.
+func RefreshMappedWorkItems(
+	ctx context.Context,
+	cfg config.Config,
+	remoteName string,
+	items *markdown.Repository,
+	projects *markdown.ProjectRepository,
+	milestones *markdown.MilestoneRepository,
+	itemIDs []string,
+) ([]Result, error) {
+	remoteCfg, ok := cfg.Remotes[remoteName]
+	if !ok {
+		return nil, fmt.Errorf("remote %q is not configured", remoteName)
+	}
+	client, err := gitlabremote.New(remoteCfg)
+	if err != nil {
+		return nil, err
+	}
+	selected := map[string]bool{}
+	for _, id := range itemIDs {
+		selected[id] = true
+	}
+	all := []*domain.WorkItem{}
+	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+		listed, err := items.List(kind)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, listed...)
+	}
+	importer := NewGitLab(client, items, projects, milestones)
+	opts := GitLabOptions{RemoteName: remoteName, GroupPath: remoteCfg.GroupPath, Update: true}
+	seenRemote := map[string]bool{}
+	var results []Result
+	for _, item := range all {
+		if len(selected) > 0 && !selected[item.ID] {
+			continue
+		}
+		ref := item.Remotes[remoteName]
+		remoteID := strings.TrimSpace(ref.ID)
+		if remoteID == "" || seenRemote[remoteID] {
+			continue
+		}
+		seenRemote[remoteID] = true
+		imported, err := importer.ImportRemoteID(ctx, remoteID, opts)
+		if err != nil {
+			return results, fmt.Errorf("refresh %s %s from GitLab: %w", item.Kind, item.ID, err)
+		}
+		results = append(results, imported...)
+	}
+	return results, nil
 }
 
 func (i *GitLabImporter) cacheAssignees(remoteName string, remote gitlabremote.WorkItem) error {

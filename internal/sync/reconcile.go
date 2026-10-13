@@ -113,6 +113,18 @@ func milestoneBlockReason(item *domain.WorkItem, milestones []*domain.Milestone,
 	return ""
 }
 
+func parentBlockReason(item *domain.WorkItem, index *PortfolioIndex, remoteName string) string {
+	if strings.TrimSpace(item.Parent) == "" {
+		return ""
+	}
+	parent := index.Item(item.Parent)
+	if parent == nil {
+		return fmt.Sprintf("references unknown local parent %q", item.Parent)
+	}
+	_ = remoteName
+	return ""
+}
+
 func RemoteWorkItemChecksum(item gitlabremote.WorkItem) string {
 	labels := append([]string(nil), item.Labels...)
 	assignees := append([]string(nil), item.Assignees...)
@@ -381,10 +393,28 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		if item == nil {
 			continue
 		}
+		if reason := parentBlockReason(item, index, remoteName); reason != "" {
+			c.Action = ActionBlocked
+			c.BlockedReason = reason
+			c.BlockedHint = "Take GitLab to import the remote parent, choose an existing local parent, or detach the stale parent reference."
+			c.BlockedDependency = "parent"
+			c.BlockedReference = item.Parent
+			c.Fields = []string{"parent"}
+			localState := ItemState{
+				Title: item.Title, Description: normalizeManagedDescription(item.Description),
+				State: strings.ToLower(item.State), Status: item.Status, Project: item.Project,
+				Parent: item.Parent, Milestone: item.Milestone,
+				Labels: sortedCopy(item.Labels), Assignees: sortedCopy(item.Assignees),
+			}
+			c.Local = &localState
+			continue
+		}
 		if reason := milestoneBlockReason(item, milestones, remoteName); reason != "" {
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.BlockedHint = fmt.Sprintf("Choose an existing milestone, import or create %q locally, or remove the milestone reference from the item.", item.Milestone)
+			c.BlockedDependency = "milestone"
+			c.BlockedReference = item.Milestone
 			c.Fields = []string{"milestone"}
 			localState := ItemState{
 				Title: item.Title, Description: normalizeManagedDescription(item.Description),

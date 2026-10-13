@@ -102,6 +102,8 @@ type Model struct {
 	syncChanges         []portfoliosync.Change
 	collectionChanges   []portfoliosync.CollectionChange
 	resolutions         map[string]portfoliosync.ConflictPolicy
+	sourceOverrides     map[string]portfoliosync.SyncSource
+	dependencyResolutions map[string]portfoliosync.DependencyResolution
 	syncSelected        map[string]bool
 	syncExecution       map[string]syncExecutionState
 	syncConfirm         *syncBatchRequest
@@ -179,6 +181,8 @@ type row struct {
 	RemoteState      *portfoliosync.ItemState
 	BlockedReason    string
 	BlockedHint      string
+	BlockedDependency string
+	BlockedReference  string
 	Synthetic        bool
 	CollectionAction portfoliosync.CollectionAction
 	CollectionKind   portfoliosync.CollectionKind
@@ -416,6 +420,8 @@ func Run(opts Options) error {
 		page:             PagePortfolio,
 		expanded:         map[string]bool{},
 		resolutions:      map[string]portfoliosync.ConflictPolicy{},
+		sourceOverrides:  map[string]portfoliosync.SyncSource{},
+		dependencyResolutions: map[string]portfoliosync.DependencyResolution{},
 		syncSelected:     map[string]bool{},
 		syncExecution:    map[string]syncExecutionState{},
 		viewStates:       map[Page]viewState{},
@@ -602,6 +608,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, id := range msg.request.RowIDs {
 			m.syncExecution[id] = syncExecutionState{Status: syncExecutionSynced}
 			delete(m.resolutions, id)
+			delete(m.sourceOverrides, id)
+			delete(m.dependencyResolutions, id)
 			delete(m.syncSelected, id)
 		}
 		m.syncResultStatus = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
@@ -1150,9 +1158,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			resolved := m.resolveSyncSelection(portfoliosync.ConflictLocal)
 			if resolved == 0 {
-				m.status = "Select one or more conflicts first"
+				resolved = m.forceSyncSelection(portfoliosync.SourceLocal)
+			}
+			if resolved == 0 {
+				m.status = "Select one or more sync items first"
 			} else {
-				m.status = fmt.Sprintf("%d conflict(s): local wins", resolved)
+				m.status = fmt.Sprintf("%d item(s): force local → GitLab", resolved)
 			}
 		} else {
 			m.setExpanded(true)
@@ -1165,9 +1176,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			resolved := m.resolveSyncSelection(portfoliosync.ConflictRemote)
 			if resolved == 0 {
-				m.status = "Select one or more conflicts first"
+				resolved = m.forceSyncSelection(portfoliosync.SourceGitLab)
+			}
+			if resolved == 0 {
+				m.status = "Select one or more sync items first"
 			} else {
-				m.status = fmt.Sprintf("%d conflict(s): GitLab wins", resolved)
+				m.status = fmt.Sprintf("%d item(s): force GitLab → local", resolved)
 			}
 		} else {
 			m.status = "Reloading local files"
@@ -1249,6 +1263,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if _, ok := m.selected(); ok {
 				m.diffView = true
 				m.detailOffset = 0
+			}
+		}
+	case "D", "shift+d":
+		if m.page == PageSync {
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			if !m.detachSelectedSyncDependency() {
+				m.status = "Select a blocked parent or milestone dependency first"
 			}
 		}
 	case " ", "space":
@@ -3624,6 +3648,10 @@ func (m Model) renderBlockedDetails(r row, width, height int) string {
 		lines = append(lines, "", m.styles.FooterKey.Render("m")+" choose/remove milestone   "+
 			m.styles.FooterKey.Render("e")+" edit fields")
 	}
+	if r.CollectionAction == "" && (r.BlockedDependency == "parent" || r.BlockedDependency == "milestone") {
+		lines = append(lines, "", m.styles.FooterKey.Render("r")+" take GitLab + import dependency   "+
+			m.styles.FooterKey.Render("D")+" detach relation")
+	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
@@ -3757,7 +3785,7 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageSync && m.diffView {
 		pairs = [][2]string{{"esc", "back"}, {"space", "select"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "source"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "force source"}, {"D", "detach blocked"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
 	} else if m.page == PageBoard {
 		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"o", "open web"}, {"tab", "issues/epics"}, {"H/L", "move"}, {"enter", "details"}, {"f", "filters"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"q", "quit"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
@@ -4023,7 +4051,7 @@ func (m Model) syncRows() []row {
 		if c.Action == portfoliosync.ActionNoop {
 			continue
 		}
-		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState, BlockedReason: c.BlockedReason, BlockedHint: c.BlockedHint}
+		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState, BlockedReason: c.BlockedReason, BlockedHint: c.BlockedHint, BlockedDependency: c.BlockedDependency, BlockedReference: c.BlockedReference}
 		if item := m.findWorkItem(c.ID); item != nil {
 			base := m.workItemRow(item, 0, false, false)
 			r.Path, r.Description, r.State, r.Status, r.Weight = base.Path, base.Description, base.State, base.Status, base.Weight
@@ -4166,6 +4194,14 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portf
 	for id, p := range m.resolutions {
 		overrides[id] = p
 	}
+	sourceOverrides := make(map[string]portfoliosync.SyncSource, len(m.sourceOverrides))
+	for id, source := range m.sourceOverrides {
+		sourceOverrides[id] = source
+	}
+	dependencyResolutions := make(map[string]portfoliosync.DependencyResolution, len(m.dependencyResolutions))
+	for id, resolution := range m.dependencyResolutions {
+		dependencyResolutions[id] = resolution
+	}
 	debug := m.debug
 	debugOut := io.Discard
 	if m.logger != nil {
@@ -4204,11 +4240,33 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portf
 			}
 			itemIDs = uniqueIDs
 		}
+		forceGitLabIDs := []string{}
+		for _, id := range itemIDs {
+			if sourceOverrides[id] == portfoliosync.SourceGitLab {
+				forceGitLabIDs = append(forceGitLabIDs, id)
+			}
+		}
+		if len(forceGitLabIDs) > 0 {
+			if _, err := portfolioimport.RefreshMappedWorkItems(ctx, cfg, remote, itemsRepo, projectRepo, milestoneRepo, forceGitLabIDs); err != nil {
+				return syncApplyMsg{request: request, err: fmt.Errorf("prepare forced GitLab source: %w", err)}
+			}
+			epics, err := itemsRepo.List(domain.KindEpic)
+			if err != nil {
+				return syncApplyMsg{request: request, err: err}
+			}
+			issues, err := itemsRepo.List(domain.KindIssue)
+			if err != nil {
+				return syncApplyMsg{request: request, err: err}
+			}
+			items = append(epics, issues...)
+		}
 		if len(itemIDs) > 0 {
 			var err error
 			result, err = portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(ctx, remote, items, portfoliosync.ApplyOptions{
 				ConflictPolicy:    portfoliosync.ConflictFail,
 				ConflictOverrides: overrides,
+				SourceOverrides:    sourceOverrides,
+				DependencyResolutions: dependencyResolutions,
 				ItemIDs:           itemIDs,
 				DebugGraphQL:      debug,
 				DebugOut:          debugOut,
