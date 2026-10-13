@@ -17,6 +17,34 @@ import (
 
 type ConflictPolicy string
 
+// SyncSource forces the direction of reconciliation independently from the
+// timestamps stored in the last synchronization baseline.
+type SyncSource string
+
+const (
+	SourceAuto   SyncSource = "auto"
+	SourceLocal  SyncSource = "local"
+	SourceGitLab SyncSource = "gitlab"
+)
+
+type DependencyAction string
+
+const (
+	DependencyBlock   DependencyAction = "block"
+	DependencyDetach  DependencyAction = "detach"
+	DependencyReplace DependencyAction = "replace"
+)
+
+type DependencyChoice struct {
+	Action      DependencyAction `json:"action"`
+	Replacement string           `json:"replacement,omitempty"`
+}
+
+type DependencyResolution struct {
+	Parent    *DependencyChoice `json:"parent,omitempty"`
+	Milestone *DependencyChoice `json:"milestone,omitempty"`
+}
+
 const (
 	ConflictFail   ConflictPolicy = "fail"
 	ConflictLocal  ConflictPolicy = "local"
@@ -27,10 +55,33 @@ type ApplyOptions struct {
 	Force             bool // Deprecated compatibility alias for ConflictLocal.
 	ConflictPolicy    ConflictPolicy
 	ConflictOverrides map[string]ConflictPolicy
+	Source             SyncSource
+	SourceOverrides    map[string]SyncSource
+	DependencyResolutions map[string]DependencyResolution
 	ItemIDs           []string
 	DebugGraphQL      bool
 	DebugOut          io.Writer
 	Progress          ProgressFunc
+}
+
+func (o ApplyOptions) source() SyncSource {
+	if o.Force {
+		return SourceLocal
+	}
+	if o.Source == "" {
+		return SourceAuto
+	}
+	return o.Source
+}
+
+func (o ApplyOptions) sourceFor(id string) SyncSource {
+	if source, ok := o.SourceOverrides[id]; ok {
+		switch source {
+		case SourceAuto, SourceLocal, SourceGitLab:
+			return source
+		}
+	}
+	return o.source()
 }
 
 func (o ApplyOptions) conflictPolicy() ConflictPolicy {
@@ -98,6 +149,9 @@ func NewApplier(cfg config.Config, repo *markdown.Repository, projects *markdown
 }
 
 func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.WorkItem, opts ApplyOptions) (ApplyResult, error) {
+	if err := a.applyDependencyResolutions(items, opts); err != nil {
+		return ApplyResult{}, err
+	}
 	opts.reportProgress(ProgressEvent{Phase: ProgressPrepare, PhaseIndex: 1, Current: 0, Total: 1, Message: "Preparing synchronization"})
 	remoteCfg, ok := a.cfg.Remotes[remoteName]
 	if !ok {
@@ -175,6 +229,14 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 		ref, linked := item.Remotes[remoteName]
 		if !linked || strings.TrimSpace(ref.ID) == "" {
+			if opts.sourceFor(item.ID) == SourceGitLab {
+				c := changes[item.ID]
+				c.Action = ActionBlocked
+				c.Fields = []string{"remote mapping"}
+				c.BlockedReason = "cannot force GitLab as source because this local item has no GitLab mapping"
+				c.BlockedHint = "Import or link the GitLab work item first, or choose local as the source to create it in GitLab."
+				changes[item.ID] = c
+			}
 			continue
 		}
 		summary, ok := summaries[ref.ID]
@@ -185,7 +247,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		prev, known := snapshot.Items[item.ID]
 		localChanged := !known || prev.Checksum != Checksum(item)
 		remoteMayHaveChanged := !known || remoteSummaryMayHaveChanged(prev, summary)
-		if localChanged || remoteMayHaveChanged {
+		if localChanged || remoteMayHaveChanged || opts.sourceFor(item.ID) != SourceAuto {
 			needsDetails[item.ID] = true
 			detailIDs = append(detailIDs, ref.ID)
 		}
@@ -206,15 +268,6 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	adoptBaseline := map[string]gitlabremote.WorkItem{}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
-			continue
-		}
-		if strings.TrimSpace(item.Milestone) != "" && resolveMilestoneRef(milestoneByRef, item.Milestone) == nil {
-			c := changes[item.ID]
-			c.Action = ActionBlocked
-			c.Fields = []string{"milestone"}
-			c.BlockedReason = fmt.Sprintf("references unknown local milestone %q", item.Milestone)
-			c.BlockedHint = fmt.Sprintf("Choose an existing milestone, import or create %q locally, or remove the milestone reference from the item.", item.Milestone)
-			changes[item.ID] = c
 			continue
 		}
 		ref, linked := item.Remotes[remoteName]
@@ -256,6 +309,16 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		} else {
 			action = reconcileAction(item, prev, known, remoteItem)
 		}
+		switch opts.sourceFor(item.ID) {
+		case SourceGitLab:
+			action = ActionPull
+		case SourceLocal:
+			if item.State == "closed" && known && prev.State != "closed" {
+				action = ActionClose
+			} else {
+				action = ActionUpdate
+			}
+		}
 		if action == ActionConflict {
 			switch opts.conflictPolicyFor(item.ID) {
 			case ConflictRemote:
@@ -278,15 +341,38 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		changes[item.ID] = c
 	}
 
-	// Preflight dependency validation. Invalid milestone references block only
+	// Preflight dependency validation. Invalid dependency references block only
 	// the affected work item; independent items continue to synchronize.
 	blocked := map[string]BlockedItem{}
+	for id, change := range changes {
+		if change.Action == ActionBlocked && opts.selected(id) {
+			blocked[id] = BlockedItem{Reason: change.BlockedReason, Hint: change.BlockedHint}
+		}
+	}
 	for id := range missingRemote {
 		blocked[id] = BlockedItem{Reason: "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible", Hint: "Check access to the item and its GitLab ID. If it was deleted, remove the stale remote mapping; if it moved, re-import it from the new project."}
 	}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
 			continue
+		}
+		action := changes[item.ID].Action
+		if action == ActionPull || action == ActionNoop || action == ActionBlocked {
+			continue
+		}
+		if strings.TrimSpace(item.Parent) != "" {
+			parent := index.Item(item.Parent)
+			if parent == nil {
+				blocked[item.ID] = BlockedItem{Reason: fmt.Sprintf("references unknown local parent %q", item.Parent), Hint: "Take GitLab to import the remote parent, choose an existing local parent, or detach the stale parent reference."}
+				continue
+			}
+			ref := parent.Remotes[remoteName]
+			if strings.TrimSpace(ref.ID) == "" {
+				if !opts.selected(parent.ID) {
+					blocked[item.ID] = BlockedItem{Reason: fmt.Sprintf("parent %s is not synchronized to %s", parent.ID, remoteName), Hint: "Include or synchronize the parent first, choose another parent, or detach the parent reference."}
+					continue
+				}
+			}
 		}
 		if strings.TrimSpace(item.Milestone) == "" {
 			continue
@@ -550,6 +636,75 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	return result, nil
 }
 
+func (a *Applier) applyDependencyResolutions(items []*domain.WorkItem, opts ApplyOptions) error {
+	if len(opts.DependencyResolutions) == 0 {
+		return nil
+	}
+	index := NewPortfolioIndex(items, nil, nil, "")
+	milestones, err := a.milestones.List()
+	if err != nil {
+		return err
+	}
+	milestoneByRef := map[string]*domain.Milestone{}
+	for _, milestone := range milestones {
+		milestoneByRef[milestone.ID] = milestone
+		milestoneByRef[milestone.Slug] = milestone
+		milestoneByRef[strings.ToLower(milestone.Title)] = milestone
+	}
+	for _, item := range items {
+		resolution, ok := opts.DependencyResolutions[item.ID]
+		if !ok || !opts.selected(item.ID) {
+			continue
+		}
+		changed := false
+		if choice := resolution.Parent; choice != nil {
+			switch choice.Action {
+			case DependencyDetach:
+				item.Parent = ""
+				changed = true
+			case DependencyReplace:
+				replacement := strings.TrimSpace(choice.Replacement)
+				if replacement == "" || index.Item(replacement) == nil {
+					return fmt.Errorf("cannot replace parent of %s: unknown local work item %q", item.ID, replacement)
+				}
+				if replacement == item.ID {
+					return fmt.Errorf("cannot replace parent of %s with itself", item.ID)
+				}
+				item.Parent = replacement
+				changed = true
+			case "", DependencyBlock:
+			default:
+				return fmt.Errorf("invalid parent dependency action %q for %s", choice.Action, item.ID)
+			}
+		}
+		if choice := resolution.Milestone; choice != nil {
+			switch choice.Action {
+			case DependencyDetach:
+				item.Milestone = ""
+				changed = true
+			case DependencyReplace:
+				replacement := strings.TrimSpace(choice.Replacement)
+				milestone := resolveMilestoneRef(milestoneByRef, replacement)
+				if milestone == nil {
+					return fmt.Errorf("cannot replace milestone of %s: unknown local milestone %q", item.ID, replacement)
+				}
+				item.Milestone = milestone.ID
+				changed = true
+			case "", DependencyBlock:
+			default:
+				return fmt.Errorf("invalid milestone dependency action %q for %s", choice.Action, item.ID)
+			}
+		}
+		if changed {
+			item.UpdatedAt = time.Now().UTC()
+			if err := a.repo.Save(item); err != nil {
+				return fmt.Errorf("save dependency resolution for %s %s: %w", item.Kind, item.ID, err)
+			}
+		}
+	}
+	return nil
+}
+
 func saveProgress(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteUpdatedAt time.Time) error {
 	if snapshot.Items == nil {
 		snapshot.Items = map[string]SnapshotItem{}
@@ -736,10 +891,7 @@ func topologicalApplyOrder(items []*domain.WorkItem, opts ApplyOptions) ([]*doma
 		state[item.ID] = 1
 		if item.Parent != "" {
 			parent := index.Item(item.Parent)
-			if parent == nil {
-				return fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
-			}
-			if selected[parent.ID] {
+			if parent != nil && selected[parent.ID] {
 				if err := visit(parent); err != nil {
 					return err
 				}
@@ -774,11 +926,10 @@ func topologicalOrder(items []*domain.WorkItem) ([]*domain.WorkItem, error) {
 		state[item.ID] = 1
 		if item.Parent != "" {
 			parent := index.Item(item.Parent)
-			if parent == nil {
-				return fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
-			}
-			if err := visit(parent); err != nil {
-				return err
+			if parent != nil {
+				if err := visit(parent); err != nil {
+					return err
+				}
 			}
 		}
 		state[item.ID] = 2
