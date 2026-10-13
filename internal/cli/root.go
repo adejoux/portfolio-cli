@@ -1517,6 +1517,10 @@ func newSyncCmd() *cobra.Command {
 				resolution.Milestone = &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyReplace, Replacement: strings.TrimSpace(replacement)}
 				dependencyResolutions[strings.TrimSpace(id)] = resolution
 			}
+			sourceOverrides := map[string]portfoliosync.SyncSource{}
+			for id := range dependencyResolutions {
+				sourceOverrides[id] = portfoliosync.SourceLocal
+			}
 			var progress portfoliosync.ProgressFunc
 			var renderer *syncProgressRenderer
 			if !noProgress {
@@ -1525,7 +1529,7 @@ func newSyncCmd() *cobra.Command {
 				defer renderer.Finish()
 			}
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, store)
-			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{ConflictPolicy: policy, Source: source, DependencyResolutions: dependencyResolutions, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr(), Progress: progress})
+			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{ConflictPolicy: policy, Source: source, SourceOverrides: sourceOverrides, DependencyResolutions: dependencyResolutions, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr(), Progress: progress})
 			if err != nil {
 				return err
 			}
