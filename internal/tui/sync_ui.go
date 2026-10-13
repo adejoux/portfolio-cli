@@ -256,7 +256,10 @@ func (m *Model) detachSelectedSyncDependency() bool {
 		resolution.Milestone = choice
 	}
 	m.dependencyResolutions[r.ID] = resolution
-	delete(m.sourceOverrides, r.ID)
+	if m.sourceOverrides == nil {
+		m.sourceOverrides = map[string]portfoliosync.SyncSource{}
+	}
+	m.sourceOverrides[r.ID] = portfoliosync.SourceLocal
 	if m.syncSelected == nil {
 		m.syncSelected = map[string]bool{}
 	}
