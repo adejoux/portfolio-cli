@@ -52,20 +52,34 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 		}
 		m := byRef[change.ID]
 		var remoteMilestone gitlabremote.Milestone
-		if ref, linked := m.Remotes[remoteName]; linked && ref.ID != "" {
+		ref, linked := m.Remotes[remoteName]
+		if (!linked || ref.ID == "") && opts.sourceFor(m.ID) == SourceGitLab {
+			result.Blocked++
+			result.BlockedItems = append(result.BlockedItems, BlockedItem{
+				ID: m.ID, Kind: domain.KindMilestone, Title: m.Title,
+				Reason: "cannot force GitLab as source because this local milestone has no GitLab mapping",
+				Hint: "Import or link the GitLab milestone first, or choose local as the source to create it in GitLab.",
+			})
+			continue
+		}
+		if linked && ref.ID != "" {
 			prev, known := snapshot.Items[m.ID]
 			localChanged := !known || prev.Checksum != ChecksumMilestone(m)
 			var exists bool
 			remoteMilestone, exists = remoteByID[ref.ID]
 			if !exists {
-				if known && !localChanged {
+				if opts.sourceFor(m.ID) == SourceGitLab || (known && !localChanged) {
 					if err := acceptRemoteMilestoneDeletion(itemRepo, items, repo, store, snapshot, m, byRef); err != nil {
 						return result, byRef, err
 					}
 					result.Pulled++
 					continue
 				}
-				switch opts.conflictPolicyFor(m.ID) {
+				policy := opts.conflictPolicyFor(m.ID)
+				if opts.sourceFor(m.ID) == SourceLocal {
+					policy = ConflictLocal
+				}
+				switch policy {
 				case ConflictLocal:
 					delete(m.Remotes, remoteName)
 					delete(snapshot.Items, m.ID)
@@ -82,7 +96,24 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 					continue
 				}
 			} else {
-				if !known {
+				switch opts.sourceFor(m.ID) {
+				case SourceGitLab:
+					if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
+						return result, byRef, err
+					}
+					result.Pulled++
+					continue
+				case SourceLocal:
+					if strings.EqualFold(m.State, "closed") {
+						change.Action = ActionClose
+					} else {
+						change.Action = ActionUpdate
+					}
+				}
+				if opts.sourceFor(m.ID) == SourceLocal {
+					// The explicit source choice bypasses timestamp and baseline
+					// arbitration; continue to the update below.
+				} else if !known {
 					switch opts.conflictPolicyFor(m.ID) {
 					case ConflictRemote:
 						if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
