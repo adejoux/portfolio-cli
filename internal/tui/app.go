@@ -19,9 +19,11 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/authoring"
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	"github.com/example/portfolio-cli/internal/markdown"
+	"github.com/example/portfolio-cli/internal/llm"
 	"github.com/example/portfolio-cli/internal/portfolio"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
@@ -69,6 +71,8 @@ type Model struct {
 	milestoneRepo *markdown.MilestoneRepository
 	store         *portfoliosync.Store
 	itemService   *service.Service
+	authoring     *authoring.Service
+	llmStatus     llm.Status
 
 	epics          []*domain.WorkItem
 	issues         []*domain.WorkItem
@@ -406,6 +410,7 @@ func Run(opts Options) error {
 	}
 
 	items := markdown.New(cfg)
+	llmClient, llmStatus := llm.New(cfg.LLM)
 	projects := markdown.NewProjectRepository(cfg)
 	store := portfoliosync.NewStore(cfg.Storage.Root)
 	m := Model{
@@ -417,6 +422,8 @@ func Run(opts Options) error {
 		milestoneRepo:    markdown.NewMilestoneRepository(cfg),
 		store:            store,
 		itemService:      service.New(items, projects, template.New(cfg)),
+		authoring:        authoring.New(cfg, llmClient),
+		llmStatus:        llmStatus,
 		page:             PagePortfolio,
 		expanded:         map[string]bool{},
 		resolutions:      map[string]portfoliosync.ConflictPolicy{},
@@ -650,6 +657,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Created %s %s", msg.Kind, msg.Title)
 		}
 		return m, m.loadCmd()
+	case llmDraftMsg:
+		m.busy = false
+		if m.createForm == nil || m.createForm.Assistant == nil {
+			return m, nil
+		}
+		m.createForm.Assistant.Busy = false
+		if msg.err != nil {
+			m.createForm.Assistant.Error = msg.err.Error()
+			m.err = msg.err
+			m.status = "Writing assistant failed"
+			return m, nil
+		}
+		m.createForm.Assistant.Proposal = &msg.proposal
+		m.createForm.Assistant.Error = ""
+		m.err = nil
+		m.status = "Review the writing proposal"
+		return m, nil
 	case editResultMsg:
 		m.busy = false
 		if msg.Err != nil {
@@ -3776,7 +3800,7 @@ func (m Model) renderFooter(width int) string {
 		if m.createForm.Picker != nil {
 			pairs = [][2]string{{"type", "filter"}, {"↑/↓", "navigate"}, {"enter", "select"}, {"esc", "cancel picker"}}
 		} else {
-			pairs = [][2]string{{"tab", "field"}, {"shift+tab", "previous"}, {"enter", "choose/next"}, {"ctrl+s", action}, {"E", "external description"}, {"esc", "cancel"}}
+			pairs = [][2]string{{"tab", "field"}, {"shift+tab", "previous"}, {"enter", "choose/next"}, {"ctrl+s", action}, {"ctrl+g", "writing assistant"}, {"E", "external description"}, {"esc", "cancel"}}
 		}
 	} else if m.justCreated != nil {
 		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
