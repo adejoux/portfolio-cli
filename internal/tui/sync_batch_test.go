@@ -72,6 +72,40 @@ func TestBuildGlobalSyncBatchIncludesReadyAndSkipsUndeterminedItems(t *testing.T
 	}
 }
 
+func TestBlockedDependencyBecomesReadyWithGitLabRepair(t *testing.T) {
+	m := Model{
+		page: PageSync,
+		syncChanges: []portfoliosync.Change{{
+			ID: "issue-1", Kind: domain.KindIssue, Action: portfoliosync.ActionBlocked,
+			BlockedDependency: "parent", BlockedReference: "deleted-parent",
+		}},
+		syncSelected: map[string]bool{"issue-1": true},
+		sourceOverrides: map[string]portfoliosync.SyncSource{"issue-1": portfoliosync.SourceGitLab},
+	}
+	request := m.buildSyncBatch(false)
+	if request.readyCount() != 1 || request.RemoteCount != 1 || request.BlockedCount != 0 {
+		t.Fatalf("request=%#v, want one GitLab repair", request)
+	}
+}
+
+func TestBlockedDependencyBecomesReadyWithDetach(t *testing.T) {
+	m := Model{
+		page: PageSync,
+		syncChanges: []portfoliosync.Change{{
+			ID: "issue-1", Kind: domain.KindIssue, Action: portfoliosync.ActionBlocked,
+			BlockedDependency: "milestone", BlockedReference: "deleted-milestone",
+		}},
+		syncSelected: map[string]bool{"issue-1": true},
+		dependencyResolutions: map[string]portfoliosync.DependencyResolution{
+			"issue-1": {Milestone: &portfoliosync.DependencyChoice{Action: portfoliosync.DependencyDetach}},
+		},
+	}
+	request := m.buildSyncBatch(false)
+	if request.readyCount() != 1 || request.LocalCount != 1 || request.BlockedCount != 0 {
+		t.Fatalf("request=%#v, want one detach repair", request)
+	}
+}
+
 func TestBeginSyncBatchMarksRowsBeforeCommandCompletes(t *testing.T) {
 	m := Model{syncExecution: map[string]syncExecutionState{}}
 	request := syncBatchRequest{ItemIDs: []string{"issue-1", "issue-2"}, RowIDs: []string{"issue-1", "issue-2"}}
