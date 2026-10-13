@@ -60,6 +60,12 @@
   let editDraft = $state({});
   let createKind = $state('issue');
   let createDraft = $state({});
+  let llmStatus = $state.raw({enabled: false, available: false});
+  let llmPrompt = $state('');
+  let llmMode = $state('generate');
+  let llmBusy = $state(false);
+  let llmProposal = $state.raw(null);
+  let llmError = $state('');
   let remoteOptions = $state.raw([]);
   let importKind = $state('issues');
   let importRemote = $state('');
@@ -234,6 +240,15 @@
     counts = portfolio.counts;
     rebuildFlow();
     status = 'connected';
+  }
+
+  async function loadLLMStatus() {
+    try {
+      const response = await apiFetch('/api/v1/llm/status');
+      if (response.ok) llmStatus = await response.json();
+    } catch (_) {
+      llmStatus = {enabled: false, available: false};
+    }
   }
 
   function completionWithout(options, value) {
@@ -1220,6 +1235,10 @@
     createKind = kind;
     editorPreview = false;
     panelError = '';
+    llmPrompt = '';
+    llmMode = 'generate';
+    llmProposal = null;
+    llmError = '';
     createDraft = {
       title: '',
       project: defaults.project ?? '',
@@ -1233,6 +1252,40 @@
       dependsOn: [],
       description: '',
     };
+  }
+
+  async function requestLLMDraft() {
+    llmBusy = true;
+    llmError = '';
+    llmProposal = null;
+    try {
+      const response = await apiFetch('/api/v1/llm/draft', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          mode: llmMode, kind: createKind, instruction: llmPrompt,
+          title: createDraft.title, description: createDraft.description,
+          project: createDraft.project, parent: createDraft.parent,
+          milestone: createDraft.milestone, template: createDraft.template,
+          labels: createDraft.labels ?? [],
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || `LLM draft HTTP ${response.status}`);
+      llmProposal = payload.proposal;
+    } catch (error) {
+      llmError = error.message;
+    } finally {
+      llmBusy = false;
+    }
+  }
+
+  function applyLLMProposal(fields = ['title', 'description', 'labels']) {
+    if (!llmProposal) return;
+    if (fields.includes('title') && llmProposal.title) createDraft.title = llmProposal.title;
+    if (fields.includes('description') && llmProposal.description) createDraft.description = llmProposal.description;
+    if (fields.includes('labels')) createDraft.labels = [...(llmProposal.labels ?? [])];
+    createDraft = {...createDraft};
   }
 
   async function submitCreate() {
@@ -1877,6 +1930,7 @@
       status = 'error';
       lastEvent = error.message;
     });
+    loadLLMStatus();
 
     const controller = new AbortController();
 
@@ -2492,6 +2546,41 @@
             options={createKind === 'issue' ? completions.issueTemplates : completions.epicTemplates}
             bind:value={createDraft.template}
           />
+
+          {#if llmStatus.available}
+            <section class="llm-assistant">
+              <header>
+                <span><b>Writing assistant</b><small>{llmStatus.provider} · {llmStatus.model}</small></span>
+                <select bind:value={llmMode} aria-label="LLM writing mode">
+                  <option value="generate">Generate</option>
+                  <option value="improve">Improve</option>
+                  <option value="complete">Complete</option>
+                  <option value="shorten">Shorten</option>
+                  <option value="acceptance-criteria">Acceptance criteria</option>
+                </select>
+              </header>
+              <div class="llm-prompt-row">
+                <input bind:value={llmPrompt} placeholder="What should this item achieve?" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); requestLLMDraft(); } }}>
+                <button type="button" class="secondary-action" disabled={llmBusy || (!llmPrompt.trim() && !createDraft.title?.trim() && !createDraft.description?.trim())} onclick={requestLLMDraft}>{llmBusy ? 'Drafting…' : 'Assist'}</button>
+              </div>
+              {#if llmError}<div class="form-error">{llmError}</div>{/if}
+              {#if llmProposal}
+                <div class="llm-proposal">
+                  <b>{llmProposal.title || 'Untitled proposal'}</b>
+                  <div class="markdown-body">{@html renderMarkdown(llmProposal.description)}</div>
+                  {#if llmProposal.labels?.length}<small>{llmProposal.labels.join(' · ')}</small>{/if}
+                  <div class="llm-apply-actions">
+                    <button type="button" onclick={() => applyLLMProposal(['title'])}>Use title</button>
+                    <button type="button" onclick={() => applyLLMProposal(['description'])}>Use description</button>
+                    <button type="button" onclick={() => applyLLMProposal(['labels'])}>Use labels</button>
+                    <button type="button" class="primary-action" onclick={() => applyLLMProposal()}>Apply all</button>
+                  </div>
+                </div>
+              {/if}
+            </section>
+          {:else if llmStatus.enabled}
+            <div class="llm-unavailable">Writing assistant unavailable: {llmStatus.reason}</div>
+          {/if}
 
           <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={createDraft.labels} />
           <CompletionCombobox label="Assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={createDraft.assignees} />
