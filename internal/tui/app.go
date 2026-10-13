@@ -177,6 +177,8 @@ type row struct {
 	Diffs            []portfoliosync.FieldDiff
 	Local            *portfoliosync.ItemState
 	RemoteState      *portfoliosync.ItemState
+	BlockedReason    string
+	BlockedHint      string
 	Synthetic        bool
 	CollectionAction portfoliosync.CollectionAction
 	CollectionKind   portfoliosync.CollectionKind
@@ -603,6 +605,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			delete(m.syncSelected, id)
 		}
 		m.syncResultStatus = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
+		if len(msg.result.BlockedItems) > 0 {
+			m.syncResultStatus += " · blocked: " + msg.result.BlockedItems[0].Reason
+		}
 		m.status = m.syncResultStatus
 		m.err = nil
 		m.busy = true
@@ -3246,6 +3251,8 @@ func (m Model) rowSecondaryMetadata(r row) string {
 	}
 	if r.Action != "" {
 		switch r.Action {
+		case portfoliosync.ActionBlocked:
+			add("why: " + r.BlockedReason)
 		case portfoliosync.ActionPull:
 			add("GitLab → local")
 		case portfoliosync.ActionConflict:
@@ -3580,13 +3587,12 @@ func (m Model) assigneeDisplayLabel(value string) string {
 }
 
 func (m Model) renderBlockedDetails(r row, width, height int) string {
-	reason := ""
-	if r.CollectionAction == portfoliosync.CollectionBlocked {
-		reason = strings.TrimSpace(r.Description)
-	}
+	reason := strings.TrimSpace(r.BlockedReason)
+	hint := strings.TrimSpace(r.BlockedHint)
 	for _, c := range m.syncChanges {
 		if c.ID == r.ID && c.BlockedReason != "" {
 			reason = c.BlockedReason
+			hint = c.BlockedHint
 			break
 		}
 	}
@@ -3594,6 +3600,7 @@ func (m Model) renderBlockedDetails(r row, width, height int) string {
 		for _, c := range m.collectionChanges {
 			if c.ID == r.ID && c.Reason != "" {
 				reason = c.Reason
+				hint = c.BlockedHint
 				break
 			}
 		}
@@ -3608,9 +3615,11 @@ func (m Model) renderBlockedDetails(r row, width, height int) string {
 		"",
 		m.styles.Heading.Render("Reason"),
 		reason,
-		"",
-		m.styles.Muted.Render("This item will be skipped; independent sync items can still be applied."),
 	}
+	if hint != "" {
+		lines = append(lines, "", m.styles.Heading.Render("How to fix"), hint)
+	}
+	lines = append(lines, "", m.styles.Muted.Render("This item will be skipped; independent sync items can still be applied."))
 	if r.CollectionAction == "" && strings.Contains(strings.ToLower(reason), "milestone") {
 		lines = append(lines, "", m.styles.FooterKey.Render("m")+" choose/remove milestone   "+
 			m.styles.FooterKey.Render("e")+" edit fields")
@@ -4014,7 +4023,7 @@ func (m Model) syncRows() []row {
 		if c.Action == portfoliosync.ActionNoop {
 			continue
 		}
-		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState}
+		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState, BlockedReason: c.BlockedReason, BlockedHint: c.BlockedHint}
 		if item := m.findWorkItem(c.ID); item != nil {
 			base := m.workItemRow(item, 0, false, false)
 			r.Path, r.Description, r.State, r.Status, r.Weight = base.Path, base.Description, base.State, base.Status, base.Weight
@@ -4041,7 +4050,7 @@ func (m Model) syncRows() []row {
 		if c.Member.Kind == domain.KindEpic {
 			remoteRef = "&" + c.Member.IID
 		}
-		out = append(out, row{ID: c.ID, Kind: c.Member.Kind, Title: title, Action: action, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, Parent: c.Member.ParentID, RemoteRef: remoteRef, Description: c.Reason, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
+		out = append(out, row{ID: c.ID, Kind: c.Member.Kind, Title: title, Action: action, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, Parent: c.Member.ParentID, RemoteRef: remoteRef, Description: c.Reason, BlockedReason: c.Reason, BlockedHint: c.BlockedHint, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		ri, rj := syncRank(out[i].Action), syncRank(out[j].Action)

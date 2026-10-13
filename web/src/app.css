@@ -487,7 +487,8 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 .sync-nonconflict-details{margin-top:6px}
 .sync-nonconflict-details summary{color:#7e8ba0;font-size:8px;cursor:pointer}
 .sync-nonconflict-details[open] summary{margin-bottom:7px}
-.sync-blocked-reason{margin-top:5px;color:#d59b67;font-size:8px}
+.sync-blocked-reason{margin-top:7px;color:#e5a66d;font-size:11px;line-height:1.45}
+.sync-blocked-hint{margin-top:4px;padding:7px 9px;border-left:2px solid #8b6edb;border-radius:0 5px 5px 0;background:#8b6edb14;color:#c9c2e5;font-size:11px;line-height:1.45}
 
 .sync-apply-error{
   margin:10px 0;padding:8px 10px;border:1px solid #653a40;border-radius:7px;background:#241416;
@@ -608,7 +609,7 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 .sync-collection-change.remote_membership{border-color:#344b61;background:#111a22}
 .sync-collection-change.remote_membership .sync-symbol{color:#78a9d0}
 .sync-collection-meta{margin-top:4px;color:#758092;font-size:8px}
-.sync-collection-reason{margin-top:5px;color:#929cab;font-size:8px;line-height:1.4}
+.sync-collection-reason{margin-top:6px;color:#aeb7c5;font-size:11px;line-height:1.45}
 
 @media(max-width:800px){
   .import-recursive-options{grid-template-columns:1fr}

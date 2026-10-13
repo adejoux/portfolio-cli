@@ -138,7 +138,7 @@ func (m *Model) toggleSyncSelection() {
 		return
 	}
 	if r.Action == portfoliosync.ActionBlocked {
-		m.status = "Blocked items cannot be selected"
+		m.status = "Blocked: " + r.BlockedReason + " · Enter shows how to fix"
 		return
 	}
 	if m.syncSelected == nil {

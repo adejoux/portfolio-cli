@@ -1265,6 +1265,14 @@ func printCollectionChanges(cmd *cobra.Command, changes []portfoliosync.Collecti
 			memberRef = "&" + change.Member.IID
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %-17s %-9s %s %s\n", symbol, change.Action, change.CollectionKind, memberRef, change.Member.Title)
+		if change.Action == portfoliosync.CollectionBlocked {
+			if change.Reason != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "  Why: %s\n", change.Reason)
+			}
+			if change.BlockedHint != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "  How to fix: %s\n", change.BlockedHint)
+			}
+		}
 	}
 }
 
@@ -1350,8 +1358,11 @@ func newSyncCmd() *cobra.Command {
 				if change.Action == portfoliosync.ActionNoop {
 					continue
 				}
-				symbol := map[portfoliosync.Action]string{portfoliosync.ActionCreate: "+", portfoliosync.ActionUpdate: "~", portfoliosync.ActionPull: "<", portfoliosync.ActionConflict: "!", portfoliosync.ActionClose: "-"}[change.Action]
+				symbol := map[portfoliosync.Action]string{portfoliosync.ActionCreate: "+", portfoliosync.ActionUpdate: "~", portfoliosync.ActionPull: "<", portfoliosync.ActionConflict: "!", portfoliosync.ActionClose: "-", portfoliosync.ActionBlocked: "!"}[change.Action]
 				fmt.Printf("%s %-6s %-9s %s\n", symbol, change.Action, change.Kind, change.Title)
+				if change.Action == portfoliosync.ActionBlocked {
+					fmt.Printf("  Why: %s\n  How to fix: %s\n", change.BlockedReason, change.BlockedHint)
+				}
 			}
 			if !offlinePlan && len(collectionPlan.Changes) > 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "Collection membership changes:")
@@ -1367,12 +1378,16 @@ func newSyncCmd() *cobra.Command {
 					portfoliosync.ActionPull:     "<",
 					portfoliosync.ActionConflict: "!",
 					portfoliosync.ActionClose:    "-",
+					portfoliosync.ActionBlocked:  "!",
 				}[change.Action]
 				fmt.Printf("%s %-6s %-5s %s", symbol, change.Action, change.Kind, change.Title)
 				if len(change.Fields) > 0 {
 					fmt.Printf(" [%s]", strings.Join(change.Fields, ", "))
 				}
 				fmt.Println()
+				if change.Action == portfoliosync.ActionBlocked {
+					fmt.Printf("  Why: %s\n  How to fix: %s\n", change.BlockedReason, change.BlockedHint)
+				}
 			}
 			milestoneHasChanges := false
 			for _, change := range milestoneChanges {
@@ -1466,6 +1481,12 @@ func newSyncCmd() *cobra.Command {
 				}
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\nBlocked: %d\nImported members: %d\nMissing remote members: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped, result.Blocked, result.ImportedMembers, result.MissingRemoteMembers)
+			for _, blocked := range result.BlockedItems {
+				fmt.Fprintf(cmd.OutOrStdout(), "\nBLOCKED %s %s · %s\n  Why: %s\n", blocked.Kind, blocked.ID, blocked.Title, blocked.Reason)
+				if blocked.Hint != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "  How to fix: %s\n", blocked.Hint)
+				}
+			}
 			return nil
 		},
 	}

@@ -121,6 +121,11 @@ func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *te
 	if counts[CollectionImport] != 4 || counts[CollectionBlocked] != 1 {
 		t.Fatalf("changes = %#v", plan.Changes)
 	}
+	for _, change := range plan.Changes {
+		if change.Action == CollectionBlocked && (!strings.Contains(change.Reason, "outside configured group") || !strings.Contains(change.BlockedHint, "group_path")) {
+			t.Fatalf("blocked change has no actionable explanation: %#v", change)
+		}
+	}
 	current, accepted := plan.Current[tracked.Key]
 	if !accepted || len(current.Members) != 4 {
 		t.Fatalf("safe members should advance while blocked member is retried: %#v", current)

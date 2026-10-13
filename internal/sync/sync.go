@@ -61,6 +61,7 @@ type Change struct {
 	RemoteState   *ItemState  `json:"remoteState,omitempty"`
 	Diffs         []FieldDiff `json:"diffs,omitempty"`
 	BlockedReason string      `json:"blockedReason,omitempty"`
+	BlockedHint   string      `json:"blockedHint,omitempty"`
 }
 
 type Plan struct {

@@ -104,11 +104,12 @@ func TestBlockedDetailsShowCollectionReason(t *testing.T) {
 	m.collectionChanges = []portfoliosync.CollectionChange{{
 		ID: "epic:root::outside/app#4", Action: portfoliosync.CollectionBlocked,
 		Reason: "GitLab project \"outside/app\" is outside configured group \"platform\"",
+		BlockedHint: "Configure a remote whose group_path contains \"outside/app\".",
 	}}
 	r := row{ID: m.collectionChanges[0].ID, Action: portfoliosync.ActionBlocked,
 		CollectionAction: portfoliosync.CollectionBlocked, Title: "Unmapped issue"}
 	got := m.renderBlockedDetails(r, 100, 20)
-	if !strings.Contains(got, "outside configured group") || strings.Contains(got, "Milestone dependency") {
+	if !strings.Contains(got, "outside configured group") || !strings.Contains(got, "How to fix") || !strings.Contains(got, "group_path") || strings.Contains(got, "Milestone dependency") {
 		t.Fatalf("blocked collection does not show its cause: %s", got)
 	}
 }

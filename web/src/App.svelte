@@ -3019,7 +3019,8 @@
                     <div class="sync-collection-meta">
                       {[change.member?.projectPath, change.member?.iid ? `#${change.member.iid}` : '', change.member?.state, change.member?.localId ? `local ${change.member.localId}` : ''].filter(Boolean).join(' · ')}
                     </div>
-                    {#if change.reason}<div class="sync-collection-reason">{change.reason}</div>{/if}
+                    {#if change.reason}<div class="sync-collection-reason"><b>{change.action === 'blocked' ? 'Why:' : 'Details:'}</b> {change.reason}</div>{/if}
+                    {#if change.blockedHint}<div class="sync-blocked-hint"><b>How to fix:</b> {change.blockedHint}</div>{/if}
                   </div>
                 </div>
               {/each}
@@ -3035,7 +3036,8 @@
                   <div class="sync-change-main">
                     <b>{change.title}</b>
                     <small>{change.kind} · {change.action}{change.fields?.length ? ` · ${change.fields.join(', ')}` : ''}</small>
-                    {#if change.blockedReason}<div class="sync-blocked-reason">{change.blockedReason}</div>{/if}
+                    {#if change.blockedReason}<div class="sync-blocked-reason"><b>Why:</b> {change.blockedReason}</div>{/if}
+                    {#if change.blockedHint}<div class="sync-blocked-hint"><b>How to fix:</b> {change.blockedHint}</div>{/if}
 
                     {#if change.diffs?.length}
                       <details class="sync-nonconflict-details">
@@ -3158,6 +3160,22 @@
                 {/if}
               </div>
             {:else}
+              {#if activeOperation.result.blockedItems?.length}
+                <div class="sync-section-title">Blocked items <span>{activeOperation.result.blockedItems.length}</span></div>
+                <div class="sync-list">
+                  {#each activeOperation.result.blockedItems as item}
+                    <div class="sync-change blocked">
+                      <span class="sync-symbol">!</span>
+                      <div class="sync-change-main">
+                        <b>{item.title || item.id}</b>
+                        <small>{item.kind} · {item.id}</small>
+                        <div class="sync-blocked-reason"><b>Why:</b> {item.reason}</div>
+                        {#if item.hint}<div class="sync-blocked-hint"><b>How to fix:</b> {item.hint}</div>{/if}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
               <pre class="operation-result">{JSON.stringify(activeOperation.result, null, 2)}</pre>
             {/if}
           {/if}
