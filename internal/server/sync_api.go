@@ -146,6 +146,17 @@ func (s *Server) handleSyncApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.ConflictPolicy = policy
+	source := input.Source
+	if source == "" {
+		source = portfoliosync.SourceAuto
+	}
+	switch source {
+	case portfoliosync.SourceAuto, portfoliosync.SourceLocal, portfoliosync.SourceGitLab:
+	default:
+		writeProblem(w, http.StatusBadRequest, fmt.Sprintf("invalid source %q", source))
+		return
+	}
+	input.Source = source
 
 	for id, override := range input.ConflictOverrides {
 		switch override {
@@ -153,6 +164,32 @@ func (s *Server) handleSyncApply(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeProblem(w, http.StatusBadRequest, fmt.Sprintf("invalid conflict override %q for %s", override, id))
 			return
+		}
+	}
+	for id, override := range input.SourceOverrides {
+		switch override {
+		case portfoliosync.SourceAuto, portfoliosync.SourceLocal, portfoliosync.SourceGitLab:
+		default:
+			writeProblem(w, http.StatusBadRequest, fmt.Sprintf("invalid source override %q for %s", override, id))
+			return
+		}
+	}
+	for id, resolution := range input.DependencyResolutions {
+		for name, choice := range map[string]*portfoliosync.DependencyChoice{"parent": resolution.Parent, "milestone": resolution.Milestone} {
+			if choice == nil {
+				continue
+			}
+			switch choice.Action {
+			case portfoliosync.DependencyBlock, portfoliosync.DependencyDetach:
+			case portfoliosync.DependencyReplace:
+				if strings.TrimSpace(choice.Replacement) == "" {
+					writeProblem(w, http.StatusBadRequest, fmt.Sprintf("replacement is required for %s resolution on %s", name, id))
+					return
+				}
+			default:
+				writeProblem(w, http.StatusBadRequest, fmt.Sprintf("invalid %s dependency action %q for %s", name, choice.Action, id))
+				return
+			}
 		}
 	}
 
@@ -239,6 +276,23 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		return
 	}
 
+	forceGitLabIDs := []string{}
+	if input.Source == portfoliosync.SourceGitLab {
+		forceGitLabIDs = append(forceGitLabIDs, input.ItemIDs...)
+	} else {
+		for id, source := range input.SourceOverrides {
+			if source == portfoliosync.SourceGitLab {
+				forceGitLabIDs = append(forceGitLabIDs, id)
+			}
+		}
+	}
+	if input.Source == portfoliosync.SourceGitLab || len(forceGitLabIDs) > 0 {
+		if _, err := portfolioimport.RefreshMappedWorkItems(ctx, s.cfg, remoteName, s.items, s.projects, s.milestones, forceGitLabIDs); err != nil {
+			s.operations.fail(operationID, fmt.Errorf("prepare forced GitLab source: %w", err))
+			return
+		}
+	}
+
 	// Collection imports can add issues, parent epics, projects and milestones.
 	// Re-read Markdown directly before running the existing work-item applier so
 	// the same synchronization operation sees the newly discovered members.
@@ -256,6 +310,9 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 	result, err := applier.Apply(ctx, remoteName, items, portfoliosync.ApplyOptions{
 		ConflictPolicy:    input.ConflictPolicy,
 		ConflictOverrides: input.ConflictOverrides,
+		Source:             input.Source,
+		SourceOverrides:    input.SourceOverrides,
+		DependencyResolutions: input.DependencyResolutions,
 		ItemIDs:           input.ItemIDs,
 		Progress: func(event portfoliosync.ProgressEvent) {
 			s.operations.syncProgress(operationID, event)
