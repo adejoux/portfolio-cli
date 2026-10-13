@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/authoring"
 	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/markdown"
+	"github.com/example/portfolio-cli/internal/llm"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
@@ -56,6 +58,8 @@ type Server struct {
 	milestones *markdown.MilestoneRepository
 	syncStore  *portfoliosync.Store
 	userCache  *usercache.Store
+	authoring  *authoring.Service
+	llmStatus  llm.Status
 
 	events     *eventBroker
 	operations *operationManager
@@ -98,6 +102,7 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 	projects := markdown.NewProjectRepository(cfg)
 	milestones := markdown.NewMilestoneRepository(cfg)
 	events := newEventBroker()
+	llmClient, llmStatus := llm.New(cfg.LLM)
 
 	s := &Server{
 		cfg:        cfg,
@@ -109,6 +114,8 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 		milestones: milestones,
 		syncStore:  portfoliosync.NewStore(cfg.Storage.Root),
 		userCache:  usercache.NewStore(cfg.Storage.Root),
+		authoring:  authoring.New(cfg, llmClient),
+		llmStatus:  llmStatus,
 		events:     events,
 		operations: newOperationManager(events),
 		watcher:    newPortfolioWatcher(cfg),
@@ -221,6 +228,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/operations/{id}", s.handleOperation)
 	mux.HandleFunc("GET /api/v1/remotes", s.handleRemotes)
 	mux.HandleFunc("GET /api/v1/completions", s.handleCompletions)
+	mux.HandleFunc("GET /api/v1/llm/status", s.handleLLMStatus)
+	mux.HandleFunc("POST /api/v1/llm/draft", s.handleLLMDraft)
 
 	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)

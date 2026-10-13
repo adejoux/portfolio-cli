@@ -15,6 +15,18 @@ type Remote struct {
 	GroupPath string `yaml:"group_path"`
 }
 
+// LLM configures the optional OpenAI-compatible authoring assistant. Endpoint
+// is the API base URL (for example https://api.openai.com/v1); credentials are
+// only ever read from TokenEnv.
+type LLM struct {
+	Provider        string `yaml:"provider"`
+	Endpoint        string `yaml:"endpoint"`
+	Model           string `yaml:"model"`
+	TokenEnv        string `yaml:"token_env"`
+	TimeoutSeconds  int    `yaml:"timeout_seconds"`
+	MaxOutputTokens int    `yaml:"max_output_tokens"`
+}
+
 type Config struct {
 	Version int `yaml:"version"`
 	Storage struct {
@@ -31,6 +43,7 @@ type Config struct {
 		EpicDefault  string `yaml:"epic_default"`
 	} `yaml:"templates"`
 	Remotes map[string]Remote `yaml:"remotes"`
+	LLM     *LLM              `yaml:"llm,omitempty"`
 }
 
 func Default() Config {

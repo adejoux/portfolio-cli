@@ -46,7 +46,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newTUICmd(), newServerCmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newLLMCmd(), newDraftCmd(), newTUICmd(), newServerCmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {

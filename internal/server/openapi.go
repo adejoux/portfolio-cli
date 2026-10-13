@@ -97,6 +97,12 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/completions": map[string]any{
 				"get": map[string]any{"summary": "List canonical completion options for Portfolio forms"},
 			},
+			"/api/v1/llm/status": map[string]any{
+				"get": map[string]any{"summary": "Inspect optional LLM authoring availability"},
+			},
+			"/api/v1/llm/draft": map[string]any{
+				"post": map[string]any{"summary": "Generate a reviewable issue or epic proposal without saving it"},
+			},
 			"/api/v1/remotes/{remote}/issues": map[string]any{
 				"get": map[string]any{"summary": "Browse recent GitLab group issues"},
 			},

@@ -5,8 +5,22 @@ import (
 	"time"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/authoring"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
+
+type LLMDraftRequest struct {
+	Mode        authoring.Mode `json:"mode,omitempty"`
+	Kind        domain.Kind    `json:"kind"`
+	Instruction string         `json:"instruction"`
+	Title       string         `json:"title,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Project     string         `json:"project,omitempty"`
+	Parent      string         `json:"parent,omitempty"`
+	Milestone   string         `json:"milestone,omitempty"`
+	Template    string         `json:"template,omitempty"`
+	Labels      []string       `json:"labels,omitempty"`
+}
 
 type CreateWorkItemRequest struct {
 	Title       string   `json:"title"`

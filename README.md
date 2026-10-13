@@ -71,6 +71,38 @@ Supported template context fields are:
 
 A non-empty `--description` deliberately replaces the template body.
 
+## Optional LLM writing assistant
+
+Portfolio can generate reviewable proposals for issue and epic titles,
+Markdown descriptions and existing labels through any OpenAI-compatible chat
+completion endpoint. The feature is disabled when `llm` is omitted. Secrets
+are read from an environment variable and are never stored in the portfolio:
+
+```yaml
+llm:
+  provider: openai-compatible
+  endpoint: https://api.openai.com/v1
+  model: gpt-5-mini
+  token_env: OPENAI_API_KEY
+  timeout_seconds: 30
+  max_output_tokens: 1600
+```
+
+Check the connection configuration and generate a proposal without creating an
+item:
+
+```bash
+portfolio llm status
+portfolio draft issue --prompt "Trace OAuth callback failures" --project platform-api
+portfolio draft epic --mode acceptance-criteria --title "Identity roadmap" --format json
+```
+
+The server exposes `GET /api/v1/llm/status` and `POST /api/v1/llm/draft`.
+The web create form offers field-by-field application of a proposal. In a TUI
+issue or epic form, press `Ctrl+G`, choose a mode, generate, then apply the
+title, description, labels or the complete proposal. No LLM response writes a
+work item automatically.
+
 
 ## Project management
 
