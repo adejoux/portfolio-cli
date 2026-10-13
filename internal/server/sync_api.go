@@ -191,6 +191,12 @@ func (s *Server) handleSyncApply(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if input.SourceOverrides == nil {
+			input.SourceOverrides = map[string]portfoliosync.SyncSource{}
+		}
+		if input.SourceOverrides[id] == "" || input.SourceOverrides[id] == portfoliosync.SourceAuto {
+			input.SourceOverrides[id] = portfoliosync.SourceLocal
+		}
 	}
 
 	snapshot := s.readModel.Snapshot()
