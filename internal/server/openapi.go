@@ -103,6 +103,9 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/llm/draft": map[string]any{
 				"post": map[string]any{"summary": "Generate a reviewable issue or epic proposal without saving it"},
 			},
+			"/api/v1/llm/context": map[string]any{
+				"get": map[string]any{"summary": "Preview AGENTS.md context used for LLM authoring"},
+			},
 			"/api/v1/remotes/{remote}/issues": map[string]any{
 				"get": map[string]any{"summary": "Browse recent GitLab group issues"},
 			},
