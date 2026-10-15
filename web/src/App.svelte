@@ -66,6 +66,13 @@
   let llmBusy = $state(false);
   let llmProposal = $state.raw(null);
   let llmError = $state('');
+  let llmUseAgentsContext = $state(true);
+  let llmContextProject = $state('');
+  let llmContextPreview = $state.raw(null);
+  let llmContextBusy = $state(false);
+  let llmContextOpen = $state(false);
+  let llmContextMetadata = $state.raw([]);
+  let llmWarnings = $state.raw([]);
   let remoteOptions = $state.raw([]);
   let importKind = $state('issues');
   let importRemote = $state('');
@@ -934,6 +941,9 @@
       remote: project?.remote ?? portfolioData.remote ?? '',
       gitlabPath: project?.gitlabPath ?? '',
       issueTemplate: project?.issueTemplate ?? '',
+      workspace: project?.workspace ?? '',
+      agentsFile: project?.agentsFile ?? '',
+      authoringRef: project?.authoringRef ?? '',
       labels: [...(project?.defaultLabels ?? [])],
       assignees: [...(project?.defaultAssignees ?? [])],
       owners: [...(project?.owners ?? [])],
@@ -951,6 +961,9 @@
       remote: projectDraft.remote,
       gitlabPath: projectDraft.gitlabPath.trim(),
       issueTemplate: projectDraft.issueTemplate.trim(),
+      workspace: projectDraft.workspace.trim(),
+      agentsFile: projectDraft.agentsFile.trim(),
+      authoringRef: projectDraft.authoringRef.trim(),
       labels: [...(projectDraft.labels ?? [])],
       assignees: [...(projectDraft.assignees ?? [])],
       owners: [...(projectDraft.owners ?? [])],
@@ -1239,6 +1252,12 @@
     llmMode = 'generate';
     llmProposal = null;
     llmError = '';
+    llmUseAgentsContext = true;
+    llmContextProject = defaults.project ?? '';
+    llmContextPreview = null;
+    llmContextOpen = false;
+    llmContextMetadata = [];
+    llmWarnings = [];
     createDraft = {
       title: '',
       project: defaults.project ?? '',
@@ -1252,6 +1271,23 @@
       dependsOn: [],
       description: '',
     };
+  }
+
+  async function previewLLMContext() {
+    llmContextBusy = true;
+    llmError = '';
+    try {
+      const project = llmContextProject || createDraft.project || '';
+      const response = await apiFetch(`/api/v1/llm/context?project=${encodeURIComponent(project)}`);
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || `context HTTP ${response.status}`);
+      llmContextPreview = payload;
+      llmContextOpen = true;
+    } catch (error) {
+      llmError = error.message;
+    } finally {
+      llmContextBusy = false;
+    }
   }
 
   async function requestLLMDraft() {
@@ -1268,11 +1304,15 @@
           project: createDraft.project, parent: createDraft.parent,
           milestone: createDraft.milestone, template: createDraft.template,
           labels: createDraft.labels ?? [],
+          useAgentsContext: llmUseAgentsContext,
+          contextProject: llmContextProject || createDraft.project || '',
         }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.detail || `LLM draft HTTP ${response.status}`);
       llmProposal = payload.proposal;
+      llmContextMetadata = payload.context ?? [];
+      llmWarnings = payload.warnings ?? [];
     } catch (error) {
       llmError = error.message;
     } finally {
@@ -2559,6 +2599,23 @@
                   <option value="acceptance-criteria">Acceptance criteria</option>
                 </select>
               </header>
+              <div class="llm-context-controls">
+                <label><input type="checkbox" bind:checked={llmUseAgentsContext}> Use AGENTS.md context</label>
+                <CompletionCombobox label="Context project" placeholder={createDraft.project || 'Global context only'} emptyLabel={createDraft.project || 'Global context only'} options={completions.projects} bind:value={llmContextProject} />
+                <button type="button" onclick={previewLLMContext} disabled={llmContextBusy}>{llmContextBusy ? 'Loading…' : 'Preview context'}</button>
+              </div>
+              {#if llmContextOpen && llmContextPreview}
+                <div class="llm-context-preview">
+                  <header><b>Context sent to the model</b><button type="button" onclick={() => (llmContextOpen = false)}>Close</button></header>
+                  {#each llmContextPreview.documents ?? [] as document}
+                    <details open>
+                      <summary>{document.scope} · {document.source} · {document.path} · {document.bytes} B{document.truncated ? ' · truncated' : ''}</summary>
+                      <pre>{document.content}</pre>
+                    </details>
+                  {:else}<p>No AGENTS.md context found.</p>{/each}
+                  {#each llmContextPreview.warnings ?? [] as warning}<p class="context-warning">{warning}</p>{/each}
+                </div>
+              {/if}
               <div class="llm-prompt-row">
                 <input bind:value={llmPrompt} placeholder="What should this item achieve?" onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); requestLLMDraft(); } }}>
                 <button type="button" class="secondary-action" disabled={llmBusy || (!llmPrompt.trim() && !createDraft.title?.trim() && !createDraft.description?.trim())} onclick={requestLLMDraft}>{llmBusy ? 'Drafting…' : 'Assist'}</button>
@@ -2569,6 +2626,8 @@
                   <b>{llmProposal.title || 'Untitled proposal'}</b>
                   <div class="markdown-body">{@html renderMarkdown(llmProposal.description)}</div>
                   {#if llmProposal.labels?.length}<small>{llmProposal.labels.join(' · ')}</small>{/if}
+                  {#if llmContextMetadata.length}<small>Context: {llmContextMetadata.map((item) => `${item.scope}/${item.source}/${item.path}`).join(' · ')}</small>{/if}
+                  {#each llmWarnings as warning}<small class="context-warning">{warning}</small>{/each}
                   <div class="llm-apply-actions">
                     <button type="button" onclick={() => applyLLMProposal(['title'])}>Use title</button>
                     <button type="button" onclick={() => applyLLMProposal(['description'])}>Use description</button>
@@ -2623,6 +2682,9 @@
             {#if selectedProject.remote}<div><dt>Remote</dt><dd>{selectedProject.remote}</dd></div>{/if}
             {#if selectedProject.gitlabPath}<div><dt>GitLab path</dt><dd>{selectedProject.gitlabPath}</dd></div>{/if}
             {#if selectedProject.issueTemplate}<div><dt>Issue template</dt><dd>{selectedProject.issueTemplate}</dd></div>{/if}
+            {#if selectedProject.workspace}<div><dt>Workspace</dt><dd>{selectedProject.workspace}</dd></div>{/if}
+            {#if selectedProject.agentsFile}<div><dt>AGENTS file</dt><dd>{selectedProject.agentsFile}</dd></div>{/if}
+            {#if selectedProject.authoringRef}<div><dt>Authoring ref</dt><dd>{selectedProject.authoringRef}</dd></div>{/if}
             <div><dt>Issues</dt><dd>{issueCount}</dd></div>
           </dl>
 
@@ -2680,6 +2742,14 @@
             <CompletionCombobox label="GitLab path" placeholder="group/project" options={completions.projectPaths} allowCustom bind:value={projectDraft.gitlabPath} />
           </div>
           <CompletionCombobox label="Issue template" placeholder="Search template…" emptyLabel="Global/default" options={completions.issueTemplates} bind:value={projectDraft.issueTemplate} />
+          <fieldset class="authoring-project-fields">
+            <legend>AGENTS.md authoring context</legend>
+            <label>Local workspace <small>optional, relative to portfolio root or absolute</small><input bind:value={projectDraft.workspace} placeholder="../sources/platform-api"></label>
+            <div class="form-row">
+              <label>AGENTS file<input bind:value={projectDraft.agentsFile} placeholder="AGENTS.md"></label>
+              <label>Git ref <small>default branch when empty</small><input bind:value={projectDraft.authoringRef} placeholder="main"></label>
+            </div>
+          </fieldset>
           <CompletionCombobox label="Default labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={projectDraft.labels} />
           <CompletionCombobox label="Default assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={projectDraft.assignees} />
           <CompletionCombobox label="Owners" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={projectDraft.owners} />
