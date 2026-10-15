@@ -29,7 +29,6 @@ type Client struct {
 
 	requestSeq uint64
 	debugMu    sync.Mutex
-
 }
 
 var (

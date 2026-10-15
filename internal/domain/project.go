@@ -20,14 +20,14 @@ type ProjectAuthoring struct {
 }
 
 type Project struct {
-	ID          string          `yaml:"id"`
-	Name        string          `yaml:"name"`
-	Description string          `yaml:"description,omitempty"`
-	GitLab      ProjectGitLab   `yaml:"gitlab,omitempty"`
-	Defaults    ProjectDefaults `yaml:"defaults,omitempty"`
-	Owners      []string        `yaml:"owners,omitempty"`
+	ID          string           `yaml:"id"`
+	Name        string           `yaml:"name"`
+	Description string           `yaml:"description,omitempty"`
+	GitLab      ProjectGitLab    `yaml:"gitlab,omitempty"`
+	Defaults    ProjectDefaults  `yaml:"defaults,omitempty"`
+	Owners      []string         `yaml:"owners,omitempty"`
 	Authoring   ProjectAuthoring `yaml:"authoring,omitempty"`
-	CreatedAt   time.Time       `yaml:"created_at"`
-	UpdatedAt   time.Time       `yaml:"updated_at"`
-	Path        string          `yaml:"-"`
+	CreatedAt   time.Time        `yaml:"created_at"`
+	UpdatedAt   time.Time        `yaml:"updated_at"`
+	Path        string           `yaml:"-"`
 }

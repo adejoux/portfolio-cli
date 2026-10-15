@@ -23,19 +23,19 @@ const (
 )
 
 type Request struct {
-	Mode          Mode        `json:"mode,omitempty"`
-	Kind          domain.Kind `json:"kind"`
-	Instruction   string      `json:"instruction"`
-	Title         string      `json:"title,omitempty"`
-	Description   string      `json:"description,omitempty"`
-	Project       string      `json:"project,omitempty"`
-	Parent        string      `json:"parent,omitempty"`
-	Milestone     string      `json:"milestone,omitempty"`
-	Template      string      `json:"template,omitempty"`
-	Labels        []string    `json:"labels,omitempty"`
-	AllowedLabels []string    `json:"allowedLabels,omitempty"`
-	UseAgentsContext *bool    `json:"useAgentsContext,omitempty"`
-	ContextProject string     `json:"contextProject,omitempty"`
+	Mode             Mode        `json:"mode,omitempty"`
+	Kind             domain.Kind `json:"kind"`
+	Instruction      string      `json:"instruction"`
+	Title            string      `json:"title,omitempty"`
+	Description      string      `json:"description,omitempty"`
+	Project          string      `json:"project,omitempty"`
+	Parent           string      `json:"parent,omitempty"`
+	Milestone        string      `json:"milestone,omitempty"`
+	Template         string      `json:"template,omitempty"`
+	Labels           []string    `json:"labels,omitempty"`
+	AllowedLabels    []string    `json:"allowedLabels,omitempty"`
+	UseAgentsContext *bool       `json:"useAgentsContext,omitempty"`
+	ContextProject   string      `json:"contextProject,omitempty"`
 }
 
 type Proposal struct {
@@ -66,7 +66,9 @@ func (s *Service) Draft(ctx context.Context, req Request) (Proposal, error) {
 }
 
 func (s *Service) Context(ctx context.Context, project string) ContextResult {
-	if s == nil || s.contexts == nil { return ContextResult{} }
+	if s == nil || s.contexts == nil {
+		return ContextResult{}
+	}
 	return s.contexts.Resolve(ctx, project)
 }
 
@@ -96,7 +98,9 @@ func (s *Service) DraftResult(ctx context.Context, req Request) (Result, error) 
 		req.Description = skeleton
 	}
 	contextProject := strings.TrimSpace(req.ContextProject)
-	if contextProject == "" { contextProject = strings.TrimSpace(req.Project) }
+	if contextProject == "" {
+		contextProject = strings.TrimSpace(req.Project)
+	}
 	contextResult := ContextResult{}
 	if req.UseAgentsContext == nil || *req.UseAgentsContext {
 		contextResult = s.Context(ctx, contextProject)
@@ -125,7 +129,9 @@ func (s *Service) DraftResult(ctx context.Context, req Request) (Result, error) 
 		return Result{}, fmt.Errorf("LLM proposal is empty")
 	}
 	metadata := make([]ContextMetadata, 0, len(contextResult.Documents))
-	for _, doc := range contextResult.Documents { metadata = append(metadata, doc.ContextMetadata) }
+	for _, doc := range contextResult.Documents {
+		metadata = append(metadata, doc.ContextMetadata)
+	}
 	return Result{Proposal: proposal, Context: metadata, Warnings: contextResult.Warnings}, nil
 }
 

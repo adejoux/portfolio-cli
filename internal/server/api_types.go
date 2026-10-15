@@ -4,24 +4,24 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
 	"github.com/example/portfolio-cli/internal/authoring"
+	"github.com/example/portfolio-cli/internal/domain"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
 )
 
 type LLMDraftRequest struct {
-	Mode        authoring.Mode `json:"mode,omitempty"`
-	Kind        domain.Kind    `json:"kind"`
-	Instruction string         `json:"instruction"`
-	Title       string         `json:"title,omitempty"`
-	Description string         `json:"description,omitempty"`
-	Project     string         `json:"project,omitempty"`
-	Parent      string         `json:"parent,omitempty"`
-	Milestone   string         `json:"milestone,omitempty"`
-	Template    string         `json:"template,omitempty"`
-	Labels      []string       `json:"labels,omitempty"`
-	UseAgentsContext *bool     `json:"useAgentsContext,omitempty"`
-	ContextProject string      `json:"contextProject,omitempty"`
+	Mode             authoring.Mode `json:"mode,omitempty"`
+	Kind             domain.Kind    `json:"kind"`
+	Instruction      string         `json:"instruction"`
+	Title            string         `json:"title,omitempty"`
+	Description      string         `json:"description,omitempty"`
+	Project          string         `json:"project,omitempty"`
+	Parent           string         `json:"parent,omitempty"`
+	Milestone        string         `json:"milestone,omitempty"`
+	Template         string         `json:"template,omitempty"`
+	Labels           []string       `json:"labels,omitempty"`
+	UseAgentsContext *bool          `json:"useAgentsContext,omitempty"`
+	ContextProject   string         `json:"contextProject,omitempty"`
 }
 
 type CreateWorkItemRequest struct {
@@ -136,13 +136,13 @@ type SyncPlanResponse struct {
 }
 
 type SyncApplyRequest struct {
-	Remote            string                                  `json:"remote,omitempty"`
-	ConflictPolicy    portfoliosync.ConflictPolicy            `json:"conflictPolicy,omitempty"`
-	ConflictOverrides map[string]portfoliosync.ConflictPolicy `json:"conflictOverrides,omitempty"`
-	Source             portfoliosync.SyncSource                `json:"source,omitempty"`
-	SourceOverrides    map[string]portfoliosync.SyncSource     `json:"sourceOverrides,omitempty"`
+	Remote                string                                        `json:"remote,omitempty"`
+	ConflictPolicy        portfoliosync.ConflictPolicy                  `json:"conflictPolicy,omitempty"`
+	ConflictOverrides     map[string]portfoliosync.ConflictPolicy       `json:"conflictOverrides,omitempty"`
+	Source                portfoliosync.SyncSource                      `json:"source,omitempty"`
+	SourceOverrides       map[string]portfoliosync.SyncSource           `json:"sourceOverrides,omitempty"`
 	DependencyResolutions map[string]portfoliosync.DependencyResolution `json:"dependencyResolutions,omitempty"`
-	ItemIDs           []string                                `json:"itemIds,omitempty"`
+	ItemIDs               []string                                      `json:"itemIds,omitempty"`
 }
 
 type ImportIssueRef struct {
@@ -231,67 +231,67 @@ type RemoteDTO struct {
 }
 
 type RemoteIssueDTO struct {
-	ID          string    `json:"id"`
-	IID         string    `json:"iid"`
-	Title       string    `json:"title"`
-	State       string    `json:"state"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-	WebURL      string    `json:"webUrl,omitempty"`
-	Labels      []string  `json:"labels,omitempty"`
-	ProjectPath string    `json:"projectPath"`
-	ProjectName string    `json:"projectName,omitempty"`
-	ProjectID   string    `json:"projectId,omitempty"`
-	Mapped      bool      `json:"mapped"`
-	Imported    bool      `json:"imported"`
-	LocalID     string    `json:"localId,omitempty"`
-	ImportStatus string   `json:"importStatus"`
-	BlockedReason string  `json:"blockedReason,omitempty"`
-	Diffs       []ImportFieldDiffDTO `json:"diffs,omitempty"`
+	ID            string               `json:"id"`
+	IID           string               `json:"iid"`
+	Title         string               `json:"title"`
+	State         string               `json:"state"`
+	CreatedAt     time.Time            `json:"createdAt"`
+	UpdatedAt     time.Time            `json:"updatedAt"`
+	WebURL        string               `json:"webUrl,omitempty"`
+	Labels        []string             `json:"labels,omitempty"`
+	ProjectPath   string               `json:"projectPath"`
+	ProjectName   string               `json:"projectName,omitempty"`
+	ProjectID     string               `json:"projectId,omitempty"`
+	Mapped        bool                 `json:"mapped"`
+	Imported      bool                 `json:"imported"`
+	LocalID       string               `json:"localId,omitempty"`
+	ImportStatus  string               `json:"importStatus"`
+	BlockedReason string               `json:"blockedReason,omitempty"`
+	Diffs         []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteEpicDTO struct {
-	ID        string    `json:"id"`
-	IID       string    `json:"iid"`
-	Title     string    `json:"title"`
-	State     string    `json:"state"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	WebURL    string    `json:"webUrl,omitempty"`
-	Imported  bool      `json:"imported"`
-	LocalID   string    `json:"localId,omitempty"`
-	ImportStatus string `json:"importStatus"`
-	Diffs     []ImportFieldDiffDTO `json:"diffs,omitempty"`
+	ID           string               `json:"id"`
+	IID          string               `json:"iid"`
+	Title        string               `json:"title"`
+	State        string               `json:"state"`
+	CreatedAt    time.Time            `json:"createdAt"`
+	UpdatedAt    time.Time            `json:"updatedAt"`
+	WebURL       string               `json:"webUrl,omitempty"`
+	Imported     bool                 `json:"imported"`
+	LocalID      string               `json:"localId,omitempty"`
+	ImportStatus string               `json:"importStatus"`
+	Diffs        []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteProjectDTO struct {
-	ID                int    `json:"id"`
-	Name              string `json:"name"`
-	Path              string `json:"path"`
-	PathWithNamespace string `json:"pathWithNamespace"`
-	Description       string `json:"description,omitempty"`
-	WebURL            string `json:"webUrl,omitempty"`
-	LastActivityAt    time.Time `json:"lastActivityAt,omitempty"`
-	Imported          bool   `json:"imported"`
-	LocalID           string `json:"localId,omitempty"`
-	ImportStatus      string `json:"importStatus"`
+	ID                int                  `json:"id"`
+	Name              string               `json:"name"`
+	Path              string               `json:"path"`
+	PathWithNamespace string               `json:"pathWithNamespace"`
+	Description       string               `json:"description,omitempty"`
+	WebURL            string               `json:"webUrl,omitempty"`
+	LastActivityAt    time.Time            `json:"lastActivityAt,omitempty"`
+	Imported          bool                 `json:"imported"`
+	LocalID           string               `json:"localId,omitempty"`
+	ImportStatus      string               `json:"importStatus"`
 	Diffs             []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteMilestoneDTO struct {
-	ID          int    `json:"id"`
-	IID         int    `json:"iid"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	State       string `json:"state"`
-	StartDate   string `json:"startDate,omitempty"`
-	DueDate     string `json:"dueDate,omitempty"`
-	WebURL      string `json:"webUrl,omitempty"`
-	UpdatedAt   string `json:"updatedAt,omitempty"`
-	Imported    bool   `json:"imported"`
-	LocalID     string `json:"localId,omitempty"`
-	ImportStatus string `json:"importStatus"`
-	Diffs       []ImportFieldDiffDTO `json:"diffs,omitempty"`
+	ID           int                  `json:"id"`
+	IID          int                  `json:"iid"`
+	Title        string               `json:"title"`
+	Description  string               `json:"description,omitempty"`
+	State        string               `json:"state"`
+	StartDate    string               `json:"startDate,omitempty"`
+	DueDate      string               `json:"dueDate,omitempty"`
+	WebURL       string               `json:"webUrl,omitempty"`
+	UpdatedAt    string               `json:"updatedAt,omitempty"`
+	Imported     bool                 `json:"imported"`
+	LocalID      string               `json:"localId,omitempty"`
+	ImportStatus string               `json:"importStatus"`
+	Diffs        []ImportFieldDiffDTO `json:"diffs,omitempty"`
 }
 
 type RemoteListResponse[T any] struct {

@@ -242,7 +242,7 @@ func projectDTO(cfg config.Config, activeRemote string, project *domain.Project)
 		Labels:        append([]string(nil), project.Defaults.Labels...),
 		Assignees:     append([]string(nil), project.Defaults.Assignees...),
 		CreatedAt:     project.CreatedAt, UpdatedAt: project.UpdatedAt,
-		Path: project.Path,
+		Path:      project.Path,
 		Workspace: project.Authoring.Workspace, AgentsFile: project.Authoring.AgentsFile, AuthoringRef: project.Authoring.Ref,
 	}
 }

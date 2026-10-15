@@ -55,9 +55,9 @@ type Config struct {
 		IssueDefault string `yaml:"issue_default"`
 		EpicDefault  string `yaml:"epic_default"`
 	} `yaml:"templates"`
-	Remotes map[string]Remote `yaml:"remotes"`
-	LLM     *LLM              `yaml:"llm,omitempty"`
-	Authoring Authoring        `yaml:"authoring,omitempty"`
+	Remotes   map[string]Remote `yaml:"remotes"`
+	LLM       *LLM              `yaml:"llm,omitempty"`
+	Authoring Authoring         `yaml:"authoring,omitempty"`
 }
 
 func Default() Config {

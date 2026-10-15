@@ -43,18 +43,24 @@ func newContextCmd() *cobra.Command {
 	var project, format string
 	show := &cobra.Command{Use: "show", Short: "Resolve and preview authoring context", RunE: func(cmd *cobra.Command, _ []string) error {
 		cfg, err := config.Load(configPath)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		result := authoring.New(cfg, nil).Context(cmd.Context(), project)
 		if strings.EqualFold(format, "json") {
 			data, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return nil
 		}
-		if len(result.Documents) == 0 { fmt.Fprintln(cmd.OutOrStdout(), "No AGENTS.md context found") }
+		if len(result.Documents) == 0 {
+			fmt.Fprintln(cmd.OutOrStdout(), "No AGENTS.md context found")
+		}
 		for _, doc := range result.Documents {
 			fmt.Fprintf(cmd.OutOrStdout(), "--- %s · %s · %s ---\n%s\n", doc.Scope, doc.Source, doc.Path, doc.Content)
 		}
-		for _, warning := range result.Warnings { fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning) }
+		for _, warning := range result.Warnings {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+		}
 		return nil
 	}}
 	show.Flags().StringVar(&project, "project", "", "project ID or name")
@@ -81,7 +87,7 @@ func newDraftKindCmd(kind domain.Kind) *cobra.Command {
 			Mode: authoring.Mode(mode), Kind: kind, Instruction: instruction,
 			Title: title, Description: description, Project: project, Parent: parent,
 			Milestone: milestone, Template: templateName, Labels: labels,
-			AllowedLabels: localLabels(cfg),
+			AllowedLabels:    localLabels(cfg),
 			UseAgentsContext: &useContext, ContextProject: contextProject,
 		})
 		if err != nil {
@@ -98,8 +104,12 @@ func newDraftKindCmd(kind domain.Kind) *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "\n\nLabels: %s", strings.Join(proposal.Labels, ", "))
 		}
 		fmt.Fprintln(cmd.OutOrStdout())
-		for _, source := range result.Context { fmt.Fprintf(cmd.ErrOrStderr(), "context: %s · %s · %s\n", source.Scope, source.Source, source.Path) }
-		for _, warning := range result.Warnings { fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning) }
+		for _, source := range result.Context {
+			fmt.Fprintf(cmd.ErrOrStderr(), "context: %s · %s · %s\n", source.Scope, source.Source, source.Path)
+		}
+		for _, warning := range result.Warnings {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+		}
 		return nil
 	}}
 	cmd.Flags().StringVarP(&instruction, "prompt", "p", "", "what the issue or epic should describe")
@@ -129,17 +139,24 @@ func localLabels(cfg config.Config) []string {
 	}
 	repo := markdown.New(cfg)
 	if items, err := repo.List(domain.KindIssue); err == nil {
-		for _, item := range items { add(item.Labels) }
+		for _, item := range items {
+			add(item.Labels)
+		}
 	}
 	if items, err := repo.List(domain.KindEpic); err == nil {
-		for _, item := range items { add(item.Labels) }
+		for _, item := range items {
+			add(item.Labels)
+		}
 	}
 	if projects, err := markdown.NewProjectRepository(cfg).List(); err == nil {
-		for _, project := range projects { add(project.Defaults.Labels) }
+		for _, project := range projects {
+			add(project.Defaults.Labels)
+		}
 	}
 	out := make([]string, 0, len(seen))
-	for _, value := range seen { out = append(out, value) }
+	for _, value := range seen {
+		out = append(out, value)
+	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
 	return out
 }
-

@@ -19,6 +19,3 @@ jobs:
           go-version: '1.26.0'
           cache: true
       - run: go test ./...
-      - name: Inspect Go formatting (temporary)
-        run: |
-          gofmt -d internal/authoring/context.go internal/authoring/context_test.go internal/authoring/service.go internal/authoring/service_test.go internal/cli/llm.go internal/cli/root.go internal/config/config.go internal/domain/project.go internal/remote/gitlab/client.go internal/remote/gitlab/repository_file_test.go internal/server/api_types.go internal/server/llm_api.go internal/server/llm_api_test.go internal/server/mutations.go internal/server/openapi.go internal/server/projection.go internal/server/server.go internal/service/service.go internal/tui/app.go internal/tui/create.go

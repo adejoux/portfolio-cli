@@ -269,7 +269,7 @@ func cloneInt(value *int) *int {
 
 type CreateProjectInput struct {
 	ID, Name, Description, Remote, GitLabPath, IssueTemplate string
-	Workspace, AgentsFile, AuthoringRef                       string
+	Workspace, AgentsFile, AuthoringRef                      string
 	Labels, Owners, Assignees                                []string
 }
 
@@ -350,9 +350,15 @@ func (s *Service) UpdateProject(ref string, in UpdateProjectInput) (*domain.Proj
 	if in.IssueTemplate != nil {
 		project.Defaults.IssueTemplate = strings.TrimSpace(*in.IssueTemplate)
 	}
-	if in.Workspace != nil { project.Authoring.Workspace = strings.TrimSpace(*in.Workspace) }
-	if in.AgentsFile != nil { project.Authoring.AgentsFile = strings.TrimSpace(*in.AgentsFile) }
-	if in.AuthoringRef != nil { project.Authoring.Ref = strings.TrimSpace(*in.AuthoringRef) }
+	if in.Workspace != nil {
+		project.Authoring.Workspace = strings.TrimSpace(*in.Workspace)
+	}
+	if in.AgentsFile != nil {
+		project.Authoring.AgentsFile = strings.TrimSpace(*in.AgentsFile)
+	}
+	if in.AuthoringRef != nil {
+		project.Authoring.Ref = strings.TrimSpace(*in.AuthoringRef)
+	}
 	if in.Labels != nil {
 		project.Defaults.Labels = append([]string(nil), (*in.Labels)...)
 	}

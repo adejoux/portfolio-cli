@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"testing"
 	"os"
 	"path/filepath"
+	"testing"
 
 	"github.com/example/portfolio-cli/internal/config"
 )
@@ -17,9 +17,13 @@ func TestLLMContextPreview(t *testing.T) {
 	cfg.Storage.Root = t.TempDir()
 	cfg.Templates.IssueDefault, cfg.Templates.EpicDefault = "", ""
 	cfg.Authoring.AgentsContext.Enabled = true
-	if err := os.WriteFile(filepath.Join(cfg.Storage.Root, "AGENTS.md"), []byte("Use precise acceptance criteria."), 0o600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(cfg.Storage.Root, "AGENTS.md"), []byte("Use precise acceptance criteria."), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := New(cfg, Options{Listen: "127.0.0.1:0"})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/llm/context", nil))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Use precise acceptance criteria.")) {
@@ -54,8 +58,12 @@ func TestLLMDraftReturnsProposalWithoutMutation(t *testing.T) {
 	cfg.Templates.EpicDefault = ""
 	cfg.LLM = &config.LLM{Endpoint: upstream.URL, Model: "test"}
 	srv, err := New(cfg, Options{Listen: "127.0.0.1:0"})
-	if err != nil { t.Fatal(err) }
-	if _, err := srv.readModel.Load(httptest.NewRequest(http.MethodGet, "/", nil).Context()); err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.readModel.Load(httptest.NewRequest(http.MethodGet, "/", nil).Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	body := bytes.NewBufferString(`{"kind":"issue","instruction":"write tracing work"}`)
 	rec := httptest.NewRecorder()

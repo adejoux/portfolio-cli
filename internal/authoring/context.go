@@ -62,15 +62,25 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 		return ContextResult{}
 	}
 	maxFile, maxTotal := opts.MaxFileBytes, opts.MaxTotalBytes
-	if maxFile <= 0 { maxFile = 32 * 1024 }
-	if maxTotal <= 0 { maxTotal = 48 * 1024 }
+	if maxFile <= 0 {
+		maxFile = 32 * 1024
+	}
+	if maxTotal <= 0 {
+		maxTotal = 48 * 1024
+	}
 	result := ContextResult{}
 	remaining := maxTotal
 	add := func(doc ContextDocument) {
-		if remaining <= 0 { return }
+		if remaining <= 0 {
+			return
+		}
 		content := []byte(doc.Content)
-		if len(content) > maxFile { content, doc.Truncated = content[:maxFile], true }
-		if len(content) > remaining { content, doc.Truncated = content[:remaining], true }
+		if len(content) > maxFile {
+			content, doc.Truncated = content[:maxFile], true
+		}
+		if len(content) > remaining {
+			content, doc.Truncated = content[:remaining], true
+		}
 		doc.Content = string(content)
 		doc.Bytes = len(content)
 		remaining -= len(content)
@@ -78,7 +88,9 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 	}
 
 	globalFile := strings.TrimSpace(opts.GlobalFile)
-	if globalFile == "" { globalFile = "AGENTS.md" }
+	if globalFile == "" {
+		globalFile = "AGENTS.md"
+	}
 	if path, err := safeJoin(r.cfg.Storage.Root, globalFile); err != nil {
 		result.Warnings = append(result.Warnings, "global AGENTS context: "+err.Error())
 	} else if doc, err := readContextFile(path, globalFile, "global", ""); err == nil {
@@ -88,21 +100,27 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 	}
 
 	projectRef = strings.TrimSpace(projectRef)
-	if projectRef == "" || remaining <= 0 { return result }
+	if projectRef == "" || remaining <= 0 {
+		return result
+	}
 	project, err := r.projects.Find(projectRef)
 	if err != nil {
 		result.Warnings = append(result.Warnings, err.Error())
 		return result
 	}
 	agentsFile := strings.TrimSpace(project.Authoring.AgentsFile)
-	if agentsFile == "" { agentsFile = "AGENTS.md" }
+	if agentsFile == "" {
+		agentsFile = "AGENTS.md"
+	}
 	if !safeRepositoryPath(agentsFile) {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("project %s agents_file must be a relative path without ..", project.ID))
 		return result
 	}
 
 	if workspace := strings.TrimSpace(project.Authoring.Workspace); workspace != "" {
-		if !filepath.IsAbs(workspace) { workspace = filepath.Join(r.cfg.Storage.Root, workspace) }
+		if !filepath.IsAbs(workspace) {
+			workspace = filepath.Join(r.cfg.Storage.Root, workspace)
+		}
 		if doc, err := readContextFile(filepath.Join(filepath.Clean(workspace), filepath.FromSlash(agentsFile)), agentsFile, "local", project.ID); err == nil {
 			add(doc)
 			return result
@@ -114,7 +132,9 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 	if opts.RemoteFallback {
 		if doc, err := r.readRemote(ctx, project, agentsFile, maxFile); err == nil {
 			add(doc)
-			if opts.Cache { _ = r.saveCache(project.ID, doc) }
+			if opts.Cache {
+				_ = r.saveCache(project.ID, doc)
+			}
 			return result
 		} else {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("project %s GitLab AGENTS context: %v", project.ID, err))
@@ -133,25 +153,41 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 func (r *ContextResolver) readRemote(ctx context.Context, project *domain.Project, file string, max int) (ContextDocument, error) {
 	remoteName := strings.TrimSpace(project.GitLab.Remote)
 	if remoteName == "" && len(r.cfg.Remotes) == 1 {
-		for name := range r.cfg.Remotes { remoteName = name }
+		for name := range r.cfg.Remotes {
+			remoteName = name
+		}
 	}
 	remote, ok := r.cfg.Remotes[remoteName]
-	if !ok { return ContextDocument{}, fmt.Errorf("remote %q is not configured", remoteName) }
-	if strings.TrimSpace(project.GitLab.Path) == "" { return ContextDocument{}, fmt.Errorf("GitLab path is not configured") }
+	if !ok {
+		return ContextDocument{}, fmt.Errorf("remote %q is not configured", remoteName)
+	}
+	if strings.TrimSpace(project.GitLab.Path) == "" {
+		return ContextDocument{}, fmt.Errorf("GitLab path is not configured")
+	}
 	client, err := r.client(remote)
-	if err != nil { return ContextDocument{}, err }
+	if err != nil {
+		return ContextDocument{}, err
+	}
 	raw, revision, err := client.RepositoryFile(ctx, project.GitLab.Path, file, project.Authoring.Ref, int64(max))
-	if err != nil { return ContextDocument{}, err }
+	if err != nil {
+		return ContextDocument{}, err
+	}
 	doc := documentFromBytes(raw, file, "gitlab", project.ID)
 	doc.Revision = strings.Trim(revision, `"`)
-	if doc.Revision == "" { doc.Revision = contentRevision(raw) }
-	if len(raw) > max { doc.Truncated = true }
+	if doc.Revision == "" {
+		doc.Revision = contentRevision(raw)
+	}
+	if len(raw) > max {
+		doc.Truncated = true
+	}
 	return doc, nil
 }
 
 func readContextFile(path, displayPath, source, project string) (ContextDocument, error) {
 	raw, err := os.ReadFile(path)
-	if err != nil { return ContextDocument{}, err }
+	if err != nil {
+		return ContextDocument{}, err
+	}
 	doc := documentFromBytes(raw, filepath.ToSlash(displayPath), source, project)
 	doc.Revision = contentRevision(raw)
 	return doc, nil
@@ -159,7 +195,9 @@ func readContextFile(path, displayPath, source, project string) (ContextDocument
 
 func documentFromBytes(raw []byte, path, source, project string) ContextDocument {
 	scope := "project"
-	if project == "" { scope = "global" }
+	if project == "" {
+		scope = "global"
+	}
 	return ContextDocument{ContextMetadata: ContextMetadata{Source: source, Scope: scope, Project: project, Path: path, Bytes: len(raw)}, Content: string(raw)}
 }
 
@@ -176,31 +214,45 @@ func (r *ContextResolver) cachePath(project string) string {
 
 func (r *ContextResolver) saveCache(project string, doc ContextDocument) error {
 	path := r.cachePath(project)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil { return err }
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
 	record := cachedContext{Version: 1, SavedAt: time.Now().UTC(), Document: doc}
 	data, err := json.Marshal(record)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	return os.WriteFile(path, data, 0o600)
 }
 
 func (r *ContextResolver) loadCache(project string) (ContextDocument, error) {
 	data, err := os.ReadFile(r.cachePath(project))
-	if err != nil { return ContextDocument{}, err }
+	if err != nil {
+		return ContextDocument{}, err
+	}
 	var record cachedContext
-	if err := json.Unmarshal(data, &record); err != nil { return ContextDocument{}, err }
-	if record.Version != 1 || record.Document.Project != project { return ContextDocument{}, fmt.Errorf("invalid authoring context cache") }
+	if err := json.Unmarshal(data, &record); err != nil {
+		return ContextDocument{}, err
+	}
+	if record.Version != 1 || record.Document.Project != project {
+		return ContextDocument{}, fmt.Errorf("invalid authoring context cache")
+	}
 	record.Document.Source = "cache"
 	record.Document.CachedAt = record.SavedAt
 	return record.Document, nil
 }
 
 func safeJoin(root, relative string) (string, error) {
-	if !safeRepositoryPath(relative) { return "", fmt.Errorf("path must be relative and must not contain ..") }
+	if !safeRepositoryPath(relative) {
+		return "", fmt.Errorf("path must be relative and must not contain ..")
+	}
 	return filepath.Join(root, filepath.FromSlash(relative)), nil
 }
 
 func safeRepositoryPath(path string) bool {
-	if path == "" || filepath.IsAbs(path) { return false }
+	if path == "" || filepath.IsAbs(path) {
+		return false
+	}
 	clean := filepath.ToSlash(filepath.Clean(path))
 	return clean != ".." && !strings.HasPrefix(clean, "../")
 }

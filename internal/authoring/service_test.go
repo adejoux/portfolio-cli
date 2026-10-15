@@ -21,11 +21,17 @@ func TestDraftResultReportsAgentsContext(t *testing.T) {
 	cfg := config.Default()
 	cfg.Storage.Root = t.TempDir()
 	cfg.Authoring.AgentsContext.Enabled = true
-	if err := os.WriteFile(filepath.Join(cfg.Storage.Root, "AGENTS.md"), []byte("Use Given/When/Then acceptance criteria."), 0o600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(cfg.Storage.Root, "AGENTS.md"), []byte("Use Given/When/Then acceptance criteria."), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	svc := New(cfg, fakeGenerator{response: `{"title":"Clear title","description":"Useful body","labels":[]}`})
 	result, err := svc.DraftResult(context.Background(), Request{Kind: domain.KindIssue, Instruction: "write it"})
-	if err != nil { t.Fatal(err) }
-	if len(result.Context) != 1 || result.Context[0].Source != "global" { t.Fatalf("context=%#v", result.Context) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Context) != 1 || result.Context[0].Source != "global" {
+		t.Fatalf("context=%#v", result.Context)
+	}
 }
 
 func TestDraftFiltersInventedLabels(t *testing.T) {
