@@ -670,9 +670,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.createForm.Assistant.Proposal = &msg.proposal
+		m.createForm.Assistant.ContextMetadata = msg.context
+		m.createForm.Assistant.Warnings = msg.warnings
 		m.createForm.Assistant.Error = ""
 		m.err = nil
 		m.status = "Review the writing proposal"
+		return m, nil
+	case llmContextMsg:
+		m.busy = false
+		if m.createForm == nil || m.createForm.Assistant == nil { return m, nil }
+		m.createForm.Assistant.Busy = false
+		m.createForm.Assistant.Context = msg.result
+		m.createForm.Assistant.ShowContext = true
+		m.status = "AGENTS.md context preview"
 		return m, nil
 	case editResultMsg:
 		m.busy = false
