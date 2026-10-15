@@ -269,6 +269,7 @@ func cloneInt(value *int) *int {
 
 type CreateProjectInput struct {
 	ID, Name, Description, Remote, GitLabPath, IssueTemplate string
+	Workspace, AgentsFile, AuthoringRef                       string
 	Labels, Owners, Assignees                                []string
 }
 
@@ -296,6 +297,7 @@ func (s *Service) CreateProject(in CreateProjectInput) (*domain.Project, error) 
 			Assignees:     append([]string(nil), in.Assignees...),
 		},
 		Owners:    append([]string(nil), in.Owners...),
+		Authoring: domain.ProjectAuthoring{Workspace: strings.TrimSpace(in.Workspace), AgentsFile: strings.TrimSpace(in.AgentsFile), Ref: strings.TrimSpace(in.AuthoringRef)},
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.projects.Save(project); err != nil {
@@ -313,6 +315,9 @@ type UpdateProjectInput struct {
 	Labels        *[]string
 	Owners        *[]string
 	Assignees     *[]string
+	Workspace     *string
+	AgentsFile    *string
+	AuthoringRef  *string
 }
 
 func (s *Service) UpdateProject(ref string, in UpdateProjectInput) (*domain.Project, error) {
@@ -345,6 +350,9 @@ func (s *Service) UpdateProject(ref string, in UpdateProjectInput) (*domain.Proj
 	if in.IssueTemplate != nil {
 		project.Defaults.IssueTemplate = strings.TrimSpace(*in.IssueTemplate)
 	}
+	if in.Workspace != nil { project.Authoring.Workspace = strings.TrimSpace(*in.Workspace) }
+	if in.AgentsFile != nil { project.Authoring.AgentsFile = strings.TrimSpace(*in.AgentsFile) }
+	if in.AuthoringRef != nil { project.Authoring.Ref = strings.TrimSpace(*in.AuthoringRef) }
 	if in.Labels != nil {
 		project.Defaults.Labels = append([]string(nil), (*in.Labels)...)
 	}
