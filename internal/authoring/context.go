@@ -1,0 +1,211 @@
+package authoring
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/example/portfolio-cli/internal/config"
+	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+)
+
+type ContextMetadata struct {
+	Source    string    `json:"source"`
+	Scope     string    `json:"scope"`
+	Project   string    `json:"project,omitempty"`
+	Path      string    `json:"path"`
+	Revision  string    `json:"revision,omitempty"`
+	Bytes     int       `json:"bytes"`
+	Truncated bool      `json:"truncated,omitempty"`
+	CachedAt  time.Time `json:"cachedAt,omitempty"`
+}
+
+type ContextDocument struct {
+	ContextMetadata
+	Content string `json:"content"`
+}
+
+type ContextResult struct {
+	Documents []ContextDocument `json:"documents"`
+	Warnings  []string          `json:"warnings,omitempty"`
+}
+
+type repositoryFileReader interface {
+	RepositoryFile(context.Context, string, string, string, int64) ([]byte, string, error)
+}
+
+type ContextResolver struct {
+	cfg      config.Config
+	projects *markdown.ProjectRepository
+	client   func(config.Remote) (repositoryFileReader, error)
+}
+
+func NewContextResolver(cfg config.Config) *ContextResolver {
+	return &ContextResolver{
+		cfg: cfg, projects: markdown.NewProjectRepository(cfg),
+		client: func(remote config.Remote) (repositoryFileReader, error) { return gitlabremote.New(remote) },
+	}
+}
+
+func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) ContextResult {
+	opts := r.cfg.Authoring.AgentsContext
+	if !opts.Enabled {
+		return ContextResult{}
+	}
+	maxFile, maxTotal := opts.MaxFileBytes, opts.MaxTotalBytes
+	if maxFile <= 0 { maxFile = 32 * 1024 }
+	if maxTotal <= 0 { maxTotal = 48 * 1024 }
+	result := ContextResult{}
+	remaining := maxTotal
+	add := func(doc ContextDocument) {
+		if remaining <= 0 { return }
+		content := []byte(doc.Content)
+		if len(content) > maxFile { content, doc.Truncated = content[:maxFile], true }
+		if len(content) > remaining { content, doc.Truncated = content[:remaining], true }
+		doc.Content = string(content)
+		doc.Bytes = len(content)
+		remaining -= len(content)
+		result.Documents = append(result.Documents, doc)
+	}
+
+	globalFile := strings.TrimSpace(opts.GlobalFile)
+	if globalFile == "" { globalFile = "AGENTS.md" }
+	if path, err := safeJoin(r.cfg.Storage.Root, globalFile); err != nil {
+		result.Warnings = append(result.Warnings, "global AGENTS context: "+err.Error())
+	} else if doc, err := readContextFile(path, globalFile, "global", ""); err == nil {
+		add(doc)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		result.Warnings = append(result.Warnings, "global AGENTS context: "+err.Error())
+	}
+
+	projectRef = strings.TrimSpace(projectRef)
+	if projectRef == "" || remaining <= 0 { return result }
+	project, err := r.projects.Find(projectRef)
+	if err != nil {
+		result.Warnings = append(result.Warnings, err.Error())
+		return result
+	}
+	agentsFile := strings.TrimSpace(project.Authoring.AgentsFile)
+	if agentsFile == "" { agentsFile = "AGENTS.md" }
+	if !safeRepositoryPath(agentsFile) {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("project %s agents_file must be a relative path without ..", project.ID))
+		return result
+	}
+
+	if workspace := strings.TrimSpace(project.Authoring.Workspace); workspace != "" {
+		if !filepath.IsAbs(workspace) { workspace = filepath.Join(r.cfg.Storage.Root, workspace) }
+		if doc, err := readContextFile(filepath.Join(filepath.Clean(workspace), filepath.FromSlash(agentsFile)), agentsFile, "local", project.ID); err == nil {
+			add(doc)
+			return result
+		} else if !errors.Is(err, os.ErrNotExist) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("project %s local AGENTS context: %v", project.ID, err))
+		}
+	}
+
+	if opts.RemoteFallback {
+		if doc, err := r.readRemote(ctx, project, agentsFile, maxFile); err == nil {
+			add(doc)
+			if opts.Cache { _ = r.saveCache(project.ID, doc) }
+			return result
+		} else {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("project %s GitLab AGENTS context: %v", project.ID, err))
+		}
+	}
+	if opts.Cache {
+		if doc, err := r.loadCache(project.ID); err == nil {
+			add(doc)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("project %s cached AGENTS context: %v", project.ID, err))
+		}
+	}
+	return result
+}
+
+func (r *ContextResolver) readRemote(ctx context.Context, project *domain.Project, file string, max int) (ContextDocument, error) {
+	remoteName := strings.TrimSpace(project.GitLab.Remote)
+	if remoteName == "" && len(r.cfg.Remotes) == 1 {
+		for name := range r.cfg.Remotes { remoteName = name }
+	}
+	remote, ok := r.cfg.Remotes[remoteName]
+	if !ok { return ContextDocument{}, fmt.Errorf("remote %q is not configured", remoteName) }
+	if strings.TrimSpace(project.GitLab.Path) == "" { return ContextDocument{}, fmt.Errorf("GitLab path is not configured") }
+	client, err := r.client(remote)
+	if err != nil { return ContextDocument{}, err }
+	raw, revision, err := client.RepositoryFile(ctx, project.GitLab.Path, file, project.Authoring.Ref, int64(max))
+	if err != nil { return ContextDocument{}, err }
+	doc := documentFromBytes(raw, file, "gitlab", project.ID)
+	doc.Revision = strings.Trim(revision, `"`)
+	if doc.Revision == "" { doc.Revision = contentRevision(raw) }
+	if len(raw) > max { doc.Truncated = true }
+	return doc, nil
+}
+
+func readContextFile(path, displayPath, source, project string) (ContextDocument, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil { return ContextDocument{}, err }
+	doc := documentFromBytes(raw, filepath.ToSlash(displayPath), source, project)
+	doc.Revision = contentRevision(raw)
+	return doc, nil
+}
+
+func documentFromBytes(raw []byte, path, source, project string) ContextDocument {
+	scope := "project"
+	if project == "" { scope = "global" }
+	return ContextDocument{ContextMetadata: ContextMetadata{Source: source, Scope: scope, Project: project, Path: path, Bytes: len(raw)}, Content: string(raw)}
+}
+
+type cachedContext struct {
+	Version  int             `json:"version"`
+	SavedAt  time.Time       `json:"savedAt"`
+	Document ContextDocument `json:"document"`
+}
+
+func (r *ContextResolver) cachePath(project string) string {
+	sum := sha256.Sum256([]byte(project))
+	return filepath.Join(r.cfg.Storage.Root, ".portfolio", "authoring", hex.EncodeToString(sum[:8])+".json")
+}
+
+func (r *ContextResolver) saveCache(project string, doc ContextDocument) error {
+	path := r.cachePath(project)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil { return err }
+	record := cachedContext{Version: 1, SavedAt: time.Now().UTC(), Document: doc}
+	data, err := json.Marshal(record)
+	if err != nil { return err }
+	return os.WriteFile(path, data, 0o600)
+}
+
+func (r *ContextResolver) loadCache(project string) (ContextDocument, error) {
+	data, err := os.ReadFile(r.cachePath(project))
+	if err != nil { return ContextDocument{}, err }
+	var record cachedContext
+	if err := json.Unmarshal(data, &record); err != nil { return ContextDocument{}, err }
+	if record.Version != 1 || record.Document.Project != project { return ContextDocument{}, fmt.Errorf("invalid authoring context cache") }
+	record.Document.Source = "cache"
+	record.Document.CachedAt = record.SavedAt
+	return record.Document, nil
+}
+
+func safeJoin(root, relative string) (string, error) {
+	if !safeRepositoryPath(relative) { return "", fmt.Errorf("path must be relative and must not contain ..") }
+	return filepath.Join(root, filepath.FromSlash(relative)), nil
+}
+
+func safeRepositoryPath(path string) bool {
+	if path == "" || filepath.IsAbs(path) { return false }
+	clean := filepath.ToSlash(filepath.Clean(path))
+	return clean != ".." && !strings.HasPrefix(clean, "../")
+}
+
+func contentRevision(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
