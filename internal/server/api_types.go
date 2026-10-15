@@ -20,6 +20,8 @@ type LLMDraftRequest struct {
 	Milestone   string         `json:"milestone,omitempty"`
 	Template    string         `json:"template,omitempty"`
 	Labels      []string       `json:"labels,omitempty"`
+	UseAgentsContext *bool     `json:"useAgentsContext,omitempty"`
+	ContextProject string      `json:"contextProject,omitempty"`
 }
 
 type CreateWorkItemRequest struct {
@@ -81,6 +83,9 @@ type CreateProjectRequest struct {
 	Labels        []string `json:"labels,omitempty"`
 	Owners        []string `json:"owners,omitempty"`
 	Assignees     []string `json:"assignees,omitempty"`
+	Workspace     string   `json:"workspace,omitempty"`
+	AgentsFile    string   `json:"agentsFile,omitempty"`
+	AuthoringRef  string   `json:"authoringRef,omitempty"`
 }
 
 type PatchProjectRequest struct {
@@ -92,6 +97,9 @@ type PatchProjectRequest struct {
 	Labels        *[]string `json:"labels,omitempty"`
 	Owners        *[]string `json:"owners,omitempty"`
 	Assignees     *[]string `json:"assignees,omitempty"`
+	Workspace     *string   `json:"workspace,omitempty"`
+	AgentsFile    *string   `json:"agentsFile,omitempty"`
+	AuthoringRef  *string   `json:"authoringRef,omitempty"`
 }
 
 type CreateMilestoneRequest struct {
