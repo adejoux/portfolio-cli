@@ -230,6 +230,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/completions", s.handleCompletions)
 	mux.HandleFunc("GET /api/v1/llm/status", s.handleLLMStatus)
 	mux.HandleFunc("POST /api/v1/llm/draft", s.handleLLMDraft)
+	mux.HandleFunc("GET /api/v1/llm/context", s.handleLLMContext)
 
 	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)
