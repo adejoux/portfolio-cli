@@ -38,9 +38,35 @@ func newDraftCmd() *cobra.Command {
 	return cmd
 }
 
+func newContextCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "context", Short: "Inspect AGENTS.md authoring context"}
+	var project, format string
+	show := &cobra.Command{Use: "show", Short: "Resolve and preview authoring context", RunE: func(cmd *cobra.Command, _ []string) error {
+		cfg, err := config.Load(configPath)
+		if err != nil { return err }
+		result := authoring.New(cfg, nil).Context(cmd.Context(), project)
+		if strings.EqualFold(format, "json") {
+			data, _ := json.MarshalIndent(result, "", "  ")
+			fmt.Fprintln(cmd.OutOrStdout(), string(data))
+			return nil
+		}
+		if len(result.Documents) == 0 { fmt.Fprintln(cmd.OutOrStdout(), "No AGENTS.md context found") }
+		for _, doc := range result.Documents {
+			fmt.Fprintf(cmd.OutOrStdout(), "--- %s · %s · %s ---\n%s\n", doc.Scope, doc.Source, doc.Path, doc.Content)
+		}
+		for _, warning := range result.Warnings { fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning) }
+		return nil
+	}}
+	show.Flags().StringVar(&project, "project", "", "project ID or name")
+	show.Flags().StringVar(&format, "format", "text", "text or json")
+	cmd.AddCommand(show)
+	return cmd
+}
+
 func newDraftKindCmd(kind domain.Kind) *cobra.Command {
-	var instruction, title, description, project, parent, milestone, templateName, mode, format string
+	var instruction, title, description, project, contextProject, parent, milestone, templateName, mode, format string
 	var labels []string
+	var noAgentsContext bool
 	cmd := &cobra.Command{Use: string(kind), Short: "Draft an " + string(kind), RunE: func(cmd *cobra.Command, _ []string) error {
 		cfg, err := config.Load(configPath)
 		if err != nil {
@@ -50,31 +76,38 @@ func newDraftKindCmd(kind domain.Kind) *cobra.Command {
 		if !status.Available {
 			return fmt.Errorf("LLM assistance unavailable: %s", status.Reason)
 		}
-		proposal, err := authoring.New(cfg, client).Draft(cmd.Context(), authoring.Request{
+		useContext := !noAgentsContext
+		result, err := authoring.New(cfg, client).DraftResult(cmd.Context(), authoring.Request{
 			Mode: authoring.Mode(mode), Kind: kind, Instruction: instruction,
 			Title: title, Description: description, Project: project, Parent: parent,
 			Milestone: milestone, Template: templateName, Labels: labels,
 			AllowedLabels: localLabels(cfg),
+			UseAgentsContext: &useContext, ContextProject: contextProject,
 		})
 		if err != nil {
 			return err
 		}
 		if strings.EqualFold(format, "json") {
-			data, _ := json.MarshalIndent(proposal, "", "  ")
+			data, _ := json.MarshalIndent(result, "", "  ")
 			fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return nil
 		}
+		proposal := result.Proposal
 		fmt.Fprintf(cmd.OutOrStdout(), "# %s\n\n%s", proposal.Title, proposal.Description)
 		if len(proposal.Labels) > 0 {
 			fmt.Fprintf(cmd.OutOrStdout(), "\n\nLabels: %s", strings.Join(proposal.Labels, ", "))
 		}
 		fmt.Fprintln(cmd.OutOrStdout())
+		for _, source := range result.Context { fmt.Fprintf(cmd.ErrOrStderr(), "context: %s · %s · %s\n", source.Scope, source.Source, source.Path) }
+		for _, warning := range result.Warnings { fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning) }
 		return nil
 	}}
 	cmd.Flags().StringVarP(&instruction, "prompt", "p", "", "what the issue or epic should describe")
 	cmd.Flags().StringVar(&title, "title", "", "existing title to improve or complete")
 	cmd.Flags().StringVar(&description, "description", "", "existing Markdown description")
 	cmd.Flags().StringVar(&project, "project", "", "project context")
+	cmd.Flags().StringVar(&contextProject, "context-project", "", "project whose AGENTS.md applies (defaults to --project)")
+	cmd.Flags().BoolVar(&noAgentsContext, "no-agents-context", false, "do not send AGENTS.md context to the LLM")
 	cmd.Flags().StringVar(&parent, "parent", "", "parent epic context")
 	cmd.Flags().StringVar(&milestone, "milestone", "", "milestone context")
 	cmd.Flags().StringVar(&templateName, "template", "", "local template to use as a skeleton")
