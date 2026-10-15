@@ -272,6 +272,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Remote: input.Remote, GitLabPath: input.GitLabPath,
 		IssueTemplate: input.IssueTemplate, Labels: input.Labels,
 		Owners: input.Owners, Assignees: input.Assignees,
+		Workspace: input.Workspace, AgentsFile: input.AgentsFile, AuthoringRef: input.AuthoringRef,
 	})
 	if err != nil {
 		writeMutationError(w, err)
@@ -305,6 +306,7 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		Name: input.Name, Description: input.Description, Remote: input.Remote,
 		GitLabPath: input.GitLabPath, IssueTemplate: input.IssueTemplate,
 		Labels: input.Labels, Owners: input.Owners, Assignees: input.Assignees,
+		Workspace: input.Workspace, AgentsFile: input.AgentsFile, AuthoringRef: input.AuthoringRef,
 	})
 	if err != nil {
 		writeMutationError(w, err)
