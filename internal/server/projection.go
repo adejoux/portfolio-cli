@@ -80,6 +80,9 @@ type ProjectDTO struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
 	Path          string    `json:"path,omitempty"`
+	Workspace     string    `json:"workspace,omitempty"`
+	AgentsFile    string    `json:"agentsFile,omitempty"`
+	AuthoringRef  string    `json:"authoringRef,omitempty"`
 }
 
 type MilestoneDTO struct {
@@ -239,7 +242,8 @@ func projectDTO(cfg config.Config, activeRemote string, project *domain.Project)
 		Labels:        append([]string(nil), project.Defaults.Labels...),
 		Assignees:     append([]string(nil), project.Defaults.Assignees...),
 		CreatedAt:     project.CreatedAt, UpdatedAt: project.UpdatedAt,
-		Path: project.Path,
+		Path:      project.Path,
+		Workspace: project.Authoring.Workspace, AgentsFile: project.Authoring.AgentsFile, AuthoringRef: project.Authoring.Ref,
 	}
 }
 

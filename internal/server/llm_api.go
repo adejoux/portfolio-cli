@@ -12,6 +12,10 @@ func (s *Server) handleLLMStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.llmStatus)
 }
 
+func (s *Server) handleLLMContext(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.authoring.Context(r.Context(), strings.TrimSpace(r.URL.Query().Get("project"))))
+}
+
 func (s *Server) handleLLMDraft(w http.ResponseWriter, r *http.Request) {
 	if !s.llmStatus.Available {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -25,18 +29,20 @@ func (s *Server) handleLLMDraft(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	proposal, err := s.authoring.Draft(r.Context(), authoring.Request{
+	result, err := s.authoring.DraftResult(r.Context(), authoring.Request{
 		Mode: input.Mode, Kind: input.Kind, Instruction: input.Instruction,
 		Title: input.Title, Description: input.Description, Project: input.Project,
 		Parent: input.Parent, Milestone: input.Milestone, Template: input.Template,
 		Labels: input.Labels, AllowedLabels: s.authoringLabels(),
+		UseAgentsContext: input.UseAgentsContext, ContextProject: input.ContextProject,
 	})
 	if err != nil {
 		writeProblem(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"proposal": proposal, "provider": s.llmStatus.Provider, "model": s.llmStatus.Model,
+		"proposal": result.Proposal, "context": result.Context, "warnings": result.Warnings,
+		"provider": s.llmStatus.Provider, "model": s.llmStatus.Model,
 	})
 }
 

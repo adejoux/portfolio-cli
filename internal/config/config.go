@@ -27,6 +27,19 @@ type LLM struct {
 	MaxOutputTokens int    `yaml:"max_output_tokens"`
 }
 
+type AgentsContext struct {
+	Enabled        bool   `yaml:"enabled"`
+	GlobalFile     string `yaml:"global_file"`
+	RemoteFallback bool   `yaml:"remote_fallback"`
+	Cache          bool   `yaml:"cache"`
+	MaxFileBytes   int    `yaml:"max_file_bytes"`
+	MaxTotalBytes  int    `yaml:"max_total_bytes"`
+}
+
+type Authoring struct {
+	AgentsContext AgentsContext `yaml:"agents_context"`
+}
+
 type Config struct {
 	Version int `yaml:"version"`
 	Storage struct {
@@ -42,8 +55,9 @@ type Config struct {
 		IssueDefault string `yaml:"issue_default"`
 		EpicDefault  string `yaml:"epic_default"`
 	} `yaml:"templates"`
-	Remotes map[string]Remote `yaml:"remotes"`
-	LLM     *LLM              `yaml:"llm,omitempty"`
+	Remotes   map[string]Remote `yaml:"remotes"`
+	LLM       *LLM              `yaml:"llm,omitempty"`
+	Authoring Authoring         `yaml:"authoring,omitempty"`
 }
 
 func Default() Config {
@@ -58,6 +72,11 @@ func Default() Config {
 	c.Templates.EpicsDir = "templates/epics"
 	c.Templates.IssueDefault = "feature"
 	c.Templates.EpicDefault = "product"
+	c.Authoring.AgentsContext.GlobalFile = "AGENTS.md"
+	c.Authoring.AgentsContext.RemoteFallback = true
+	c.Authoring.AgentsContext.Cache = true
+	c.Authoring.AgentsContext.MaxFileBytes = 32 * 1024
+	c.Authoring.AgentsContext.MaxTotalBytes = 48 * 1024
 	return c
 }
 

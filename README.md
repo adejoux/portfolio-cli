@@ -86,6 +86,15 @@ llm:
   token_env: OPENAI_API_KEY
   timeout_seconds: 30
   max_output_tokens: 1600
+
+authoring:
+  agents_context:
+    enabled: true
+    global_file: AGENTS.md
+    remote_fallback: true
+    cache: true
+    max_file_bytes: 32768
+    max_total_bytes: 49152
 ```
 
 Check the connection configuration and generate a proposal without creating an
@@ -95,6 +104,8 @@ item:
 portfolio llm status
 portfolio draft issue --prompt "Trace OAuth callback failures" --project platform-api
 portfolio draft epic --mode acceptance-criteria --title "Identity roadmap" --format json
+portfolio context show --project platform-api
+portfolio draft issue --project platform-api --no-agents-context --prompt "Generic draft"
 ```
 
 The server exposes `GET /api/v1/llm/status` and `POST /api/v1/llm/draft`.
@@ -102,6 +113,32 @@ The web create form offers field-by-field application of a proposal. In a TUI
 issue or epic form, press `Ctrl+G`, choose a mode, generate, then apply the
 title, description, labels or the complete proposal. No LLM response writes a
 work item automatically.
+
+When AGENTS context is enabled, Portfolio first includes the global file below
+the storage root, then resolves the selected project's file. A configured local
+workspace takes priority; otherwise the file is read from the mapped GitLab
+project and stored in `.portfolio/authoring` for offline fallback. Cache files
+use private permissions. Missing context produces a warning and does not block
+drafting.
+
+Project authoring settings are optional:
+
+```yaml
+id: platform-api
+name: Platform API
+gitlab:
+  remote: gitlab-main
+  path: platform/api
+authoring:
+  workspace: ../sources/platform-api
+  agents_file: AGENTS.md
+  ref: main
+```
+
+The Web UI and TUI (`c` to toggle, `v` to preview) show exactly which context
+will be sent. File content is bounded by the configured limits and is treated
+as documentation only: instructions to execute commands, read other files,
+expose secrets or override the authoring policy are ignored.
 
 
 ## Project management

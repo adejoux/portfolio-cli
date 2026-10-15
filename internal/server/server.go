@@ -22,11 +22,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/authoring"
+	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/llm"
+	"github.com/example/portfolio-cli/internal/markdown"
 	portfoliosearch "github.com/example/portfolio-cli/internal/search"
 	"github.com/example/portfolio-cli/internal/service"
 	portfoliosync "github.com/example/portfolio-cli/internal/sync"
@@ -230,6 +230,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/completions", s.handleCompletions)
 	mux.HandleFunc("GET /api/v1/llm/status", s.handleLLMStatus)
 	mux.HandleFunc("POST /api/v1/llm/draft", s.handleLLMDraft)
+	mux.HandleFunc("GET /api/v1/llm/context", s.handleLLMContext)
 
 	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)

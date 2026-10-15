@@ -18,12 +18,12 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/authoring"
+	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/llm"
+	"github.com/example/portfolio-cli/internal/markdown"
 	"github.com/example/portfolio-cli/internal/portfolio"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
@@ -103,19 +103,19 @@ type Model struct {
 	importDetails bool
 	importReport  *importBatchReport
 
-	syncChanges         []portfoliosync.Change
-	collectionChanges   []portfoliosync.CollectionChange
-	resolutions         map[string]portfoliosync.ConflictPolicy
-	sourceOverrides     map[string]portfoliosync.SyncSource
+	syncChanges           []portfoliosync.Change
+	collectionChanges     []portfoliosync.CollectionChange
+	resolutions           map[string]portfoliosync.ConflictPolicy
+	sourceOverrides       map[string]portfoliosync.SyncSource
 	dependencyResolutions map[string]portfoliosync.DependencyResolution
-	syncSelected        map[string]bool
-	syncExecution       map[string]syncExecutionState
-	syncConfirm         *syncBatchRequest
-	syncReplanAfterLoad bool
-	syncAppliedAfterLoad []string
-	syncResultStatus     string
-	syncPlanGeneration  uint64
-	syncProgress        *portfoliosync.ProgressEvent
+	syncSelected          map[string]bool
+	syncExecution         map[string]syncExecutionState
+	syncConfirm           *syncBatchRequest
+	syncReplanAfterLoad   bool
+	syncAppliedAfterLoad  []string
+	syncResultStatus      string
+	syncPlanGeneration    uint64
+	syncProgress          *portfoliosync.ProgressEvent
 
 	theme            Theme
 	styles           Styles
@@ -150,47 +150,47 @@ type Model struct {
 }
 
 type row struct {
-	ID               string
-	Kind             domain.Kind
-	Title            string
-	Depth            int
-	Expandable       bool
-	Expanded         bool
-	Path             string
-	Description      string
-	State            string
-	Status           string
-	Weight           *int
-	Project          string
-	Parent           string
-	Milestone        string
-	Template         string
-	Labels           []string
-	Assignees        []string
-	Owners           []string
-	DependsOn        []string
-	StartDate        string
-	DueDate          string
-	OpenCount        int
-	ClosedCount      int
-	ChildCount       int
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	RemoteRef        string
-	RemoteURL        string
-	Action           portfoliosync.Action
-	Fields           []string
-	Diffs            []portfoliosync.FieldDiff
-	Local            *portfoliosync.ItemState
-	RemoteState      *portfoliosync.ItemState
-	BlockedReason    string
-	BlockedHint      string
+	ID                string
+	Kind              domain.Kind
+	Title             string
+	Depth             int
+	Expandable        bool
+	Expanded          bool
+	Path              string
+	Description       string
+	State             string
+	Status            string
+	Weight            *int
+	Project           string
+	Parent            string
+	Milestone         string
+	Template          string
+	Labels            []string
+	Assignees         []string
+	Owners            []string
+	DependsOn         []string
+	StartDate         string
+	DueDate           string
+	OpenCount         int
+	ClosedCount       int
+	ChildCount        int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	RemoteRef         string
+	RemoteURL         string
+	Action            portfoliosync.Action
+	Fields            []string
+	Diffs             []portfoliosync.FieldDiff
+	Local             *portfoliosync.ItemState
+	RemoteState       *portfoliosync.ItemState
+	BlockedReason     string
+	BlockedHint       string
 	BlockedDependency string
 	BlockedReference  string
-	Synthetic        bool
-	CollectionAction portfoliosync.CollectionAction
-	CollectionKind   portfoliosync.CollectionKind
-	CollectionID     string
+	Synthetic         bool
+	CollectionAction  portfoliosync.CollectionAction
+	CollectionKind    portfoliosync.CollectionKind
+	CollectionID      string
 }
 
 type milestoneImportEntry struct {
@@ -224,19 +224,19 @@ type milestoneImportedMsg struct {
 }
 
 type workItemImportEntry struct {
-	Kind        domain.Kind
-	IID         string
-	Title       string
-	State       string
-	ProjectID   string
-	Project     string
-	ProjectPath string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	WebURL      string
-	Labels      []string
-	Imported    bool
-	LocalID     string
+	Kind          domain.Kind
+	IID           string
+	Title         string
+	State         string
+	ProjectID     string
+	Project       string
+	ProjectPath   string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	WebURL        string
+	Labels        []string
+	Imported      bool
+	LocalID       string
 	ImportState   importItemState
 	Diffs         []importFieldDiff
 	BlockedReason string
@@ -414,34 +414,34 @@ func Run(opts Options) error {
 	projects := markdown.NewProjectRepository(cfg)
 	store := portfoliosync.NewStore(cfg.Storage.Root)
 	m := Model{
-		cfg:              cfg,
-		configPath:       opts.ConfigPath,
-		remote:           remote,
-		itemsRepo:        items,
-		projectRepo:      projects,
-		milestoneRepo:    markdown.NewMilestoneRepository(cfg),
-		store:            store,
-		itemService:      service.New(items, projects, template.New(cfg)),
-		authoring:        authoring.New(cfg, llmClient),
-		llmStatus:        llmStatus,
-		page:             PagePortfolio,
-		expanded:         map[string]bool{},
-		resolutions:      map[string]portfoliosync.ConflictPolicy{},
-		sourceOverrides:  map[string]portfoliosync.SyncSource{},
+		cfg:                   cfg,
+		configPath:            opts.ConfigPath,
+		remote:                remote,
+		itemsRepo:             items,
+		projectRepo:           projects,
+		milestoneRepo:         markdown.NewMilestoneRepository(cfg),
+		store:                 store,
+		itemService:           service.New(items, projects, template.New(cfg)),
+		authoring:             authoring.New(cfg, llmClient),
+		llmStatus:             llmStatus,
+		page:                  PagePortfolio,
+		expanded:              map[string]bool{},
+		resolutions:           map[string]portfoliosync.ConflictPolicy{},
+		sourceOverrides:       map[string]portfoliosync.SyncSource{},
 		dependencyResolutions: map[string]portfoliosync.DependencyResolution{},
-		syncSelected:     map[string]bool{},
-		syncExecution:    map[string]syncExecutionState{},
-		viewStates:       map[Page]viewState{},
-		filters:          FilterSet{},
-		filterModes:      FilterModes{},
-		importFilters:    map[importFilterKind]FilterSet{},
-		assigneeNames:    map[string]string{},
-		status:           "Loading portfolio…",
-		theme:            themeByName(opts.Theme),
-		markdownMode:     markdownMode,
-		markdownRenderer: NewMarkdownRenderer(),
-		logger:           logger,
-		debug:            opts.Debug,
+		syncSelected:          map[string]bool{},
+		syncExecution:         map[string]syncExecutionState{},
+		viewStates:            map[Page]viewState{},
+		filters:               FilterSet{},
+		filterModes:           FilterModes{},
+		importFilters:         map[importFilterKind]FilterSet{},
+		assigneeNames:         map[string]string{},
+		status:                "Loading portfolio…",
+		theme:                 themeByName(opts.Theme),
+		markdownMode:          markdownMode,
+		markdownRenderer:      NewMarkdownRenderer(),
+		logger:                logger,
+		debug:                 opts.Debug,
 	}
 	m.styles = stylesFor(m.theme)
 	_, err = tea.NewProgram(m).Run()
@@ -670,9 +670,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.createForm.Assistant.Proposal = &msg.proposal
+		m.createForm.Assistant.ContextMetadata = msg.context
+		m.createForm.Assistant.Warnings = msg.warnings
 		m.createForm.Assistant.Error = ""
 		m.err = nil
 		m.status = "Review the writing proposal"
+		return m, nil
+	case llmContextMsg:
+		m.busy = false
+		if m.createForm == nil || m.createForm.Assistant == nil {
+			return m, nil
+		}
+		m.createForm.Assistant.Busy = false
+		m.createForm.Assistant.Context = msg.result
+		m.createForm.Assistant.ShowContext = true
+		m.status = "AGENTS.md context preview"
 		return m, nil
 	case editResultMsg:
 		m.busy = false
@@ -1840,7 +1852,7 @@ func (m Model) renderProjectImport(width, height int) string {
 			lines = append(lines, block)
 		}
 	}
-	footer := m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("n")+" actionable   "+m.styles.FooterKey.Render("f")+" facets   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("d")+" details   "+m.styles.FooterKey.Render("?")+" help   "+m.styles.FooterKey.Render("Esc")+" cancel"
+	footer := m.styles.FooterKey.Render("Enter") + " import/refresh   " + m.styles.FooterKey.Render("n") + " actionable   " + m.styles.FooterKey.Render("f") + " facets   " + m.styles.FooterKey.Render("/") + " search   " + m.styles.FooterKey.Render("d") + " details   " + m.styles.FooterKey.Render("?") + " help   " + m.styles.FooterKey.Render("Esc") + " cancel"
 	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -2843,7 +2855,7 @@ func (m Model) renderMilestoneImport(width, height int) string {
 			lines = append(lines, block)
 		}
 	}
-	footer := m.styles.FooterKey.Render("Enter")+" import/refresh   "+m.styles.FooterKey.Render("n")+" actionable   "+m.styles.FooterKey.Render("f")+" facets   "+m.styles.FooterKey.Render("/")+" search   "+m.styles.FooterKey.Render("d")+" details   "+m.styles.FooterKey.Render("?")+" help   "+m.styles.FooterKey.Render("Esc")+" cancel"
+	footer := m.styles.FooterKey.Render("Enter") + " import/refresh   " + m.styles.FooterKey.Render("n") + " actionable   " + m.styles.FooterKey.Render("f") + " facets   " + m.styles.FooterKey.Render("/") + " search   " + m.styles.FooterKey.Render("d") + " details   " + m.styles.FooterKey.Render("?") + " help   " + m.styles.FooterKey.Render("Esc") + " cancel"
 	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -4287,13 +4299,13 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portf
 		if len(itemIDs) > 0 {
 			var err error
 			result, err = portfoliosync.NewApplier(cfg, itemsRepo, projectRepo, store).Apply(ctx, remote, items, portfoliosync.ApplyOptions{
-				ConflictPolicy:    portfoliosync.ConflictFail,
-				ConflictOverrides: overrides,
-				SourceOverrides:    sourceOverrides,
+				ConflictPolicy:        portfoliosync.ConflictFail,
+				ConflictOverrides:     overrides,
+				SourceOverrides:       sourceOverrides,
 				DependencyResolutions: dependencyResolutions,
-				ItemIDs:           itemIDs,
-				DebugGraphQL:      debug,
-				DebugOut:          debugOut,
+				ItemIDs:               itemIDs,
+				DebugGraphQL:          debug,
+				DebugOut:              debugOut,
 				Progress: func(event portfoliosync.ProgressEvent) {
 					progress <- event
 				},

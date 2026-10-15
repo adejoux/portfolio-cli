@@ -11,8 +11,8 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/portfolio-cli/internal/completion"
 	"github.com/example/portfolio-cli/internal/authoring"
+	"github.com/example/portfolio-cli/internal/completion"
 	"github.com/example/portfolio-cli/internal/domain"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
@@ -78,16 +78,28 @@ type createForm struct {
 }
 
 type llmAssistantState struct {
-	Prompt    textinput.Model
-	Mode      int
-	Busy      bool
-	Proposal  *authoring.Proposal
-	Error     string
+	Prompt          textinput.Model
+	Mode            int
+	Busy            bool
+	Proposal        *authoring.Proposal
+	Error           string
+	UseContext      bool
+	Context         authoring.ContextResult
+	ShowContext     bool
+	ContextMetadata []authoring.ContextMetadata
+	Warnings        []string
+	ContextProject  string
 }
 
 type llmDraftMsg struct {
 	proposal authoring.Proposal
+	context  []authoring.ContextMetadata
+	warnings []string
 	err      error
+}
+
+type llmContextMsg struct {
+	result authoring.ContextResult
 }
 
 type assigneeNamesRefreshedMsg struct {
@@ -318,6 +330,9 @@ func (m Model) newProjectForm() *createForm {
 			selectField("remote", "GitLab remote", remotes, m.remote, false),
 			pathCompletionField("gitlab_path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
 			selectField("issue_template", "Issue template", templates, "", false),
+			{Key: "workspace", Label: "Workspace", Kind: createText, Hint: "optional local checkout path"},
+			{Key: "agents_file", Label: "AGENTS file", Kind: createText, Hint: "defaults to AGENTS.md"},
+			{Key: "authoring_ref", Label: "Authoring ref", Kind: createText, Hint: "defaults to GitLab default branch"},
 			completionField("labels", "Default labels", "comma-separated", m.localLabelCandidates()),
 			completionOptionsField("assignees", "Default assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
 			completionOptionsField("owners", "Owners", "name or username; stores username", m.localAssigneeCandidates(), false),
@@ -1002,14 +1017,16 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		for i := range f.Fields {
-			if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion { f.Fields[i].Input.Blur() }
+			if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion {
+				f.Fields[i].Input.Blur()
+			}
 		}
 		prompt := textinput.New()
 		prompt.Prompt = ""
 		prompt.Placeholder = "What should this item achieve?"
 		prompt.CharLimit = 0
 		prompt.SetWidth(60)
-		f.Assistant = &llmAssistantState{Prompt: prompt}
+		f.Assistant = &llmAssistantState{Prompt: prompt, UseContext: true, ContextProject: f.fieldValue("project")}
 		m.err = nil
 		m.status = "Writing assistant"
 		return m, f.Assistant.Prompt.Focus()
@@ -1034,30 +1051,68 @@ var llmModes = []authoring.Mode{
 
 func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	f := m.createForm
-	if f == nil || f.Assistant == nil { return m, nil }
+	if f == nil || f.Assistant == nil {
+		return m, nil
+	}
 	a := f.Assistant
 	switch msg.String() {
 	case "esc":
+		if a.ShowContext {
+			a.ShowContext = false
+			return m, nil
+		}
 		f.Assistant = nil
 		return m, focusCreateField(f)
 	case "left":
-		if a.Proposal == nil && !a.Busy { a.Mode = (a.Mode-1+len(llmModes))%len(llmModes) }
+		if a.Proposal == nil && !a.Busy {
+			a.Mode = (a.Mode - 1 + len(llmModes)) % len(llmModes)
+		}
 		return m, nil
 	case "right":
-		if a.Proposal == nil && !a.Busy { a.Mode = (a.Mode+1)%len(llmModes) }
+		if a.Proposal == nil && !a.Busy {
+			a.Mode = (a.Mode + 1) % len(llmModes)
+		}
+		return m, nil
+	case "c":
+		if a.Proposal == nil && !a.Busy {
+			a.UseContext = !a.UseContext
+		}
+		return m, nil
+	case "v":
+		if a.Proposal == nil && !a.Busy {
+			a.Busy = true
+			m.status = "Loading AGENTS.md context…"
+			return m, m.llmContextCmd(a.ContextProject)
+		}
+		return m, nil
+	case "p":
+		if a.Proposal == nil && !a.Busy {
+			a.ContextProject = m.nextAuthoringProject(a.ContextProject)
+		}
 		return m, nil
 	case "1":
-		if a.Proposal != nil { m.applyLLMProposal(true, false, false); return m, nil }
+		if a.Proposal != nil {
+			m.applyLLMProposal(true, false, false)
+			return m, nil
+		}
 	case "2":
-		if a.Proposal != nil { m.applyLLMProposal(false, true, false); return m, nil }
+		if a.Proposal != nil {
+			m.applyLLMProposal(false, true, false)
+			return m, nil
+		}
 	case "3":
-		if a.Proposal != nil { m.applyLLMProposal(false, false, true); return m, nil }
+		if a.Proposal != nil {
+			m.applyLLMProposal(false, false, true)
+			return m, nil
+		}
 	case "enter":
 		if a.Proposal != nil {
 			m.applyLLMProposal(true, true, true)
 			return m, nil
 		}
-		if a.Busy { return m, nil }
+		if a.Busy {
+			return m, nil
+		}
 		if strings.TrimSpace(a.Prompt.Value()) == "" && strings.TrimSpace(f.fieldValue("title")) == "" && strings.TrimSpace(f.Description) == "" {
 			a.Error = "Add an instruction or an existing title first"
 			return m, nil
@@ -1076,24 +1131,52 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) llmDraftCmd(form createForm, mode authoring.Mode) tea.Cmd {
 	return func() tea.Msg {
-		proposal, err := m.authoring.Draft(context.Background(), authoring.Request{
+		useContext := form.Assistant.UseContext
+		result, err := m.authoring.DraftResult(context.Background(), authoring.Request{
 			Mode: mode, Kind: form.Kind, Instruction: form.Assistant.Prompt.Value(),
 			Title: form.fieldValue("title"), Description: form.Description,
 			Project: form.fieldValue("project"), Parent: form.fieldValue("parent"),
 			Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
 			Labels: splitCSV(form.fieldValue("labels")), AllowedLabels: m.localLabelCandidates(),
+			UseAgentsContext: &useContext,
+			ContextProject:   form.Assistant.ContextProject,
 		})
-		return llmDraftMsg{proposal: proposal, err: err}
+		return llmDraftMsg{proposal: result.Proposal, context: result.Context, warnings: result.Warnings, err: err}
 	}
+}
+
+func (m Model) nextAuthoringProject(current string) string {
+	values := []string{""}
+	for _, project := range m.projects {
+		values = append(values, project.ID)
+	}
+	for i, value := range values {
+		if value == current {
+			return values[(i+1)%len(values)]
+		}
+	}
+	return values[0]
+}
+
+func (m Model) llmContextCmd(project string) tea.Cmd {
+	return func() tea.Msg { return llmContextMsg{result: m.authoring.Context(context.Background(), project)} }
 }
 
 func (m *Model) applyLLMProposal(title, description, labels bool) {
 	f := m.createForm
-	if f == nil || f.Assistant == nil || f.Assistant.Proposal == nil { return }
+	if f == nil || f.Assistant == nil || f.Assistant.Proposal == nil {
+		return
+	}
 	p := f.Assistant.Proposal
-	if title && p.Title != "" { setPreparedFormValue(f, "title", p.Title) }
-	if description && p.Description != "" { f.Description = p.Description }
-	if labels { setPreparedFormValue(f, "labels", strings.Join(p.Labels, ", ")) }
+	if title && p.Title != "" {
+		setPreparedFormValue(f, "title", p.Title)
+	}
+	if description && p.Description != "" {
+		f.Description = p.Description
+	}
+	if labels {
+		setPreparedFormValue(f, "labels", strings.Join(p.Labels, ", "))
+	}
 	f.Assistant = nil
 	m.err = nil
 	m.status = "Writing proposal applied; review before saving"
@@ -1102,11 +1185,15 @@ func (m *Model) applyLLMProposal(title, description, labels bool) {
 func setPreparedFormValue(f *createForm, key, value string) {
 	for i := range f.Fields {
 		field := &f.Fields[i]
-		if field.Key != key { continue }
+		if field.Key != key {
+			continue
+		}
 		field.Value = value
 		if field.Kind == createText || field.Kind == createCompletion {
 			field.Input.SetValue(value)
-			if field.Kind == createCompletion { refreshCompletion(field) }
+			if field.Kind == createCompletion {
+				refreshCompletion(field)
+			}
 		}
 		return
 	}
@@ -1298,9 +1385,10 @@ func (m Model) createCmd(form createForm) tea.Cmd {
 			now := time.Now().UTC()
 			project := &domain.Project{
 				ID: id, Name: name,
-				GitLab:   domain.ProjectGitLab{Remote: form.fieldValue("remote"), Path: form.fieldValue("gitlab_path")},
-				Defaults: domain.ProjectDefaults{IssueTemplate: form.fieldValue("issue_template"), Labels: splitCSV(form.fieldValue("labels")), Assignees: splitCSV(form.fieldValue("assignees"))},
-				Owners:   splitCSV(form.fieldValue("owners")), CreatedAt: now, UpdatedAt: now,
+				GitLab:    domain.ProjectGitLab{Remote: form.fieldValue("remote"), Path: form.fieldValue("gitlab_path")},
+				Defaults:  domain.ProjectDefaults{IssueTemplate: form.fieldValue("issue_template"), Labels: splitCSV(form.fieldValue("labels")), Assignees: splitCSV(form.fieldValue("assignees"))},
+				Authoring: domain.ProjectAuthoring{Workspace: form.fieldValue("workspace"), AgentsFile: form.fieldValue("agents_file"), Ref: form.fieldValue("authoring_ref")},
+				Owners:    splitCSV(form.fieldValue("owners")), CreatedAt: now, UpdatedAt: now,
 			}
 			if err := repo.Save(project); err != nil {
 				return createResultMsg{Err: err}
@@ -1363,6 +1451,9 @@ func (m Model) newContextualEditForm() (*createForm, error) {
 		setFormValue(f, "remote", p.GitLab.Remote)
 		setFormValue(f, "gitlab_path", p.GitLab.Path)
 		setFormValue(f, "issue_template", p.Defaults.IssueTemplate)
+		setFormValue(f, "workspace", p.Authoring.Workspace)
+		setFormValue(f, "agents_file", p.Authoring.AgentsFile)
+		setFormValue(f, "authoring_ref", p.Authoring.Ref)
 		setFormValue(f, "labels", strings.Join(p.Defaults.Labels, ", "))
 		setFormValue(f, "assignees", strings.Join(p.Defaults.Assignees, ", "))
 		setFormValue(f, "owners", strings.Join(p.Owners, ", "))
@@ -1467,6 +1558,7 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 			}
 			p.GitLab = domain.ProjectGitLab{Remote: form.fieldValue("remote"), Path: form.fieldValue("gitlab_path")}
 			p.Defaults = domain.ProjectDefaults{IssueTemplate: form.fieldValue("issue_template"), Labels: splitCSV(form.fieldValue("labels")), Assignees: splitCSV(form.fieldValue("assignees"))}
+			p.Authoring = domain.ProjectAuthoring{Workspace: form.fieldValue("workspace"), AgentsFile: form.fieldValue("agents_file"), Ref: form.fieldValue("authoring_ref")}
 			p.Owners = splitCSV(form.fieldValue("owners"))
 			p.UpdatedAt = now
 			if err := m.projectRepo.Save(p); err != nil {
@@ -1648,7 +1740,12 @@ func (m Model) renderCreateForm(width, height int) string {
 			m.styles.FooterKey.Render("shift+tab")+" previous   "+
 			m.styles.FooterKey.Render("enter")+" choose/next   "+
 			m.styles.FooterKey.Render("ctrl+s")+" "+action+"   "+
-			func() string { if !f.Import && !f.Project && (f.Kind == domain.KindIssue || f.Kind == domain.KindEpic) { return m.styles.FooterKey.Render("ctrl+g")+" assist   " }; return "" }()+
+			func() string {
+				if !f.Import && !f.Project && (f.Kind == domain.KindIssue || f.Kind == domain.KindEpic) {
+					return m.styles.FooterKey.Render("ctrl+g") + " assist   "
+				}
+				return ""
+			}()+
 			m.styles.FooterKey.Render("esc")+" cancel",
 	)
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
@@ -1656,24 +1753,58 @@ func (m Model) renderCreateForm(width, height int) string {
 
 func (m Model) renderLLMAssistant(width, height int) string {
 	f := m.createForm
-	if f == nil || f.Assistant == nil { return "" }
+	if f == nil || f.Assistant == nil {
+		return ""
+	}
 	a := f.Assistant
 	contentW := max(28, min(88, width-8))
 	lines := []string{m.styles.Title.Render("Writing assistant"), m.styles.Muted.Render("A proposal only; nothing is saved automatically."), ""}
+	if a.ShowContext {
+		lines = append(lines, m.styles.Title.Render("AGENTS.md context"), "")
+		for _, doc := range a.Context.Documents {
+			lines = append(lines, m.styles.Muted.Render(doc.Scope+" · "+doc.Source+" · "+doc.Path), cropLinesFrom(doc.Content, 0, max(2, height-len(lines)-6)), "")
+		}
+		if len(a.Context.Documents) == 0 {
+			lines = append(lines, "No AGENTS.md context found.")
+		}
+		for _, warning := range a.Context.Warnings {
+			lines = append(lines, m.styles.Error.Render(warning))
+		}
+		lines = append(lines, "", m.styles.FooterKey.Render("esc")+" back")
+		return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	}
 	if a.Proposal == nil {
 		a.Prompt.SetWidth(max(20, contentW-14))
 		lines = append(lines,
 			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
+			fmt.Sprintf("Context %s  [c toggle, v preview]", map[bool]string{true: "AGENTS.md enabled", false: "disabled"}[a.UseContext]),
+			fmt.Sprintf("Project %s  [p change]", map[bool]string{true: "global only", false: a.ContextProject}[a.ContextProject == ""]),
 			"Prompt  "+a.Prompt.View(), "",
 		)
-		if a.Busy { lines = append(lines, "Drafting…") } else { lines = append(lines, m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel") }
+		if a.Busy {
+			lines = append(lines, "Drafting…")
+		} else {
+			lines = append(lines, m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
+		}
 	} else {
 		p := a.Proposal
 		lines = append(lines, m.styles.Title.Render(p.Title), "", cropLinesFrom(p.Description, 0, max(4, height-11)))
-		if len(p.Labels) > 0 { lines = append(lines, "", m.styles.Muted.Render("Labels: "+strings.Join(p.Labels, ", "))) }
+		if len(p.Labels) > 0 {
+			lines = append(lines, "", m.styles.Muted.Render("Labels: "+strings.Join(p.Labels, ", ")))
+		}
+		if len(a.ContextMetadata) > 0 {
+			for _, source := range a.ContextMetadata {
+				lines = append(lines, m.styles.Muted.Render("Context: "+source.Scope+" · "+source.Source+" · "+source.Path))
+			}
+		}
+		for _, warning := range a.Warnings {
+			lines = append(lines, m.styles.Error.Render(warning))
+		}
 		lines = append(lines, "", m.styles.FooterKey.Render("1")+" title   "+m.styles.FooterKey.Render("2")+" description   "+m.styles.FooterKey.Render("3")+" labels   "+m.styles.FooterKey.Render("enter")+" apply all   "+m.styles.FooterKey.Render("esc")+" discard")
 	}
-	if a.Error != "" { lines = append(lines, "", m.styles.Error.Render(a.Error)) }
+	if a.Error != "" {
+		lines = append(lines, "", m.styles.Error.Render(a.Error))
+	}
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

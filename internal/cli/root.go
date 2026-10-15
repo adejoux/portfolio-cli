@@ -46,7 +46,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
 	root.PersistentFlags().StringVar(&configPath, "config", "portfolio.yaml", "configuration file")
-	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newLLMCmd(), newDraftCmd(), newTUICmd(), newServerCmd(), newInitCmd())
+	root.AddCommand(newProjectCmd(), newMilestoneCmd(), newKindCmd(domain.KindIssue), newKindCmd(domain.KindEpic), newImportCmd(), newRenderCmd(), newSearchCmd(), newStatusCmd(), newValidateCmd(), newDoctorCmd(), newSyncCmd(), newLLMCmd(), newContextCmd(), newDraftCmd(), newTUICmd(), newServerCmd(), newInitCmd())
 	return root
 }
 func newProjectCmd() *cobra.Command {
@@ -64,7 +64,7 @@ func projectRepository() (*markdown.ProjectRepository, *markdown.Repository, con
 }
 
 func newProjectCreateCmd() *cobra.Command {
-	var id, name, description, remote, gitlabPath, issueTemplate string
+	var id, name, description, remote, gitlabPath, issueTemplate, workspace, agentsFile, authoringRef string
 	var labels, owners, assignees []string
 	var edit bool
 	cmd := &cobra.Command{Use: "create", Short: "Create a project definition", RunE: func(cmd *cobra.Command, args []string) error {
@@ -82,7 +82,7 @@ func newProjectCreateCmd() *cobra.Command {
 			return fmt.Errorf("project %q already exists", id)
 		}
 		now := time.Now().UTC()
-		project := &domain.Project{ID: id, Name: name, Description: description, GitLab: domain.ProjectGitLab{Remote: remote, Path: gitlabPath}, Defaults: domain.ProjectDefaults{IssueTemplate: issueTemplate, Labels: labels, Assignees: assignees}, Owners: owners, CreatedAt: now, UpdatedAt: now}
+		project := &domain.Project{ID: id, Name: name, Description: description, GitLab: domain.ProjectGitLab{Remote: remote, Path: gitlabPath}, Defaults: domain.ProjectDefaults{IssueTemplate: issueTemplate, Labels: labels, Assignees: assignees}, Authoring: domain.ProjectAuthoring{Workspace: workspace, AgentsFile: agentsFile, Ref: authoringRef}, Owners: owners, CreatedAt: now, UpdatedAt: now}
 		if err := repo.Save(project); err != nil {
 			return err
 		}
@@ -98,6 +98,9 @@ func newProjectCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&remote, "remote", "", "default remote name")
 	cmd.Flags().StringVar(&gitlabPath, "gitlab-path", "", "GitLab namespace/project path")
 	cmd.Flags().StringVar(&issueTemplate, "issue-template", "", "default issue template")
+	cmd.Flags().StringVar(&workspace, "workspace", "", "local project checkout used for authoring context")
+	cmd.Flags().StringVar(&agentsFile, "agents-file", "", "AGENTS.md path relative to the project checkout")
+	cmd.Flags().StringVar(&authoringRef, "authoring-ref", "", "Git ref used when loading AGENTS.md remotely")
 	cmd.Flags().StringSliceVar(&labels, "label", nil, "default labels")
 	cmd.Flags().StringSliceVar(&owners, "owner", nil, "project owners")
 	cmd.Flags().StringSliceVar(&assignees, "assignee", nil, "default assignees")

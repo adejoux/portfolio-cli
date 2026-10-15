@@ -29,7 +29,6 @@ type Client struct {
 
 	requestSeq uint64
 	debugMu    sync.Mutex
-
 }
 
 var (
@@ -1645,6 +1644,45 @@ type Project struct {
 	Description       string    `json:"description"`
 	WebURL            string    `json:"web_url"`
 	LastActivityAt    time.Time `json:"last_activity_at"`
+}
+
+// RepositoryFile reads a raw repository file. HEAD resolves to the project's
+// default branch on GitLab and avoids persisting branch discovery state.
+func (c *Client) RepositoryFile(ctx context.Context, projectPath, filePath, ref string, maxBytes int64) ([]byte, string, error) {
+	projectPath = strings.TrimSpace(projectPath)
+	filePath = strings.Trim(strings.TrimSpace(filePath), "/")
+	if projectPath == "" || filePath == "" {
+		return nil, "", fmt.Errorf("GitLab project path and repository file path are required")
+	}
+	if strings.TrimSpace(ref) == "" {
+		ref = "HEAD"
+	}
+	path := "/api/v4/projects/" + url.PathEscape(projectPath) + "/repository/files/" + url.PathEscape(filePath) + "/raw?ref=" + url.QueryEscape(ref)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.token)
+	resp, err := c.do(req, nil, "rest")
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if maxBytes <= 0 {
+		maxBytes = 64 * 1024
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("gitlab repository file: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	revision := strings.TrimSpace(resp.Header.Get("X-Gitlab-Last-Commit-Id"))
+	if revision == "" {
+		revision = strings.TrimSpace(resp.Header.Get("Etag"))
+	}
+	return raw, revision, nil
 }
 
 // ListGroupProjects returns all projects below a group, including projects in
