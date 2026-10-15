@@ -232,7 +232,11 @@ dt { color:#727b8b; } dd { margin:0; color:#d7dce5; }
 .llm-proposal{display:grid;gap:8px;padding:10px;border:1px solid #35304c;border-radius:8px;background:#10131a}.llm-proposal>b{color:#e4e0f2}.llm-proposal>.markdown-body{max-height:240px;overflow:auto;color:#abb3c0;font-size:9.5px}.llm-proposal>small{color:#8d83b1}
 .llm-apply-actions{display:flex;flex-wrap:wrap;gap:6px}.llm-apply-actions button{min-height:28px;padding:0 8px;border:1px solid #3c4552;border-radius:6px;background:#191f28;color:#aeb7c5;cursor:pointer}.llm-apply-actions .primary-action{border-color:#765de0;background:#2b2250;color:#e6defd}
 .llm-unavailable{padding:8px 10px;border:1px solid #51412d;border-radius:7px;background:#1e1810;color:#d5a56f;font-size:8.5px}
+.llm-context-controls{display:grid;grid-template-columns:auto minmax(150px,1fr) auto;align-items:end;gap:8px}.llm-context-controls>label:first-child{display:flex;align-items:center;gap:6px;padding-bottom:9px;white-space:nowrap}.llm-context-controls input[type=checkbox]{width:auto;accent-color:#7862d8}.llm-context-controls>button,.llm-context-preview button{min-height:32px;border:1px solid #3c4552;border-radius:6px;background:#191f28;color:#aeb7c5;cursor:pointer}
+.llm-context-preview{display:grid;gap:7px;max-height:300px;overflow:auto;padding:9px;border:1px solid #34304b;border-radius:7px;background:#0d1117}.llm-context-preview>header{display:flex;justify-content:space-between;align-items:center}.llm-context-preview summary{cursor:pointer;color:#aaa1cb;font-size:8.5px}.llm-context-preview pre{max-height:180px;overflow:auto;white-space:pre-wrap;color:#9ca6b5;font-size:8px;line-height:1.4}.context-warning{color:#d5a56f!important}
+.authoring-project-fields{display:grid;gap:10px;margin:0;padding:10px;border:1px solid #343b47;border-radius:8px}.authoring-project-fields legend{padding:0 6px;color:#a89bd5;font-size:9px}
 @media(max-width:800px){.llm-assistant>header{align-items:stretch;flex-direction:column}.llm-assistant>header select{width:100%}.llm-prompt-row{grid-template-columns:1fr}.llm-apply-actions>*{flex:1}}
+@media(max-width:800px){.llm-context-controls{grid-template-columns:1fr}.llm-context-controls>label:first-child{padding:0}}
 
 .drawer:has(.import-inbox-summary){width:min(880px,72vw)}
 .import-inbox-summary{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-bottom:14px}
