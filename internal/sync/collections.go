@@ -472,7 +472,11 @@ func RemoteCollectionPlanWithCollections(
 		case CollectionEpic:
 			epic := findCollectionEpic(items, tracked.LocalID)
 			if epic == nil {
-				return CollectionPlan{}, fmt.Errorf("tracked epic collection %s has no local epic", key)
+				// A deleted local epic may leave a stale tracked collection in the
+				// synchronization snapshot. Prune the orphan without preventing
+				// unrelated collections and work items from synchronizing.
+				plan.Removed = append(plan.Removed, key)
+				continue
 			}
 			if ref, linked := epic.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
 				tracked.RemoteID = ref.ID
