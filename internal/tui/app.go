@@ -1060,6 +1060,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.detailOffset += max(1, m.height/3)
 		case "ctrl+u", "pgup":
 			m.detailOffset = max(0, m.detailOffset-max(1, m.height/3))
+		case "ctrl+y":
+			return m.synthesizeSelectedEpic()
 		case "e":
 			if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
 				m.pendingProjectForm = "edit"
@@ -1470,6 +1472,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.createForm = form
 		_ = prepareCreateForm(form)
 		m.status = form.Title
+	case "ctrl+y":
+		return m.synthesizeSelectedEpic()
 	case "e":
 		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
 			m.pendingProjectForm = "edit"
@@ -4764,4 +4768,20 @@ func max(a, b int) int {
 		return a
 	}
 	return b
+}
+
+ 
+// synthesizeSelectedEpic opens the edit form with the LLM synthesis assistant.
+func (m Model) synthesizeSelectedEpic() (tea.Model, tea.Cmd) {
+ r,ok:=m.selected()
+ if !ok || r.Synthetic || r.Kind!=domain.KindEpic {
+  m.status="Select an epic to synthesize"
+  return m,nil
+ }
+ if m.busy {m.status="Wait for the current operation to finish";return m,nil}
+ form,err:=m.newContextualEditForm()
+ if err!=nil {m.err=err;return m,nil}
+ m.createForm=form
+ _=prepareCreateForm(form)
+ return m.startEpicSynthesis()
 }
