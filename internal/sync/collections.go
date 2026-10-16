@@ -487,6 +487,14 @@ func RemoteCollectionPlanWithCollections(
 			tracked.Title = epic.Title
 			currentMembers, discoverErr := discoverEpicMembers(ctx, client, tracked.RemoteID)
 			if discoverErr != nil {
+				if gitlabremote.IsMissingWorkItemError(discoverErr) {
+					// GitLab can report a deleted or inaccessible root/descendant
+					// as a GraphQL error. Preserve the previous collection baseline
+					// rather than aborting sync or treating its members as removed.
+					// Work-item reconciliation independently reports the missing root.
+					plan.Current[key] = tracked
+					continue
+				}
 				return CollectionPlan{}, fmt.Errorf("list descendants of epic %s: %w", tracked.Title, discoverErr)
 			}
 			summaries = nil
