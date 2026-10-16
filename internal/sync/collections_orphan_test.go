@@ -2,6 +2,7 @@ package sync
 
 import (
  "context"
+ "os"
  "testing"
 
  "github.com/example/portfolio-cli/internal/config"
@@ -10,6 +11,7 @@ import (
 func TestRemoteCollectionPlanPrunesOrphanEpic(t *testing.T) {
  cfg:=config.Default()
  cfg.Remotes["test"]=config.Remote{Type:"gitlab",URL:"http://127.0.0.1:1",GroupPath:"group",TokenEnv:"PORTFOLIO_TEST_MISSING_TOKEN"}
+ t.Setenv("PORTFOLIO_TEST_MISSING_TOKEN","test-token")
  // No network request is needed: the tracked epic no longer has a local owner.
  collections:=map[string]CollectionSnapshot{
   "epic:missing":{Key:"epic:missing",Kind:CollectionEpic,LocalID:"missing",RemoteID:"gid://gitlab/WorkItem/123"},
