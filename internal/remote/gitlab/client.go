@@ -479,6 +479,12 @@ func isBatchLimitError(err error) bool {
 		(strings.Contains(msg, "exceed") || strings.Contains(msg, "maximum") || strings.Contains(msg, "max complexity") || strings.Contains(msg, "limit"))
 }
 
+// IsMissingWorkItemError reports GitLab's specific inaccessible/missing work-item response.
+// It does not prove deletion: permission changes can produce the same response.
+func IsMissingWorkItemError(err error) bool {
+ return isMissingWorkItemError(err)
+}
+
 func isMissingWorkItemError(err error) bool {
 	if err == nil {
 		return false
