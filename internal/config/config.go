@@ -24,6 +24,10 @@ type LLM struct {
 	Model           string `yaml:"model"`
 	TokenEnv        string `yaml:"token_env"`
 	TimeoutSeconds  int    `yaml:"timeout_seconds"`
+	ConnectTimeoutSeconds int `yaml:"connect_timeout_seconds"`
+	IdleTimeoutSeconds int `yaml:"idle_timeout_seconds"`
+	TotalTimeoutSeconds int `yaml:"total_timeout_seconds"`
+	Streaming *bool `yaml:"streaming"`
 	MaxOutputTokens int    `yaml:"max_output_tokens"`
 }
 
