@@ -12,6 +12,7 @@ import (
 
 func TestRemoteCollectionPlanPrunesOrphanEpic(t *testing.T) {
  cfg:=config.Default()
+ cfg.Remotes=make(map[string]config.Remote)
  cfg.Remotes["test"]=config.Remote{Type:"gitlab",URL:"http://127.0.0.1:1",GroupPath:"group",TokenEnv:"PORTFOLIO_TEST_MISSING_TOKEN"}
  t.Setenv("PORTFOLIO_TEST_MISSING_TOKEN","test-token")
  // No network request is needed: the tracked epic no longer has a local owner.
@@ -32,6 +33,7 @@ func TestRemoteCollectionPlanPreservesEpicWhenGitLabRootMissing(t *testing.T) {
  defer upstream.Close()
  t.Setenv("PORTFOLIO_TEST_MISSING_TOKEN","test-token")
  cfg:=config.Default()
+ cfg.Remotes=make(map[string]config.Remote)
  cfg.Remotes["test"]=config.Remote{Type:"gitlab",URL:upstream.URL,GroupPath:"group",TokenEnv:"PORTFOLIO_TEST_MISSING_TOKEN"}
  tracked:=CollectionSnapshot{Key:"epic:missing",Kind:CollectionEpic,LocalID:"missing",RemoteID:"gid://gitlab/WorkItem/123",Title:"Missing remote",Members:[]CollectionMember{{RemoteID:"gid://gitlab/WorkItem/456",Title:"Preserved child"}}}
  epic:=&domain.WorkItem{ID:"missing",Kind:domain.KindEpic,Title:"Missing remote"}
