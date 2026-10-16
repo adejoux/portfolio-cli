@@ -89,6 +89,7 @@ type llmAssistantState struct {
 	ContextMetadata []authoring.ContextMetadata
 	Warnings        []string
 	ContextProject  string
+	Evidence string
 }
 
 type llmDraftMsg struct {
@@ -947,6 +948,32 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if f.Picker != nil {
 		return m.handlePickerKey(msg)
 	}
+	if msg.String() == "ctrl+y" && f.Editing && f.Kind == domain.KindEpic {
+		if !m.llmStatus.Available {
+			m.status = "Writing assistant unavailable"
+			return m, nil
+		}
+		if strings.TrimSpace(f.Description)!="" {
+			m.status = "Epic already has a description; synthesis skipped"
+			return m, nil
+		}
+		evidence, count, projects := m.epicEvidence(f.OriginalID)
+		if count == 0 {
+			m.status = "No linked issues found for epic synthesis"
+			return m, nil
+		}
+		for i := range f.Fields {
+			if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion { f.Fields[i].Input.Blur() }
+		}
+		prompt := textinput.New()
+		prompt.Prompt = ""
+		prompt.Placeholder = "Optional synthesis instructions"
+		prompt.CharLimit = 0
+		prompt.SetWidth(60)
+		f.Assistant = &llmAssistantState{Prompt:prompt, Evidence:evidence, UseContext:false}
+		m.status = fmt.Sprintf("Synthesizing from %d issues across %d projects",count,projects)
+		return m, f.Assistant.Prompt.Focus()
+	}
 
 	key := msg.String()
 	field := &f.Fields[f.Cursor]
@@ -1105,7 +1132,7 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if a.Busy {
 			return m, nil
 		}
-		if strings.TrimSpace(a.Prompt.Value()) == "" && strings.TrimSpace(f.fieldValue("title")) == "" && strings.TrimSpace(f.Description) == "" {
+		if strings.TrimSpace(a.Prompt.Value()) == "" && strings.TrimSpace(f.fieldValue("title")) == "" && strings.TrimSpace(f.Description) == "" && a.Evidence == "" {
 			a.Error = "Add an instruction or an existing title first"
 			return m, nil
 		}
@@ -1123,9 +1150,10 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) llmDraftCmd(form createForm, mode authoring.Mode) tea.Cmd {
 	return func() tea.Msg {
+		if form.Assistant.Evidence != "" { mode = authoring.ModeSynthesize }
 		useContext := form.Assistant.UseContext
 		result, err := m.authoring.DraftResult(context.Background(), authoring.Request{
-			Mode: mode, Kind: form.Kind, Instruction: form.Assistant.Prompt.Value(),
+			Mode: mode, Kind: form.Kind, Instruction: form.Assistant.Prompt.Value(), Evidence: form.Assistant.Evidence,
 			Title: form.fieldValue("title"), Description: form.Description,
 			Project: form.fieldValue("project"), Parent: form.fieldValue("parent"),
 			Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
@@ -1160,13 +1188,13 @@ func (m *Model) applyLLMProposal(title, description, labels bool) {
 		return
 	}
 	p := f.Assistant.Proposal
-	if title && p.Title != "" {
+	if title && p.Title != "" && f.Assistant.Evidence == "" {
 		setPreparedFormValue(f, "title", p.Title)
 	}
 	if description && p.Description != "" {
 		f.Description = p.Description
 	}
-	if labels {
+	if labels && f.Assistant.Evidence == "" {
 		setPreparedFormValue(f, "labels", strings.Join(p.Labels, ", "))
 	}
 	f.Assistant = nil
@@ -1740,6 +1768,9 @@ func (m Model) renderCreateForm(width, height int) string {
 			}()+
 			m.styles.FooterKey.Render("esc")+" cancel",
 	)
+	if f.Editing && f.Kind == domain.KindEpic && strings.TrimSpace(f.Description)=="" {
+		lines=append(lines,m.styles.Muted.Render("Ctrl+Y synthesize description from linked issues and projects"))
+	}
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
@@ -1766,6 +1797,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 		return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 	}
 	if a.Proposal == nil {
+		if a.Evidence != "" { lines=append(lines, m.styles.Muted.Render("Epic synthesis: local issues and projects; title and labels preserved.")) }
 		a.Prompt.SetWidth(max(20, contentW-14))
 		lines = append(lines,
 			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
