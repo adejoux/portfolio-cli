@@ -48,6 +48,7 @@ func shortcuts() []shortcutEntry {
  add("f / F","Filters","Edit filters / clear filters","Filtering","list")
  add("n","New","Create item in current panel","Actions","list")
  add("e / E","Edit","Edit item / open external editor","Actions","list")
+ add("Ctrl+Y","Synthesize epic","Generate missing epic description from linked issues","Actions","list",PageEpics,PagePortfolio,PageBoard)
  add("o","Open browser","Open selected item in GitLab","Actions","list")
  add("r / R","Refresh","Reload data / full sync verification on Sync","Actions","list")
  add("i / I","Import","Browse remote items / import by identifier","Actions","list",PageIssues,PageEpics,PageMilestones,PageProjects)
@@ -64,6 +65,7 @@ func shortcuts() []shortcutEntry {
  add("Enter","Choose / next","Accept selection or move to next field","Form","form")
  add("Ctrl+S","Save","Submit form","Form","form")
  add("Ctrl+G","LLM assistant","Open writing assistant for issue or epic","Form","form")
+ add("Ctrl+Y","Synthesize epic","Enrich empty epic description from linked issues","Form","form")
  add("↑↓ / Enter","Choose","Navigate and accept matching options","Picker","picker")
  add("Type","Search","Filter picker options","Picker","picker")
  add("←→","Mode","Choose writing mode","Assistant","assistant")
@@ -82,6 +84,7 @@ func shortcuts() []shortcutEntry {
  add("Esc","Back","Close filter editor","Filtering","filters")
  add("Ctrl+D / Ctrl+U","Scroll","Scroll item details","Details","details")
  add("e / E","Edit","Edit selected item","Details","details")
+ add("Ctrl+Y","Synthesize epic","Enrich selected epic from linked issues","Details","details")
  add("o","Open browser","Open selected item in GitLab","Details","details")
  return out
 }
