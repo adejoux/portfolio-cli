@@ -56,7 +56,8 @@ func TestLLMDraftReturnsProposalWithoutMutation(t *testing.T) {
 	cfg.Storage.Root = t.TempDir()
 	cfg.Templates.IssueDefault = ""
 	cfg.Templates.EpicDefault = ""
-	cfg.LLM = &config.LLM{Endpoint: upstream.URL, Model: "test"}
+	streaming := false // The test upstream returns a complete JSON response, not SSE.
+	cfg.LLM = &config.LLM{Endpoint: upstream.URL, Model: "test", Streaming: &streaming}
 	srv, err := New(cfg, Options{Listen: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
