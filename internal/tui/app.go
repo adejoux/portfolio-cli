@@ -4803,10 +4803,11 @@ func (m Model) synthesizeSelectedEpic() (tea.Model, tea.Cmd) {
  m.createForm=form
  _=prepareCreateForm(form)
  next,cmd:=m.startEpicSynthesis()
- if m.createForm!=nil && m.createForm.Assistant==nil {
-  m.createForm=nil
-  m.err=fmt.Errorf("epic synthesis could not start: %s",m.status)
-  m.status="Epic synthesis unavailable"
+ updated:=next.(Model)
+ if updated.createForm!=nil && updated.createForm.Assistant==nil {
+  updated.createForm=nil
+  updated.err=fmt.Errorf("epic synthesis could not start: %s",updated.status)
+  updated.status="Epic synthesis unavailable"
  }
- return next,cmd
+ return updated,cmd
 }
