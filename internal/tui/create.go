@@ -936,19 +936,11 @@ func (f *createForm) valueFor(field createField) string {
 	return field.Input.Value()
 }
 
-func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.createForm == nil {
-		return m, nil
-	}
-	f := m.createForm
-	if f.Assistant != nil {
-		return m.handleLLMAssistantKey(msg)
-	}
 
-	if f.Picker != nil {
-		return m.handlePickerKey(msg)
-	}
-	if msg.String() == "ctrl+y" && f.Editing && f.Kind == domain.KindEpic {
+// startEpicSynthesis enters the existing proposal review flow; no changes are saved.
+func (m Model) startEpicSynthesis() (tea.Model, tea.Cmd) {
+ f:=m.createForm
+ if f==nil || !f.Editing || f.Kind!=domain.KindEpic {return m,nil}
 		if !m.llmStatus.Available {
 			m.status = "Writing assistant unavailable"
 			return m, nil
@@ -973,6 +965,22 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		f.Assistant = &llmAssistantState{Prompt:prompt, Evidence:evidence, UseContext:false}
 		m.status = fmt.Sprintf("Synthesizing from %d issues across %d projects",count,projects)
 		return m, f.Assistant.Prompt.Focus()
+}
+
+func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.createForm == nil {
+		return m, nil
+	}
+	f := m.createForm
+	if f.Assistant != nil {
+		return m.handleLLMAssistantKey(msg)
+	}
+
+	if f.Picker != nil {
+		return m.handlePickerKey(msg)
+	}
+	if msg.String() == "ctrl+y" && f.Editing && f.Kind == domain.KindEpic {
+		return m.startEpicSynthesis()
 	}
 
 	key := msg.String()
