@@ -4775,13 +4775,39 @@ func max(a, b int) int {
 func (m Model) synthesizeSelectedEpic() (tea.Model, tea.Cmd) {
  r,ok:=m.selected()
  if !ok || r.Synthetic || r.Kind!=domain.KindEpic {
-  m.status="Select an epic to synthesize"
+  m.err=fmt.Errorf("select an epic to synthesize")
+  m.status="Epic synthesis unavailable"
   return m,nil
  }
  if m.busy {m.status="Wait for the current operation to finish";return m,nil}
+ if !m.llmStatus.Available {
+  m.err=fmt.Errorf("LLM assistant unavailable: check the LLM provider configuration")
+  m.status="Epic synthesis unavailable"
+  return m,nil
+ }
+ item,err:=m.itemsRepo.Find(domain.KindEpic,r.ID)
+ if err!=nil {m.err=err;m.status="Cannot load epic";return m,nil}
+ if strings.TrimSpace(item.Description)!="" {
+  m.err=fmt.Errorf("epic %q already has a description; synthesis only fills empty descriptions",item.Title)
+  m.status="Epic synthesis skipped"
+  return m,nil
+ }
+ _,count,_:=m.epicEvidence(r.ID)
+ if count==0 {
+  m.err=fmt.Errorf("epic %q has no linked local issues; import or attach issues before synthesis",item.Title)
+  m.status="Epic synthesis unavailable"
+  return m,nil
+ }
  form,err:=m.newContextualEditForm()
- if err!=nil {m.err=err;return m,nil}
+ if err!=nil {m.err=err;m.status="Cannot edit epic";return m,nil}
  m.createForm=form
  _=prepareCreateForm(form)
- return m.startEpicSynthesis()
+ next,cmd:=m.startEpicSynthesis()
+ updated:=next.(Model)
+ if updated.createForm!=nil && updated.createForm.Assistant==nil {
+  updated.createForm=nil
+  updated.err=fmt.Errorf("epic synthesis could not start: %s",updated.status)
+  updated.status="Epic synthesis unavailable"
+ }
+ return updated,cmd
 }
