@@ -62,6 +62,7 @@ type viewState struct {
 }
 
 type Model struct {
+	shortcutHelp *shortcutHelp
 	cfg        config.Config
 	configPath string
 	remote     string
@@ -1021,6 +1022,11 @@ func (m *Model) showIssuesForEpic(epicID string) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.shortcutHelp != nil { return m.handleShortcutHelpKey(msg) }
+	if msg.String() == "f1" || (msg.String() == "?" && !m.searching && m.createForm == nil && m.filterPanel == nil && m.projectImport == nil && m.workItemImport == nil && m.milestoneImport == nil) {
+		m.shortcutHelp = &shortcutHelp{}
+		return m, nil
+	}
 	if m.filterPanel != nil {
 		return m.handleFilterKey(msg)
 	}
@@ -2961,7 +2967,9 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if m.filterPanel != nil {
+	if m.shortcutHelp != nil {
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderShortcutHelp(max(18,w-6),bodyH-2))
+	} else if m.filterPanel != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderFilterPanel(max(18, w-6), bodyH-2))
 	} else if m.syncConfirm != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderSyncConfirmation(max(18, w-6), bodyH-2))
