@@ -2,7 +2,6 @@ package sync
 
 import (
  "context"
- "os"
  "testing"
 
  "github.com/example/portfolio-cli/internal/config"
