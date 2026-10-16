@@ -1056,6 +1056,15 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	a := f.Assistant
 	switch msg.String() {
+	case "ctrl+p":
+		if a.Proposal == nil && !a.Busy { a.ContextProject = m.nextAuthoringProject(a.ContextProject) }
+		return m, nil
+	case "ctrl+t":
+		if a.Proposal == nil && !a.Busy { a.UseContext = !a.UseContext }
+		return m, nil
+	case "ctrl+v":
+		if a.Proposal == nil && !a.Busy { a.Busy = true; m.status = "Loading AGENTS.md context…"; return m, m.llmContextCmd(a.ContextProject) }
+		return m, nil
 	case "esc":
 		if a.ShowContext {
 			a.ShowContext = false
@@ -1071,23 +1080,6 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "right":
 		if a.Proposal == nil && !a.Busy {
 			a.Mode = (a.Mode + 1) % len(llmModes)
-		}
-		return m, nil
-	case "c":
-		if a.Proposal == nil && !a.Busy {
-			a.UseContext = !a.UseContext
-		}
-		return m, nil
-	case "v":
-		if a.Proposal == nil && !a.Busy {
-			a.Busy = true
-			m.status = "Loading AGENTS.md context…"
-			return m, m.llmContextCmd(a.ContextProject)
-		}
-		return m, nil
-	case "p":
-		if a.Proposal == nil && !a.Busy {
-			a.ContextProject = m.nextAuthoringProject(a.ContextProject)
 		}
 		return m, nil
 	case "1":
@@ -1777,8 +1769,8 @@ func (m Model) renderLLMAssistant(width, height int) string {
 		a.Prompt.SetWidth(max(20, contentW-14))
 		lines = append(lines,
 			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
-			fmt.Sprintf("Context %s  [c toggle, v preview]", map[bool]string{true: "AGENTS.md enabled", false: "disabled"}[a.UseContext]),
-			fmt.Sprintf("Project %s  [p change]", map[bool]string{true: "global only", false: a.ContextProject}[a.ContextProject == ""]),
+			fmt.Sprintf("Context %s  [Ctrl+T toggle, Ctrl+V preview]", map[bool]string{true: "AGENTS.md enabled", false: "disabled"}[a.UseContext]),
+			fmt.Sprintf("Project %s  [Ctrl+P change]", map[bool]string{true: "global only", false: a.ContextProject}[a.ContextProject == ""]),
 			"Prompt  "+a.Prompt.View(), "",
 		)
 		if a.Busy {
