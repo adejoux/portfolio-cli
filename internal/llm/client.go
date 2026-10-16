@@ -2,8 +2,11 @@ package llm
 
 import (
 	"bytes"
+ "bufio"
+ "encoding/json"
+ "net"
+ "sync"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +47,9 @@ type Client struct {
 	token           string
 	maxOutputTokens int
 	httpClient      *http.Client
+ streaming bool
+ idleTimeout time.Duration
+ totalTimeout time.Duration
 }
 
 func New(cfg *config.LLM) (*Client, Status) {
@@ -80,10 +86,18 @@ func New(cfg *config.LLM) (*Client, Status) {
 			return nil, status
 		}
 	}
-	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
+	timeout := time.Duration(cfg.TimeoutSeconds)*time.Second
+	if timeout<=0 {timeout=300*time.Second}
+	idle:=time.Duration(cfg.IdleTimeoutSeconds)*time.Second
+	if idle<=0 {idle=120*time.Second}
+	connect:=time.Duration(cfg.ConnectTimeoutSeconds)*time.Second
+	if connect<=0 {connect=10*time.Second}
+	total:=time.Duration(cfg.TotalTimeoutSeconds)*time.Second
+	if total<=0 {total=900*time.Second}
+	streaming:=cfg.Streaming==nil || *cfg.Streaming
+	transport:=http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext=(&net.Dialer{Timeout:connect,KeepAlive:30*time.Second}).DialContext
+	transport.ResponseHeaderTimeout=timeout
 	maxTokens := cfg.MaxOutputTokens
 	if maxTokens <= 0 {
 		maxTokens = 1600
@@ -91,7 +105,7 @@ func New(cfg *config.LLM) (*Client, Status) {
 	status.Available = true
 	return &Client{
 		endpoint: endpoint + "/chat/completions", model: status.Model, token: token,
-		maxOutputTokens: maxTokens, httpClient: &http.Client{Timeout: timeout},
+		maxOutputTokens: maxTokens, httpClient: &http.Client{Transport:transport}, streaming:streaming, idleTimeout:idle, totalTimeout:total,
 	}, status
 }
 
@@ -99,6 +113,7 @@ type chatRequest struct {
 	Model               string    `json:"model"`
 	Messages            []Message `json:"messages"`
 	MaxCompletionTokens int       `json:"max_completion_tokens,omitempty"`
+ Stream bool `json:"stream,omitempty"`
 }
 
 type chatResponse struct {
@@ -110,24 +125,90 @@ type chatResponse struct {
 	} `json:"error,omitempty"`
 }
 
-func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string, error) {
-	payload := chatRequest{Model: c.model, Messages: []Message{{Role: "system", Content: input.System}, {Role: "user", Content: input.User}}, MaxCompletionTokens: c.maxOutputTokens}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	var last error
-	for attempt := 0; attempt < 2; attempt++ {
-		content, retry, err := c.do(ctx, body)
-		if err == nil {
-			return content, nil
-		}
-		last = err
-		if !retry || attempt == 1 {
-			break
-		}
-	}
-	return "", last
+func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string,error) {
+ if c.totalTimeout>0 {
+  var cancel context.CancelFunc
+  ctx,cancel=context.WithTimeout(ctx,c.totalTimeout)
+  defer cancel()
+ }
+ payload:=chatRequest{Model:c.model,Messages:[]Message{{Role:"system",Content:input.System},{Role:"user",Content:input.User}},MaxCompletionTokens:c.maxOutputTokens,Stream:c.streaming}
+ body,err:=json.Marshal(payload)
+ if err!=nil{return "",err}
+ var last error
+ for attempt:=0;attempt<2;attempt++ {
+  var content string
+  var retry bool
+  if payload.Stream {content,retry,err=c.doStream(ctx,body)} else {content,retry,err=c.do(ctx,body)}
+  if err==nil{return content,nil}
+  last=err
+  if !retry || attempt==1 || ctx.Err()!=nil {break}
+  timer:=time.NewTimer(time.Duration(attempt+1)*time.Second)
+  select {case <-ctx.Done():timer.Stop();return "",ctx.Err();case <-timer.C:}
+ }
+ return "",last
+}
+
+func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
+ requestCtx,cancel:=context.WithCancel(ctx)
+ defer cancel()
+ req,err:=http.NewRequestWithContext(requestCtx,http.MethodPost,c.endpoint,bytes.NewReader(body))
+ if err!=nil{return "",false,err}
+ req.Header.Set("Content-Type","application/json")
+ req.Header.Set("Accept","text/event-stream")
+ if c.token!="" {req.Header.Set("Authorization","Bearer "+c.token)}
+ res,err:=c.httpClient.Do(req)
+ if err!=nil{return "",false,fmt.Errorf("LLM streaming request: %w",err)}
+ defer res.Body.Close()
+ if res.StatusCode<200 || res.StatusCode>=300 {
+  data,_:=io.ReadAll(io.LimitReader(res.Body,4096))
+  return "",res.StatusCode==429 || res.StatusCode>=500,fmt.Errorf("LLM HTTP %d: %s",res.StatusCode,strings.TrimSpace(string(data)))
+ }
+ if !strings.Contains(strings.ToLower(res.Header.Get("Content-Type")),"text/event-stream") {
+  return "",false,fmt.Errorf("LLM endpoint did not return SSE (Content-Type: %s); set streaming: false",res.Header.Get("Content-Type"))
+ }
+ var mu sync.Mutex
+ timedOut:=false
+ timer:=time.AfterFunc(c.idleTimeout,func(){mu.Lock();timedOut=true;mu.Unlock();cancel()})
+ defer timer.Stop()
+ reader:=bufio.NewReader(res.Body)
+ var output strings.Builder
+ var eventData []string
+ done:=false
+ process:=func()error{
+  if len(eventData)==0{return nil}
+  raw:=strings.Join(eventData,"\n");eventData=nil
+  if strings.TrimSpace(raw)=="[DONE]" {done=true;return nil}
+  var chunk struct {
+   Choices []struct {Delta struct {Content string `json:"content"`} `json:"delta"`; FinishReason *string `json:"finish_reason"`} `json:"choices"`
+   Error *struct {Message string `json:"message"`} `json:"error"`
+  }
+  if err:=json.Unmarshal([]byte(raw),&chunk);err!=nil{return fmt.Errorf("decode LLM SSE chunk: %w",err)}
+  if chunk.Error!=nil{return fmt.Errorf("LLM streaming error: %s",chunk.Error.Message)}
+  for _,choice:=range chunk.Choices {output.WriteString(choice.Delta.Content);if choice.FinishReason!=nil {done=true}}
+  return nil
+ }
+ for {
+  line,readErr:=reader.ReadString('\n')
+  if len(line)>0 {timer.Reset(c.idleTimeout)}
+  line=strings.TrimRight(line,"\r\n")
+  if line=="" {
+   if err:=process();err!=nil{return "",false,err}
+   if done {break}
+  } else if strings.HasPrefix(line,"data:") {
+   eventData=append(eventData,strings.TrimPrefix(strings.TrimPrefix(line,"data:")," "))
+  }
+  if readErr!=nil {
+   mu.Lock();idleExpired:=timedOut;mu.Unlock()
+   if idleExpired{return "",false,fmt.Errorf("LLM stream inactive for %s: %w",c.idleTimeout,context.DeadlineExceeded)}
+   if ctx.Err()!=nil{return "",false,ctx.Err()}
+   if readErr!=io.EOF{return "",false,fmt.Errorf("read LLM stream: %w",readErr)}
+   if err:=process();err!=nil{return "",false,err}
+   if !done{return "",false,fmt.Errorf("LLM stream ended before completion")}
+   break
+  }
+ }
+ if strings.TrimSpace(output.String())=="" {return "",false,errors.New("LLM stream contains no content")}
+ return output.String(),false,nil
 }
 
 func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
