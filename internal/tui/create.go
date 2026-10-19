@@ -1205,7 +1205,10 @@ func (m Model) llmDraftCmd(form createForm, mode authoring.Mode, ctx context.Con
    Labels:splitCSV(form.fieldValue("labels")),AllowedLabels:m.localLabelCandidates(),
    UseAgentsContext:&useContext,ContextProject:form.Assistant.ContextProject,
   })
-  events<-llmDraftMsg{proposal:result.Proposal,context:result.Context,warnings:result.Warnings,err:err}
+  select {
+  case events<-llmDraftMsg{proposal:result.Proposal,context:result.Context,warnings:result.Warnings,err:err}:
+  case <-ctx.Done():
+  }
   close(events)
   return llmCancelledMsg{}
  }
