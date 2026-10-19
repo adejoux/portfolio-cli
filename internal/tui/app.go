@@ -658,12 +658,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Created %s %s", msg.Kind, msg.Title)
 		}
 		return m, m.loadCmd()
-	case llmDraftMsg:
-		m.busy = false
+	case llmProgressMsg:
+        if m.createForm==nil || m.createForm.Assistant==nil || !m.createForm.Assistant.Busy {return m,nil}
+        a:=m.createForm.Assistant
+        a.Stage=msg.progress.Stage
+        a.Generated=msg.progress.Text
+        a.Bytes=msg.progress.Bytes
+        return m,waitLLMEvent(a.Events)
+    case llmCancelledMsg:
+        return m,nil
+    case llmDraftMsg:
+        m.busy = false
 		if m.createForm == nil || m.createForm.Assistant == nil {
 			return m, nil
 		}
 		m.createForm.Assistant.Busy = false
+        if m.createForm.Assistant.Cancel!=nil {m.createForm.Assistant.Cancel();m.createForm.Assistant.Cancel=nil}
+        m.createForm.Assistant.Events=nil
 		if msg.err != nil {
 			m.createForm.Assistant.Error = msg.err.Error()
 			m.err = msg.err

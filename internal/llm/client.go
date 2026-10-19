@@ -32,6 +32,24 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+// Progress reports lifecycle stages and cumulative generated text.
+type Progress struct {
+ Stage string
+ Text string
+ Bytes int
+ Elapsed time.Duration
+}
+
+type progressKey struct{}
+
+// WithProgress attaches a synchronous, non-blocking observer to a generation.
+func WithProgress(ctx context.Context, report func(Progress)) context.Context {
+ return context.WithValue(ctx, progressKey{}, report)
+}
+func emitProgress(ctx context.Context, p Progress) {
+ if report, ok := ctx.Value(progressKey{}).(func(Progress)); ok && report != nil { report(p) }
+}
+
 type GenerateRequest struct {
 	System string
 	User   string
@@ -131,6 +149,9 @@ func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string,er
   ctx,cancel=context.WithTimeout(ctx,c.totalTimeout)
   defer cancel()
  }
+ started:=time.Now()
+ emitProgress(ctx,Progress{Stage:"connecting"})
+ defer func(){ _=started }()
  payload:=chatRequest{Model:c.model,Messages:[]Message{{Role:"system",Content:input.System},{Role:"user",Content:input.User}},MaxCompletionTokens:c.maxOutputTokens,Stream:c.streaming}
  body,err:=json.Marshal(payload)
  if err!=nil{return "",err}
@@ -139,7 +160,7 @@ func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string,er
   var content string
   var retry bool
   if payload.Stream {content,retry,err=c.doStream(ctx,body)} else {content,retry,err=c.do(ctx,body)}
-  if err==nil{return content,nil}
+  if err==nil{emitProgress(ctx,Progress{Stage:"complete",Text:content,Bytes:len(content),Elapsed:time.Since(started)});return content,nil}
   last=err
   if !retry || attempt==1 || ctx.Err()!=nil {break}
   timer:=time.NewTimer(time.Duration(attempt+1)*time.Second)
@@ -156,9 +177,11 @@ func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
  req.Header.Set("Content-Type","application/json")
  req.Header.Set("Accept","text/event-stream")
  if c.token!="" {req.Header.Set("Authorization","Bearer "+c.token)}
+ started:=time.Now()
  res,err:=c.httpClient.Do(req)
  if err!=nil{return "",false,fmt.Errorf("LLM streaming request: %w",err)}
  defer res.Body.Close()
+ emitProgress(ctx,Progress{Stage:"waiting-first-token",Elapsed:time.Since(started)})
  if res.StatusCode<200 || res.StatusCode>=300 {
   data,_:=io.ReadAll(io.LimitReader(res.Body,4096))
   return "",res.StatusCode==429 || res.StatusCode>=500,fmt.Errorf("LLM HTTP %d: %s",res.StatusCode,strings.TrimSpace(string(data)))
@@ -184,7 +207,11 @@ func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
   }
   if err:=json.Unmarshal([]byte(raw),&chunk);err!=nil{return fmt.Errorf("decode LLM SSE chunk: %w",err)}
   if chunk.Error!=nil{return fmt.Errorf("LLM streaming error: %s",chunk.Error.Message)}
-  for _,choice:=range chunk.Choices {output.WriteString(choice.Delta.Content);if choice.FinishReason!=nil {done=true}}
+  for _,choice:=range chunk.Choices {
+   output.WriteString(choice.Delta.Content)
+   if choice.Delta.Content!="" {emitProgress(ctx,Progress{Stage:"generating",Text:output.String(),Bytes:output.Len(),Elapsed:time.Since(started)})}
+   if choice.FinishReason!=nil {done=true}
+  }
   return nil
  }
  for {
