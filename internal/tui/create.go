@@ -14,6 +14,7 @@ import (
 	"github.com/example/portfolio-cli/internal/authoring"
 	"github.com/example/portfolio-cli/internal/completion"
 	"github.com/example/portfolio-cli/internal/domain"
+ "github.com/example/portfolio-cli/internal/llm"
 	portfolioimport "github.com/example/portfolio-cli/internal/importer"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 	"github.com/example/portfolio-cli/internal/service"
@@ -90,8 +91,16 @@ type llmAssistantState struct {
 	Warnings        []string
 	ContextProject  string
 	Evidence string
+ Started time.Time
+ Stage string
+ Generated string
+ Bytes int
+ Cancel context.CancelFunc
+ Events chan tea.Msg
 }
 
+type llmProgressMsg struct { progress llm.Progress }
+type llmCancelledMsg struct{}
 type llmDraftMsg struct {
 	proposal authoring.Proposal
 	context  []authoring.ContextMetadata
@@ -1101,6 +1110,15 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if a.Proposal == nil && !a.Busy { a.Busy = true; m.status = "Loading AGENTS.md context…"; return m, m.llmContextCmd(a.ContextProject) }
 		return m, nil
 	case "esc":
+        if a.Busy && a.Cancel != nil {
+            a.Cancel()
+            a.Cancel = nil
+            a.Busy = false
+            a.Events = nil
+            m.busy = false
+            m.status = "LLM generation cancelled"
+            return m, nil
+        }
 		if a.ShowContext {
 			a.ShowContext = false
 			return m, nil
@@ -1145,8 +1163,15 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		a.Busy, a.Error, m.busy = true, "", true
+        ctx,cancel:=context.WithCancel(context.Background())
+        a.Cancel=cancel
+        a.Events=make(chan tea.Msg,128)
+        a.Started=time.Now()
+        a.Stage="preparing"
+        a.Generated=""
+        a.Bytes=0
 		m.status = "Drafting with writing assistant…"
-		return m, m.llmDraftCmd(*f, llmModes[a.Mode])
+        return m, tea.Batch(m.llmDraftCmd(*f,llmModes[a.Mode],ctx,a.Events),waitLLMEvent(a.Events))
 	}
 	if a.Proposal == nil && !a.Busy {
 		var cmd tea.Cmd
@@ -1156,21 +1181,34 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) llmDraftCmd(form createForm, mode authoring.Mode) tea.Cmd {
-	return func() tea.Msg {
-		if form.Assistant.Evidence != "" { mode = authoring.ModeSynthesize }
-		useContext := form.Assistant.UseContext
-		result, err := m.authoring.DraftResult(context.Background(), authoring.Request{
-			Mode: mode, Kind: form.Kind, Instruction: form.Assistant.Prompt.Value(), Evidence: form.Assistant.Evidence,
-			Title: form.fieldValue("title"), Description: form.Description,
-			Project: form.fieldValue("project"), Parent: form.fieldValue("parent"),
-			Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
-			Labels: splitCSV(form.fieldValue("labels")), AllowedLabels: m.localLabelCandidates(),
-			UseAgentsContext: &useContext,
-			ContextProject:   form.Assistant.ContextProject,
-		})
-		return llmDraftMsg{proposal: result.Proposal, context: result.Context, warnings: result.Warnings, err: err}
-	}
+func waitLLMEvent(events <-chan tea.Msg) tea.Cmd {
+ return func() tea.Msg {
+  msg,ok:=<-events
+  if !ok { return llmCancelledMsg{} }
+  return msg
+ }
+}
+
+func (m Model) llmDraftCmd(form createForm, mode authoring.Mode, ctx context.Context, events chan tea.Msg) tea.Cmd {
+ return func() tea.Msg {
+  if form.Assistant.Evidence!="" {mode=authoring.ModeSynthesize}
+  useContext:=form.Assistant.UseContext
+  report:=func(p llm.Progress) {
+   select {case events<-llmProgressMsg{progress:p}:default:}
+  }
+  ctx=llm.WithProgress(ctx,report)
+  result,err:=m.authoring.DraftResult(ctx,authoring.Request{
+   Mode:mode,Kind:form.Kind,Instruction:form.Assistant.Prompt.Value(),Evidence:form.Assistant.Evidence,
+   Title:form.fieldValue("title"),Description:form.Description,
+   Project:form.fieldValue("project"),Parent:form.fieldValue("parent"),
+   Milestone:form.fieldValue("milestone"),Template:form.fieldValue("template"),
+   Labels:splitCSV(form.fieldValue("labels")),AllowedLabels:m.localLabelCandidates(),
+   UseAgentsContext:&useContext,ContextProject:form.Assistant.ContextProject,
+  })
+  events<-llmDraftMsg{proposal:result.Proposal,context:result.Context,warnings:result.Warnings,err:err}
+  close(events)
+  return llmCancelledMsg{}
+ }
 }
 
 func (m Model) nextAuthoringProject(current string) string {
@@ -1814,7 +1852,14 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			"Prompt  "+a.Prompt.View(), "",
 		)
 		if a.Busy {
-			lines = append(lines, "Drafting…")
+			elapsed:=time.Since(a.Started).Round(time.Second)
+            lines=append(lines,fmt.Sprintf("LLM: %s · %s · %d bytes",a.Stage,elapsed,a.Bytes))
+            if a.Generated!="" {
+                preview:=a.Generated
+                if len(preview)>2400 {preview=preview[len(preview)-2400:]}
+                lines=append(lines,"",cropLinesFrom(preview,0,max(3,height-len(lines)-5)))
+            }
+            lines=append(lines,m.styles.FooterKey.Render("esc")+" cancel generation")
 		} else {
 			lines = append(lines, m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
 		}
