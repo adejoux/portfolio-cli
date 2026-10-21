@@ -95,7 +95,7 @@ func TestStreamingUnclosedThinkBlockFails(t *testing.T) {
 func TestNonStreamingQwenThinkBlock(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"<think>Reason here</think>\\n{\\"title\\":\\"Draft\\"}"},"finish_reason":"stop"}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"<think>Reason here</think>\n{\"title\":\"Draft\"}"},"finish_reason":"stop"}]}`))
 	}))
 	defer server.Close()
 	streaming := false
