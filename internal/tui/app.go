@@ -676,6 +676,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
         if m.createForm.Assistant.Cancel!=nil {m.createForm.Assistant.Cancel();m.createForm.Assistant.Cancel=nil}
         m.createForm.Assistant.Events=nil
 		if msg.err != nil {
+            m.logError("LLM generation failed",msg.err,"stage",m.createForm.Assistant.Stage,"received_bytes",m.createForm.Assistant.Bytes,"elapsed",time.Since(m.createForm.Assistant.Started).String())
 			m.createForm.Assistant.Error = msg.err.Error()
 			m.err = msg.err
 			m.status = "Writing assistant failed"
