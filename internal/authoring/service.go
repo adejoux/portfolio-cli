@@ -3,6 +3,8 @@ package authoring
 import (
 	"context"
 	"encoding/json"
+ "errors"
+ "io"
 	"fmt"
 	"strings"
 
@@ -122,8 +124,11 @@ func (s *Service) DraftResult(ctx context.Context, req Request) (Result, error) 
 	}
 	var proposal Proposal
 	if err := json.Unmarshal([]byte(stripCodeFence(raw)), &proposal); err != nil {
-		return Result{}, fmt.Errorf("decode LLM proposal: %w", err)
-	}
+        if errors.Is(err,io.ErrUnexpectedEOF) || errors.Is(err,io.EOF) || strings.Contains(err.Error(),"unexpected end of JSON input") {
+            return Result{},fmt.Errorf("LLM returned incomplete JSON (%d bytes); check finish_reason and max_output_tokens: %w",len(raw),err)
+        }
+        return Result{},fmt.Errorf("decode LLM proposal (%d bytes): %w",len(raw),err)
+    }
 	proposal.Title = strings.TrimSpace(proposal.Title)
 	proposal.Description = strings.TrimSpace(proposal.Description)
 	proposal.Labels = allowedLabels(proposal.Labels, req.AllowedLabels)

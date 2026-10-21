@@ -137,6 +137,7 @@ type chatRequest struct {
 type chatResponse struct {
 	Choices []struct {
 		Message Message `json:"message"`
+        FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -210,7 +211,11 @@ func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
   for _,choice:=range chunk.Choices {
    output.WriteString(choice.Delta.Content)
    if choice.Delta.Content!="" {emitProgress(ctx,Progress{Stage:"generating",Text:output.String(),Bytes:output.Len(),Elapsed:time.Since(started)})}
-   if choice.FinishReason!=nil {done=true}
+   if choice.FinishReason!=nil {
+     if *choice.FinishReason=="length" {return fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)",c.maxOutputTokens)}
+     if *choice.FinishReason=="content_filter" {return errors.New("LLM output blocked: finish_reason=content_filter")}
+     done=true
+   }
   }
   return nil
  }
@@ -265,7 +270,12 @@ func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
 		}
 		return "", res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500, fmt.Errorf("LLM HTTP %d: %s", res.StatusCode, detail)
 	}
-	if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
+	if len(decoded.Choices)>0 && decoded.Choices[0].FinishReason!=nil {
+        reason:=*decoded.Choices[0].FinishReason
+        if reason=="length" {return "",false,fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)",c.maxOutputTokens)}
+        if reason=="content_filter" {return "",false,errors.New("LLM output blocked: finish_reason=content_filter")}
+    }
+    if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
 		return "", false, errors.New("LLM response contains no content")
 	}
 	return decoded.Choices[0].Message.Content, false, nil
