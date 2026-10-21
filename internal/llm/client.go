@@ -281,6 +281,7 @@ func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	started := time.Now()
 	res, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", false, fmt.Errorf("LLM request: %w", err)
