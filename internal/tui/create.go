@@ -95,6 +95,9 @@ type llmAssistantState struct {
  Stage string
  Generated string
  Bytes int
+ Reasoning string
+ ReasoningBytes int
+ ShowReasoning bool
  Cancel context.CancelFunc
  Events chan tea.Msg
 }
@@ -1100,6 +1103,9 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	a := f.Assistant
 	switch msg.String() {
+    case "ctrl+r":
+        a.ShowReasoning = !a.ShowReasoning
+        return m,nil
 	case "ctrl+p":
 		if a.Proposal == nil && !a.Busy { a.ContextProject = m.nextAuthoringProject(a.ContextProject) }
 		return m, nil
@@ -1170,6 +1176,9 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
         a.Stage="preparing"
         a.Generated=""
         a.Bytes=0
+        a.Reasoning=""
+        a.ReasoningBytes=0
+        a.ShowReasoning=true
 		m.status = "Drafting with writing assistant…"
         return m, tea.Batch(m.llmDraftCmd(*f,llmModes[a.Mode],ctx,a.Events),waitLLMEvent(a.Events))
 	}
@@ -1823,6 +1832,28 @@ func (m Model) renderCreateForm(width, height int) string {
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
+// llmTailPreview wraps and displays the latest text, not the first lines,
+// so reasoning remains useful while the model is still thinking.
+func llmTailPreview(value string, width, maxRows int) string {
+ if width<=0 || maxRows<=0 {return ""}
+ rows:=make([]string,0,32)
+ for _,line:=range strings.Split(value,"\n") {
+  current:=make([]rune,0,width)
+  for _,r:=range line {
+   if r=='\t' {r=' '}
+   if r<32 || r==127 {continue}
+   current=append(current,r)
+   if len(current)==width {
+    rows=append(rows,string(current))
+    current=current[:0]
+   }
+  }
+  rows=append(rows,string(current))
+ }
+ if len(rows)>maxRows {rows=rows[len(rows)-maxRows:]}
+ return strings.Join(rows,"\n")
+}
+
 func (m Model) renderLLMAssistant(width, height int) string {
 	f := m.createForm
 	if f == nil || f.Assistant == nil {
@@ -1855,19 +1886,34 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			"Prompt  "+a.Prompt.View(), "",
 		)
 		if a.Busy {
-			elapsed:=time.Since(a.Started).Round(time.Second)
-            lines=append(lines,fmt.Sprintf("LLM: %s · %s · %d bytes",a.Stage,elapsed,a.Bytes))
-            if a.Generated!="" {
-                preview:=a.Generated
-                if len(preview)>2400 {preview=preview[len(preview)-2400:]}
-                lines=append(lines,"",cropLinesFrom(preview,0,max(3,height-len(lines)-5)))
-            }
-            lines=append(lines,m.styles.FooterKey.Render("esc")+" cancel generation")
-		} else {
-			lines = append(lines, m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
-		}
+            elapsed:=time.Since(a.Started).Round(time.Second)
+            lines=append(lines,fmt.Sprintf("LLM: %s · %s · %d answer bytes · %d reasoning bytes",a.Stage,elapsed,a.Bytes,a.ReasoningBytes))
+        }
+        if a.ReasoningBytes>0 {
+            action:="show"
+            if a.ShowReasoning {action="hide"}
+            lines=append(lines,"",m.styles.Muted.Render(fmt.Sprintf("Model reasoning (%d bytes)  [Ctrl+R %s]",a.ReasoningBytes,action)))
+            if a.ShowReasoning {lines=append(lines,llmTailPreview(a.Reasoning,contentW,max(2,min(7,height/4))))}
+        } else if a.Busy {
+            lines=append(lines,m.styles.Muted.Render("No reasoning received from server yet  [Ctrl+R toggle]"))
+        }
+        if a.Generated!="" {
+            lines=append(lines,"",m.styles.Title.Render("Answer"),llmTailPreview(a.Generated,contentW,max(2,min(6,height/5))))
+        }
+        if a.Busy {
+            lines=append(lines,"",m.styles.FooterKey.Render("esc")+" cancel generation")
+        } else {
+            lines=append(lines,"",m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
+        }
 	} else {
 		p := a.Proposal
+        if a.ReasoningBytes>0 {
+            action:="show"
+            if a.ShowReasoning {action="hide"}
+            lines=append(lines,m.styles.Muted.Render(fmt.Sprintf("Model reasoning (%d bytes)  [Ctrl+R %s]",a.ReasoningBytes,action)))
+            if a.ShowReasoning {lines=append(lines,llmTailPreview(a.Reasoning,contentW,max(2,min(5,height/5))))}
+            lines=append(lines,"")
+        }
 		lines = append(lines, m.styles.Title.Render(p.Title), "", cropLinesFrom(p.Description, 0, max(4, height-11)))
 		if len(p.Labels) > 0 {
 			lines = append(lines, "", m.styles.Muted.Render("Labels: "+strings.Join(p.Labels, ", ")))
