@@ -664,6 +664,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
         a.Stage=msg.progress.Stage
         a.Generated=msg.progress.Text
         a.Bytes=msg.progress.Bytes
+        if msg.progress.ReasoningBytes>0 {
+            a.Reasoning=msg.progress.Reasoning
+            a.ReasoningBytes=msg.progress.ReasoningBytes
+        }
         return m,waitLLMEvent(a.Events)
     case llmCancelledMsg:
         return m,nil

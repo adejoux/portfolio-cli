@@ -30,6 +30,8 @@ type Status struct {
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+ ReasoningContent string `json:"reasoning_content,omitempty"`
+ Reasoning string `json:"reasoning,omitempty"`
 }
 
 // Progress reports lifecycle stages and cumulative generated text.
@@ -37,6 +39,8 @@ type Progress struct {
  Stage string
  Text string
  Bytes int
+ Reasoning string
+ ReasoningBytes int
  Elapsed time.Duration
 }
 
@@ -196,6 +200,10 @@ func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
  defer timer.Stop()
  reader:=bufio.NewReader(res.Body)
  var output strings.Builder
+ var explicitReasoning strings.Builder
+ var cleanOutput string
+ var reasoningOutput string
+ var inlineUnfinished bool
  var eventData []string
  done:=false
  process:=func()error{
@@ -203,14 +211,34 @@ func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
   raw:=strings.Join(eventData,"\n");eventData=nil
   if strings.TrimSpace(raw)=="[DONE]" {done=true;return nil}
   var chunk struct {
-   Choices []struct {Delta struct {Content string `json:"content"`} `json:"delta"`; FinishReason *string `json:"finish_reason"`} `json:"choices"`
+   Choices []struct {
+    Delta struct {
+      Content string `json:"content"`
+      ReasoningContent string `json:"reasoning_content"`
+      Reasoning string `json:"reasoning"`
+    } `json:"delta"`
+    FinishReason *string `json:"finish_reason"`
+   } `json:"choices"`
    Error *struct {Message string `json:"message"`} `json:"error"`
   }
   if err:=json.Unmarshal([]byte(raw),&chunk);err!=nil{return fmt.Errorf("decode LLM SSE chunk: %w",err)}
   if chunk.Error!=nil{return fmt.Errorf("LLM streaming error: %s",chunk.Error.Message)}
   for _,choice:=range chunk.Choices {
+   previousAnswerLen:=len(cleanOutput)
+   previousReasoningLen:=len(reasoningOutput)
    output.WriteString(choice.Delta.Content)
-   if choice.Delta.Content!="" {emitProgress(ctx,Progress{Stage:"generating",Text:output.String(),Bytes:output.Len(),Elapsed:time.Since(started)})}
+   reasoningDelta:=choice.Delta.ReasoningContent
+   if reasoningDelta=="" {reasoningDelta=choice.Delta.Reasoning}
+   explicitReasoning.WriteString(reasoningDelta)
+   var inlineReasoning string
+   cleanOutput,inlineReasoning,inlineUnfinished=splitInlineReasoning(output.String())
+   reasoningOutput=explicitReasoning.String()+inlineReasoning
+   if len(reasoningOutput)>previousReasoningLen {
+      emitProgress(ctx,Progress{Stage:"reasoning",Text:cleanOutput,Bytes:len(cleanOutput),Reasoning:reasoningTail(reasoningOutput),ReasoningBytes:len(reasoningOutput),Elapsed:time.Since(started)})
+   }
+   if len(cleanOutput)>previousAnswerLen {
+      emitProgress(ctx,Progress{Stage:"generating",Text:cleanOutput,Bytes:len(cleanOutput),Reasoning:reasoningTail(reasoningOutput),ReasoningBytes:len(reasoningOutput),Elapsed:time.Since(started)})
+   }
    if choice.FinishReason!=nil {
      if *choice.FinishReason=="length" {return fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)",c.maxOutputTokens)}
      if *choice.FinishReason=="content_filter" {return errors.New("LLM output blocked: finish_reason=content_filter")}
@@ -239,8 +267,9 @@ func (c *Client) doStream(ctx context.Context,body []byte)(string,bool,error){
    break
   }
  }
- if strings.TrimSpace(output.String())=="" {return "",false,errors.New("LLM stream contains no content")}
- return output.String(),false,nil
+ if inlineUnfinished {return "",false,errors.New("LLM reasoning block <think> was not closed before stream completion")}
+ if strings.TrimSpace(cleanOutput)=="" {return "",false,errors.New("LLM stream contains no answer content (only reasoning was received)")}
+ return cleanOutput,false,nil
 }
 
 func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
@@ -252,6 +281,7 @@ func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	started := time.Now()
 	res, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", false, fmt.Errorf("LLM request: %w", err)
@@ -278,5 +308,13 @@ func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
     if len(decoded.Choices) == 0 || strings.TrimSpace(decoded.Choices[0].Message.Content) == "" {
 		return "", false, errors.New("LLM response contains no content")
 	}
-	return decoded.Choices[0].Message.Content, false, nil
+	message:=decoded.Choices[0].Message
+    content,inlineReasoning,unfinished:=splitInlineReasoning(message.Content)
+    if unfinished {return "",false,errors.New("LLM reasoning block <think> was not closed before completion")}
+    reasoning:=message.ReasoningContent
+    if reasoning=="" {reasoning=message.Reasoning}
+    reasoning+=inlineReasoning
+    if reasoning!="" {emitProgress(ctx,Progress{Stage:"reasoning",Reasoning:reasoningTail(reasoning),ReasoningBytes:len(reasoning),Elapsed:time.Since(started)})}
+    if strings.TrimSpace(content)=="" {return "",false,errors.New("LLM response contains no answer content (only reasoning was received)")}
+    return content, false, nil
 }
