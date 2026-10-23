@@ -149,6 +149,21 @@ func (m *operationManager) fail(id string, err error) {
 	}, "operation.failed")
 }
 
+// failWithResult marks the operation failed while keeping the partial result
+// of the work done before the failure.
+func (m *operationManager) failWithResult(id string, err error, result any) {
+	now := time.Now().UTC()
+	m.update(id, func(op *Operation) {
+		op.Status = "failed"
+		op.Result = result
+		if err != nil {
+			op.Error = err.Error()
+			op.Message = err.Error()
+		}
+		op.FinishedAt = &now
+	}, "operation.failed")
+}
+
 func (m *operationManager) update(id string, mutate func(*Operation), eventType string) {
 	m.mu.Lock()
 	op, ok := m.items[id]

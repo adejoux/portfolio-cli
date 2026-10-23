@@ -325,7 +325,20 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		},
 	})
 	if err != nil {
-		s.operations.fail(operationID, err)
+		// Items synchronized before the failure changed local files: reload
+		// so clients see them, and keep the partial result on the operation.
+		result.ImportedMembers = importedMembers
+		result.MissingRemoteMembers = missingMembers
+		if reloaded, reloadErr := s.readModel.Load(ctx); reloadErr == nil {
+			if s.watcher != nil {
+				_ = s.watcher.markCurrent()
+			}
+			s.events.publish(Event{
+				Type: "portfolio.changed", Revision: reloaded.Revision,
+				Data: map[string]any{"source": "sync", "event": "sync.failed"},
+			})
+		}
+		s.operations.failWithResult(operationID, err, result)
 		return
 	}
 	result.ImportedMembers = importedMembers
@@ -355,7 +368,11 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		Type: "portfolio.changed", Revision: reloaded.Revision,
 		Data: map[string]any{"source": "sync", "event": "sync.completed"},
 	})
-	s.operations.complete(operationID, result, "Synchronization completed")
+	message := "Synchronization completed"
+	if result.Failed > 0 {
+		message = fmt.Sprintf("Synchronization completed with %d failed item(s)", result.Failed)
+	}
+	s.operations.complete(operationID, result, message)
 }
 
 func (s *Server) handleOperations(w http.ResponseWriter, _ *http.Request) {

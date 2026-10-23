@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -123,9 +124,20 @@ type ApplyResult struct {
 	Closed               int           `json:"closed"`
 	Skipped              int           `json:"skipped"`
 	Blocked              int           `json:"blocked"`
+	Failed               int           `json:"failed"`
 	ImportedMembers      int           `json:"importedMembers,omitempty"`
 	MissingRemoteMembers int           `json:"missingRemoteMembers,omitempty"`
 	BlockedItems         []BlockedItem `json:"blockedItems,omitempty"`
+	FailedItems          []FailedItem  `json:"failedItems,omitempty"`
+	// SyncedIDs lists the work items reconciled in this run, including those
+	// already up to date. When a run stops early, items in neither SyncedIDs,
+	// BlockedItems nor FailedItems were not reached.
+	SyncedIDs []string `json:"syncedIds,omitempty"`
+}
+
+func (r *ApplyResult) addFailure(failed FailedItem) {
+	r.Failed++
+	r.FailedItems = append(r.FailedItems, failed)
 }
 
 type BlockedItem struct {
@@ -294,7 +306,14 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 		remoteItem, ok := detailedRemote[ref.ID]
 		if !ok {
-			return milestoneResult, fmt.Errorf("detail read remote %s %s: GitLab work item %s was not returned", item.Kind, item.ID, ref.ID)
+			// Returned by the summary read but gone by the detail read: it was
+			// deleted or moved in between. Treat it like any missing item.
+			missingRemote[item.ID] = true
+			c := changes[item.ID]
+			c.Action = ActionBlocked
+			c.Fields = []string{"remote missing"}
+			changes[item.ID] = c
+			continue
 		}
 		remoteItems[item.ID] = remoteItem
 
@@ -330,7 +349,13 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 					action = ActionUpdate
 				}
 			default:
-				return milestoneResult, fmt.Errorf("conflict on %s %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", item.Kind, item.ID)
+				c := changes[item.ID]
+				c.Action = ActionBlocked
+				c.Fields = []string{"conflict"}
+				c.BlockedReason = "conflict: local and GitLab both changed since the last sync"
+				c.BlockedHint = "Choose which side wins for this item: GitLab (TUI: r, CLI: --conflict=remote) or local (TUI: l, CLI: --conflict=local)."
+				changes[item.ID] = c
+				continue
 			}
 		}
 		c := changes[item.ID]
@@ -389,9 +414,46 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 	}
 
+	// Resolve labels, assignees and statuses before writing anything, so an
+	// item that refers to GitLab metadata that does not exist is reported as
+	// blocked up front instead of failing halfway through the run.
+	resolved := map[string]resolvedItem{}
+	for _, item := range items {
+		if !opts.selected(item.ID) {
+			continue
+		}
+		if _, isBlocked := blocked[item.ID]; isBlocked {
+			continue
+		}
+		switch changes[item.ID].Action {
+		case ActionCreate, ActionUpdate, ActionClose:
+		default:
+			continue
+		}
+		refs, err := a.resolveItem(ctx, resolvers, index, remoteName, item, changes[item.ID].Action)
+		if err != nil {
+			var notFound *gitlabremote.NotFoundError
+			var target *targetError
+			switch {
+			case errors.As(err, &notFound):
+				blocked[item.ID] = BlockedItem{Reason: err.Error(), Hint: hintFor(err)}
+			case errors.As(err, &target):
+				blocked[item.ID] = BlockedItem{Reason: err.Error(), Hint: "Check the project's gitlab mapping (remote and path) or the remote's group_path."}
+			case ctx.Err() != nil:
+				return milestoneResult, ctx.Err()
+			case gitlabremote.IsUnauthorized(err):
+				return milestoneResult, fmt.Errorf("GitLab rejected the access token; check the remote's token_env: %w", err)
+			}
+			// Other errors (e.g. a transient GitLab failure) are retried when
+			// the item is applied, where they are recorded against it.
+			continue
+		}
+		resolved[item.ID] = refs
+	}
+
 	order, err := topologicalApplyOrder(items, opts)
 	if err != nil {
-		return ApplyResult{}, err
+		return milestoneResult, err
 	}
 
 	result := milestoneResult
@@ -401,114 +463,95 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			selectedCount++
 		}
 	}
-	processed := 0
-	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: 0, Total: selectedCount, Message: "Applying work item changes", Indeterminate: selectedCount == 0})
-	for _, item := range order {
-		if !opts.selected(item.ID) {
-			continue
-		}
-		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronizing %s %s", item.Kind, item.Title)})
-		processed++
-		if blockedItem, isBlocked := blocked[item.ID]; isBlocked {
-			blockedItem.ID = item.ID
-			blockedItem.Kind = item.Kind
-			blockedItem.Title = item.Title
-			result.BlockedItems = append(result.BlockedItems, blockedItem)
-			result.Blocked++
-			continue
-		}
-		change := changes[item.ID]
+
+	// applyOne applies a single work item change. Failures are returned to the
+	// loop below, which records them against the item and carries on, except
+	// for the fatal ones (credentials, local writes, cancellation).
+	applyOne := func(item *domain.WorkItem, change Change) error {
 		if change.Action == ActionNoop {
 			if remoteItem, ok := adoptBaseline[item.ID]; ok {
 				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
-					return result, fmt.Errorf("adopt baseline for %s %s: %w", item.Kind, item.ID, err)
+					return localWrite(fmt.Errorf("adopt baseline for %s %s: %w", item.Kind, item.ID, err))
 				}
 			} else if remoteItem, ok := remoteItems[item.ID]; ok {
 				// The remote updatedAt may have advanced for unmanaged data such as
 				// comments. Persist the verified remote half of the baseline and clear
 				// any pending incremental candidate.
 				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
-					return result, fmt.Errorf("refresh baseline for %s %s: %w", item.Kind, item.ID, err)
+					return localWrite(fmt.Errorf("refresh baseline for %s %s: %w", item.Kind, item.ID, err))
 				}
 			}
 			result.Skipped++
-			continue
+			return nil
 		}
 		if change.Action == ActionPull {
 			remoteItem := remoteItems[item.ID]
-			if err := pullWorkItem(item, remoteItem, remoteName, index, milestoneByRef); err != nil {
-				return result, fmt.Errorf("pull %s %s: %w", item.Kind, item.ID, err)
+			// Pull into a copy so a mapping error leaves the item untouched.
+			pulled := cloneWorkItem(item)
+			if err := pullWorkItem(pulled, remoteItem, remoteName, index, milestoneByRef); err != nil {
+				return &itemError{action: ActionPull, err: err, hint: "Import or map the GitLab parent or milestone locally, then sync again."}
 			}
-			if err := a.repo.Save(item); err != nil {
-				return result, err
+			if err := a.repo.Save(pulled); err != nil {
+				return localWrite(err)
 			}
+			*item = *pulled
 			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
-				return result, err
+				return localWrite(err)
 			}
 			result.Pulled++
-			continue
-		}
-
-		var project *domain.Project
-		if item.Kind == domain.KindIssue {
-			project = index.Project(item.Project)
-		}
-		target, err := ResolveTarget(a.cfg, remoteName, item, project)
-		if err != nil {
-			return result, err
+			return nil
 		}
 
 		parentID := ""
 		if item.Parent != "" {
 			parent := index.Item(item.Parent)
 			if parent == nil {
-				return result, fmt.Errorf("%s %s references unknown parent %q", item.Kind, item.ID, item.Parent)
+				return &blockedError{
+					reason: fmt.Sprintf("references unknown local parent %q", item.Parent),
+					hint:   "Choose an existing local parent or detach the stale parent reference.",
+				}
 			}
-			pref, ok := parent.Remotes[remoteName]
-			if !ok || pref.ID == "" {
-				return result, fmt.Errorf("parent %s has not been synchronized to %s", parent.ID, remoteName)
+			pref := parent.Remotes[remoteName]
+			if strings.TrimSpace(pref.ID) == "" {
+				return &blockedError{
+					reason: fmt.Sprintf("parent %s could not be synchronized to %s in this run", parent.ID, remoteName),
+					hint:   "Fix the parent's problem first; this item follows on the next sync.",
+				}
 			}
 			parentID = pref.ID
 		}
 
 		milestoneID, err := resolveMilestone(milestoneByRef, item.Milestone, remoteName)
 		if err != nil {
-			return result, fmt.Errorf("resolve milestone for %s %s: %w", item.Kind, item.ID, err)
+			return &blockedError{reason: err.Error(), hint: "Synchronize the milestone first or remove it from the item."}
 		}
 
-		labelIDs, err := resolvers.ResolveLabels(ctx, string(target.Scope), target.Path, item.Labels)
-		if err != nil {
-			return result, fmt.Errorf("resolve labels for %s %s: %w", item.Kind, item.ID, err)
-		}
-		assigneeIDs, err := resolvers.ResolveUsers(ctx, item.Assignees)
-		if err != nil {
-			return result, fmt.Errorf("resolve assignees for %s %s: %w", item.Kind, item.ID, err)
-		}
-		statusID := ""
-		if item.Kind == domain.KindIssue && strings.TrimSpace(item.Status) != "" {
-			statusID, err = resolvers.ResolveStatus(ctx, item.Status)
+		refs, ok := resolved[item.ID]
+		if !ok {
+			refs, err = a.resolveItem(ctx, resolvers, index, remoteName, item, change.Action)
 			if err != nil {
-				return result, fmt.Errorf("resolve status for %s %s: %w", item.Kind, item.ID, err)
+				var notFound *gitlabremote.NotFoundError
+				var target *targetError
+				if errors.As(err, &notFound) || errors.As(err, &target) {
+					return &blockedError{reason: err.Error(), hint: hintFor(err)}
+				}
+				return err
 			}
 		}
 
 		switch change.Action {
 		case ActionCreate:
-			typeID, err := resolvers.WorkItemTypeID(ctx, target.Path, item.Kind)
-			if err != nil {
-				return result, fmt.Errorf("resolve work item type for %s %s: %w", item.Kind, item.ID, err)
-			}
 			remoteItem, err := client.Create(ctx, gitlabremote.CreateInput{
-				NamespacePath: target.Path,
-				TypeID:        typeID,
+				NamespacePath: refs.target.Path,
+				TypeID:        refs.typeID,
 				Item:          item,
 				ParentID:      parentID,
-				LabelIDs:      labelIDs,
-				AssigneeIDs:   assigneeIDs,
+				LabelIDs:      refs.labelIDs,
+				AssigneeIDs:   refs.assigneeIDs,
 				MilestoneID:   milestoneID,
 			})
 			if err != nil {
-				return result, fmt.Errorf("create %s %s: %w", item.Kind, item.ID, err)
+				return fmt.Errorf("create %s %s: %w", item.Kind, item.ID, err)
 			}
 			if item.Remotes == nil {
 				item.Remotes = map[string]domain.RemoteRef{}
@@ -518,16 +561,17 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				// The item now exists in GitLab but the local file does not
 				// know it; a retry would create a duplicate. Name the remote
 				// item so it can be linked by hand.
-				return result, fmt.Errorf("created %s %s in GitLab as %s (id %s) but could not save the reference locally; link it manually before syncing again: %w",
-					item.Kind, item.ID, remoteReference(item.Kind, remoteItem.IID), remoteItem.ID, err)
+				return localWrite(fmt.Errorf("created %s %s in GitLab as %s (id %s) but could not save the reference locally; link it manually before syncing again: %w",
+					item.Kind, item.ID, remoteReference(item.Kind, remoteItem.IID), remoteItem.ID, err))
 			}
+			result.Created++
 			// GitLab status creation support differs across WorkItemCreateInput
 			// schemas. Let GitLab apply its lifecycle default during create and
 			// then patch an explicitly requested issue status with WorkItemUpdate.
 			postCreate := gitlabremote.UpdateInput{}
 			needsPostCreateUpdate := false
-			if item.Kind == domain.KindIssue && strings.TrimSpace(item.Status) != "" && strings.TrimSpace(statusID) != "" {
-				status := statusID
+			if item.Kind == domain.KindIssue && strings.TrimSpace(item.Status) != "" && strings.TrimSpace(refs.statusID) != "" {
+				status := refs.statusID
 				postCreate.StatusID = &status
 				needsPostCreateUpdate = true
 			}
@@ -536,23 +580,37 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				needsPostCreateUpdate = true
 			}
 			if needsPostCreateUpdate {
-				remoteItem, err = client.Update(ctx, remoteItem.ID, postCreate)
+				finalized, err := client.Update(ctx, remoteItem.ID, postCreate)
 				if err != nil {
-					return result, fmt.Errorf("finalize newly created %s %s: %w", item.Kind, item.ID, err)
+					// Record the baseline as GitLab has it now, so the next run
+					// sees a plain local change (state, status) to push rather
+					// than a conflict on an item without a baseline.
+					asCreated := cloneWorkItem(item)
+					asCreated.State = strings.ToLower(remoteItem.State)
+					asCreated.Status = remoteItem.Status
+					if saveErr := saveProgressWithRemote(a.store, remoteName, &snapshot, asCreated, remoteItem); saveErr != nil {
+						return localWrite(saveErr)
+					}
+					return &itemError{
+						action:    ActionCreate,
+						err:       fmt.Errorf("created %s %s in GitLab as %s, but setting its state or status failed: %w", item.Kind, item.ID, remoteReference(item.Kind, remoteItem.IID), err),
+						hint:      "The item exists in GitLab; the next sync applies its state and status again.",
+						retryable: true,
+					}
 				}
+				remoteItem = finalized
 			}
 			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
-				return result, err
+				return localWrite(err)
 			}
-			result.Created++
 
 		case ActionUpdate, ActionClose:
 			ref := item.Remotes[remoteName]
 			current, ok := remoteItems[item.ID]
 			if !ok {
-				return result, fmt.Errorf("remote work item %s was not prefetched for %s %s", ref.ID, item.Kind, item.ID)
+				return fmt.Errorf("remote work item %s was not prefetched for %s %s", ref.ID, item.Kind, item.ID)
 			}
-			add, remove := labelDiff(current.LabelIDs, labelIDs)
+			add, remove := labelDiff(current.LabelIDs, refs.labelIDs)
 			stateEvent := ""
 			if item.State == "closed" && !strings.EqualFold(current.State, "closed") {
 				stateEvent = "CLOSE"
@@ -582,10 +640,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				update.ParentID = &parent
 			}
 
-			setAssignees := !sameStringsFold(item.Assignees, current.Assignees)
-			if setAssignees {
+			if !sameStringsFold(item.Assignees, current.Assignees) {
 				update.SetAssignees = true
-				update.AssigneeIDs = assigneeIDs
+				update.AssigneeIDs = refs.assigneeIDs
 			}
 
 			currentMilestone := strings.TrimSpace(current.MilestoneID)
@@ -596,7 +653,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 
 			if item.Kind == domain.KindIssue && !strings.EqualFold(strings.TrimSpace(item.Status), strings.TrimSpace(current.Status)) {
-				status := statusID
+				status := refs.statusID
 				update.StatusID = &status
 			}
 			if !sameWeight(item.Weight, current.Weight) {
@@ -606,7 +663,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 			remoteItem, err := client.Update(ctx, ref.ID, update)
 			if err != nil {
-				return result, fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
+				return fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
 			}
 			updatedRef := ref
 			if remoteItem.IID != "" {
@@ -615,16 +672,58 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			item.Remotes[remoteName] = updatedRef
 			if err := a.repo.Save(item); err != nil {
-				return result, err
+				return localWrite(err)
 			}
 			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
-				return result, err
+				return localWrite(err)
 			}
 			if change.Action == ActionClose {
 				result.Closed++
 			} else {
 				result.Updated++
 			}
+		}
+		return nil
+	}
+
+	tracker := &failureTracker{}
+	processed := 0
+	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: 0, Total: selectedCount, Message: "Applying work item changes", Indeterminate: selectedCount == 0})
+	for _, item := range order {
+		if !opts.selected(item.ID) {
+			continue
+		}
+		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronizing %s %s", item.Kind, item.Title)})
+		processed++
+		if blockedItem, isBlocked := blocked[item.ID]; isBlocked {
+			blockedItem.ID = item.ID
+			blockedItem.Kind = item.Kind
+			blockedItem.Title = item.Title
+			result.BlockedItems = append(result.BlockedItems, blockedItem)
+			result.Blocked++
+			continue
+		}
+		change := changes[item.ID]
+		err := applyOne(item, change)
+		if err == nil {
+			tracker.success()
+			result.SyncedIDs = append(result.SyncedIDs, item.ID)
+			continue
+		}
+		var blockedErr *blockedError
+		if errors.As(err, &blockedErr) {
+			result.BlockedItems = append(result.BlockedItems, BlockedItem{
+				ID: item.ID, Kind: item.Kind, Title: item.Title, Reason: blockedErr.reason, Hint: blockedErr.hint,
+			})
+			result.Blocked++
+			continue
+		}
+		record, fatal := tracker.classify(ctx, err)
+		if record {
+			result.addFailure(newFailedItem(item.ID, item.Kind, item.Title, change.Action, err))
+		}
+		if fatal != nil {
+			return result, fatal
 		}
 	}
 	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: selectedCount, Total: selectedCount, Message: "Work items synchronized"})
@@ -633,7 +732,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if plan.HasChanges() {
 		snapshot.RefreshedAt = time.Now().UTC()
 		if err := a.store.Save(snapshot); err != nil {
-			return result, err
+			return result, localWrite(err)
 		}
 	}
 	opts.reportProgress(ProgressEvent{Phase: ProgressFinalize, PhaseIndex: 6, Current: 1, Total: 1, Message: "Synchronization completed"})

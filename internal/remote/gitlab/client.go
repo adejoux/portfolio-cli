@@ -150,7 +150,7 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("gitlab graphql: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
+		return fmt.Errorf("gitlab graphql: %w", &APIError{StatusCode: resp.StatusCode, Message: errorDetail(raw)})
 	}
 	var env gqlEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -161,7 +161,7 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 		for _, e := range env.Errors {
 			msgs = append(msgs, e.Message)
 		}
-		return fmt.Errorf("gitlab graphql: %s", strings.Join(msgs, "; "))
+		return fmt.Errorf("gitlab graphql: %w", &APIError{StatusCode: resp.StatusCode, GraphQL: true, Message: strings.Join(msgs, "; ")})
 	}
 	if out != nil && len(env.Data) > 0 {
 		if err := json.Unmarshal(env.Data, out); err != nil {
@@ -348,7 +348,7 @@ func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind 
 		return "", err
 	}
 	if data.Namespace == nil {
-		return "", fmt.Errorf("gitlab namespace %q not found", namespacePath)
+		return "", &NotFoundError{Kind: "namespace", Name: namespacePath}
 	}
 	want := "Issue"
 	if kind == domain.KindEpic {
@@ -359,7 +359,7 @@ func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind 
 			return n.ID, nil
 		}
 	}
-	return "", fmt.Errorf("work item type %q is not available in namespace %q", want, namespacePath)
+	return "", &NotFoundError{Kind: "work item type", Name: want, Scope: fmt.Sprintf("namespace %q", namespacePath)}
 }
 
 func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
@@ -818,7 +818,7 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (WorkItem, error) {
 		return WorkItem{}, err
 	}
 	if len(data.WorkItemCreate.Errors) > 0 {
-		return WorkItem{}, fmt.Errorf("create work item: %s", strings.Join(data.WorkItemCreate.Errors, "; "))
+		return WorkItem{}, &MutationError{Operation: "create work item", Messages: data.WorkItemCreate.Errors}
 	}
 	if data.WorkItemCreate.WorkItem == nil {
 		return WorkItem{}, fmt.Errorf("create work item: GitLab returned no work item")
@@ -939,7 +939,7 @@ func (c *Client) Update(ctx context.Context, remoteID string, in UpdateInput) (W
 		return WorkItem{}, err
 	}
 	if len(data.WorkItemUpdate.Errors) > 0 {
-		return WorkItem{}, fmt.Errorf("update work item: %s", strings.Join(data.WorkItemUpdate.Errors, "; "))
+		return WorkItem{}, &MutationError{Operation: "update work item", Messages: data.WorkItemUpdate.Errors}
 	}
 	if data.WorkItemUpdate.WorkItem == nil {
 		return WorkItem{}, fmt.Errorf("update work item: GitLab returned no work item")
@@ -980,7 +980,7 @@ func (c *Client) ResolveStatus(ctx context.Context, name string) (string, error)
 			return status.ID, nil
 		}
 	}
-	return "", fmt.Errorf("GitLab work item status %q is not available", name)
+	return "", &NotFoundError{Kind: "work item status", Name: name}
 }
 
 const lookupUsersBatchSize = 100
@@ -1076,7 +1076,7 @@ func (c *Client) resolveUser(ctx context.Context, username string) (string, erro
 			return fmt.Sprint(u.ID), nil
 		}
 	}
-	return "", fmt.Errorf("gitlab user %q not found", username)
+	return "", &NotFoundError{Kind: "user", Name: username}
 }
 
 func (c *Client) ResolveLabels(ctx context.Context, targetScope, targetPath string, names []string) ([]string, error) {
@@ -1096,45 +1096,61 @@ func (c *Client) resolveLabel(ctx context.Context, targetScope, targetPath, name
 	if targetScope == "group" {
 		apiScope = "groups"
 	}
-	path := fmt.Sprintf("/api/v4/%s/%s/labels?search=%s", apiScope, url.PathEscape(targetPath), url.QueryEscape(name))
-	var labels []struct {
-		ID    int    `json:"id"`
-		Name  string `json:"name"`
-		Title string `json:"title"`
-	}
-	if err := c.restJSON(ctx, http.MethodGet, path, nil, &labels); err != nil {
-		return "", err
-	}
-	for _, l := range labels {
-		n := l.Name
-		if n == "" {
-			n = l.Title
+	// search matches substrings, so a short label such as "api" can sit past
+	// the first page among "api-gateway", "public-api" and so on.
+	base := fmt.Sprintf("/api/v4/%s/%s/labels?search=%s&per_page=100", apiScope, url.PathEscape(targetPath), url.QueryEscape(name))
+	for page, pages := 1, 0; page > 0 && pages < maxLabelSearchPages; pages++ {
+		var labels []struct {
+			ID    int    `json:"id"`
+			Name  string `json:"name"`
+			Title string `json:"title"`
 		}
-		if n == name {
-			prefix := "ProjectLabel"
-			if targetScope == "group" {
-				prefix = "GroupLabel"
+		header, err := c.restJSONWithHeader(ctx, http.MethodGet, base+"&page="+strconv.Itoa(page), nil, &labels)
+		if err != nil {
+			return "", err
+		}
+		for _, l := range labels {
+			n := l.Name
+			if n == "" {
+				n = l.Title
 			}
-			return fmt.Sprintf("gid://gitlab/%s/%d", prefix, l.ID), nil
+			if n == name {
+				prefix := "ProjectLabel"
+				if targetScope == "group" {
+					prefix = "GroupLabel"
+				}
+				return fmt.Sprintf("gid://gitlab/%s/%d", prefix, l.ID), nil
+			}
 		}
+		page, _ = strconv.Atoi(strings.TrimSpace(header.Get("X-Next-Page")))
 	}
-	return "", fmt.Errorf("gitlab label %q not found in %s %q", name, targetScope, targetPath)
+	return "", &NotFoundError{Kind: "label", Name: name, Scope: fmt.Sprintf("%s %q", targetScope, targetPath)}
 }
 
+// maxLabelSearchPages bounds the label search to 1,000 candidates.
+const maxLabelSearchPages = 10
+
 func (c *Client) restJSON(ctx context.Context, method, path string, body any, out any) error {
+	_, err := c.restJSONWithHeader(ctx, method, path, body, out)
+	return err
+}
+
+// restJSONWithHeader is restJSON that also returns the response headers, for
+// endpoints paginated with X-Next-Page.
+func (c *Client) restJSONWithHeader(ctx context.Context, method, path string, body any, out any) (http.Header, error) {
 	var r io.Reader
 	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		payload = b
 		r = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("PRIVATE-TOKEN", c.token)
 	if body != nil {
@@ -1142,20 +1158,22 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 	}
 	resp, err := c.do(req, payload, "rest")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("gitlab REST: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
+		return nil, fmt.Errorf("gitlab REST: %w", &APIError{StatusCode: resp.StatusCode, Message: errorDetail(raw)})
 	}
 	if out != nil {
-		return json.Unmarshal(raw, out)
+		if err := json.Unmarshal(raw, out); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return resp.Header, nil
 }
 
 type RecentIssue struct {
@@ -1267,7 +1285,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 		return RecentIssuePage{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RecentIssuePage{}, fmt.Errorf("gitlab REST group issues: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
+		return RecentIssuePage{}, fmt.Errorf("gitlab REST group issues: %w", &APIError{StatusCode: resp.StatusCode, Message: errorDetail(raw)})
 	}
 
 	var batch []restIssue
@@ -1672,7 +1690,7 @@ func (c *Client) RepositoryFile(ctx context.Context, projectPath, filePath, ref 
 		return nil, "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("gitlab repository file: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
+		return nil, "", fmt.Errorf("gitlab repository file: %w", &APIError{StatusCode: resp.StatusCode, Message: errorDetail(raw)})
 	}
 	revision := strings.TrimSpace(resp.Header.Get("X-Gitlab-Last-Commit-Id"))
 	if revision == "" {
@@ -1750,7 +1768,7 @@ func (c *Client) ListGroupProjectsPage(ctx context.Context, groupPath string, li
 		return ProjectPage{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ProjectPage{}, fmt.Errorf("gitlab REST group projects: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
+		return ProjectPage{}, fmt.Errorf("gitlab REST group projects: %w", &APIError{StatusCode: resp.StatusCode, Message: errorDetail(raw)})
 	}
 	var batch []Project
 	if err := json.Unmarshal(raw, &batch); err != nil {
@@ -1861,7 +1879,7 @@ func (c *Client) ListGroupMilestonesPage(ctx context.Context, groupPath string, 
 		return MilestonePage{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return MilestonePage{}, fmt.Errorf("gitlab REST group milestones: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
+		return MilestonePage{}, fmt.Errorf("gitlab REST group milestones: %w", &APIError{StatusCode: resp.StatusCode, Message: errorDetail(raw)})
 	}
 	var batch []Milestone
 	if err := json.Unmarshal(raw, &batch); err != nil {

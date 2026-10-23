@@ -3419,6 +3419,22 @@
                   {/each}
                 </div>
               {/if}
+              {#if activeOperation.result.failedItems?.length}
+                <div class="sync-section-title">Failed items <span>{activeOperation.result.failedItems.length}</span></div>
+                <div class="sync-list">
+                  {#each activeOperation.result.failedItems as item}
+                    <div class="sync-change blocked">
+                      <span class="sync-symbol">✕</span>
+                      <div class="sync-change-main">
+                        <b>{item.title || item.id}</b>
+                        <small>{item.action} · {item.kind} · {item.id}{item.retryable ? ' · temporary, sync again' : ''}</small>
+                        <div class="sync-blocked-reason"><b>Error:</b> {item.error}</div>
+                        {#if item.hint}<div class="sync-blocked-hint"><b>How to fix:</b> {item.hint}</div>{/if}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
               <pre class="operation-result">{JSON.stringify(activeOperation.result, null, 2)}</pre>
             {/if}
           {/if}
