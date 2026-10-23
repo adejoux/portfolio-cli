@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/authoring"
+	"github.com/adejoux/portfolio-cli/internal/authoring"
 )
 
 func (s *Server) handleLLMStatus(w http.ResponseWriter, _ *http.Request) {

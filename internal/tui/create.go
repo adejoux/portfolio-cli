@@ -11,14 +11,14 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/portfolio-cli/internal/authoring"
-	"github.com/example/portfolio-cli/internal/completion"
-	"github.com/example/portfolio-cli/internal/domain"
- "github.com/example/portfolio-cli/internal/llm"
-	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	"github.com/example/portfolio-cli/internal/service"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/authoring"
+	"github.com/adejoux/portfolio-cli/internal/completion"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
+	"github.com/adejoux/portfolio-cli/internal/llm"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 type createFieldKind int
@@ -90,19 +90,19 @@ type llmAssistantState struct {
 	ContextMetadata []authoring.ContextMetadata
 	Warnings        []string
 	ContextProject  string
-	Evidence string
- Started time.Time
- Stage string
- Generated string
- Bytes int
- Reasoning string
- ReasoningBytes int
- ShowReasoning bool
- Cancel context.CancelFunc
- Events chan tea.Msg
+	Evidence        string
+	Started         time.Time
+	Stage           string
+	Generated       string
+	Bytes           int
+	Reasoning       string
+	ReasoningBytes  int
+	ShowReasoning   bool
+	Cancel          context.CancelFunc
+	Events          chan tea.Msg
 }
 
-type llmProgressMsg struct { progress llm.Progress }
+type llmProgressMsg struct{ progress llm.Progress }
 type llmCancelledMsg struct{}
 type llmDraftMsg struct {
 	proposal authoring.Proposal
@@ -948,35 +948,38 @@ func (f *createForm) valueFor(field createField) string {
 	return field.Input.Value()
 }
 
-
 // startEpicSynthesis enters the existing proposal review flow; no changes are saved.
 func (m Model) startEpicSynthesis() (tea.Model, tea.Cmd) {
- f:=m.createForm
- if f==nil || !f.Editing || f.Kind!=domain.KindEpic {return m,nil}
-		if !m.llmStatus.Available {
-			m.status = "Writing assistant unavailable"
-			return m, nil
+	f := m.createForm
+	if f == nil || !f.Editing || f.Kind != domain.KindEpic {
+		return m, nil
+	}
+	if !m.llmStatus.Available {
+		m.status = "Writing assistant unavailable"
+		return m, nil
+	}
+	if strings.TrimSpace(f.Description) != "" {
+		m.status = "Epic already has a description; synthesis skipped"
+		return m, nil
+	}
+	evidence, count, projects := m.epicEvidence(f.OriginalID)
+	if count == 0 {
+		m.status = "No linked issues found for epic synthesis"
+		return m, nil
+	}
+	for i := range f.Fields {
+		if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion {
+			f.Fields[i].Input.Blur()
 		}
-		if strings.TrimSpace(f.Description)!="" {
-			m.status = "Epic already has a description; synthesis skipped"
-			return m, nil
-		}
-		evidence, count, projects := m.epicEvidence(f.OriginalID)
-		if count == 0 {
-			m.status = "No linked issues found for epic synthesis"
-			return m, nil
-		}
-		for i := range f.Fields {
-			if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion { f.Fields[i].Input.Blur() }
-		}
-		prompt := textinput.New()
-		prompt.Prompt = ""
-		prompt.Placeholder = "Optional synthesis instructions"
-		prompt.CharLimit = 0
-		prompt.SetWidth(60)
-		f.Assistant = &llmAssistantState{Prompt:prompt, Evidence:evidence, UseContext:false}
-		m.status = fmt.Sprintf("Synthesizing from %d issues across %d projects",count,projects)
-		return m, f.Assistant.Prompt.Focus()
+	}
+	prompt := textinput.New()
+	prompt.Prompt = ""
+	prompt.Placeholder = "Optional synthesis instructions"
+	prompt.CharLimit = 0
+	prompt.SetWidth(60)
+	f.Assistant = &llmAssistantState{Prompt: prompt, Evidence: evidence, UseContext: false}
+	m.status = fmt.Sprintf("Synthesizing from %d issues across %d projects", count, projects)
+	return m, f.Assistant.Prompt.Focus()
 }
 
 func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1103,28 +1106,36 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	a := f.Assistant
 	switch msg.String() {
-    case "ctrl+r":
-        a.ShowReasoning = !a.ShowReasoning
-        return m,nil
+	case "ctrl+r":
+		a.ShowReasoning = !a.ShowReasoning
+		return m, nil
 	case "ctrl+p":
-		if a.Proposal == nil && !a.Busy { a.ContextProject = m.nextAuthoringProject(a.ContextProject) }
+		if a.Proposal == nil && !a.Busy {
+			a.ContextProject = m.nextAuthoringProject(a.ContextProject)
+		}
 		return m, nil
 	case "ctrl+t":
-		if a.Proposal == nil && !a.Busy { a.UseContext = !a.UseContext }
+		if a.Proposal == nil && !a.Busy {
+			a.UseContext = !a.UseContext
+		}
 		return m, nil
 	case "ctrl+v":
-		if a.Proposal == nil && !a.Busy { a.Busy = true; m.status = "Loading AGENTS.md context…"; return m, m.llmContextCmd(a.ContextProject) }
+		if a.Proposal == nil && !a.Busy {
+			a.Busy = true
+			m.status = "Loading AGENTS.md context…"
+			return m, m.llmContextCmd(a.ContextProject)
+		}
 		return m, nil
 	case "esc":
-        if a.Busy && a.Cancel != nil {
-            a.Cancel()
-            a.Cancel = nil
-            a.Busy = false
-            a.Events = nil
-            m.busy = false
-            m.status = "LLM generation cancelled"
-            return m, nil
-        }
+		if a.Busy && a.Cancel != nil {
+			a.Cancel()
+			a.Cancel = nil
+			a.Busy = false
+			a.Events = nil
+			m.busy = false
+			m.status = "LLM generation cancelled"
+			return m, nil
+		}
 		if a.ShowContext {
 			a.ShowContext = false
 			return m, nil
@@ -1169,18 +1180,18 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		a.Busy, a.Error, m.busy = true, "", true
-        ctx,cancel:=context.WithCancel(context.Background())
-        a.Cancel=cancel
-        a.Events=make(chan tea.Msg,128)
-        a.Started=time.Now()
-        a.Stage="preparing"
-        a.Generated=""
-        a.Bytes=0
-        a.Reasoning=""
-        a.ReasoningBytes=0
-        a.ShowReasoning=true
+		ctx, cancel := context.WithCancel(context.Background())
+		a.Cancel = cancel
+		a.Events = make(chan tea.Msg, 128)
+		a.Started = time.Now()
+		a.Stage = "preparing"
+		a.Generated = ""
+		a.Bytes = 0
+		a.Reasoning = ""
+		a.ReasoningBytes = 0
+		a.ShowReasoning = true
 		m.status = "Drafting with writing assistant…"
-        return m, tea.Batch(m.llmDraftCmd(*f,llmModes[a.Mode],ctx,a.Events),waitLLMEvent(a.Events))
+		return m, tea.Batch(m.llmDraftCmd(*f, llmModes[a.Mode], ctx, a.Events), waitLLMEvent(a.Events))
 	}
 	if a.Proposal == nil && !a.Busy {
 		var cmd tea.Cmd
@@ -1191,36 +1202,43 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func waitLLMEvent(events <-chan tea.Msg) tea.Cmd {
- return func() tea.Msg {
-  msg,ok:=<-events
-  if !ok { return llmCancelledMsg{} }
-  return msg
- }
+	return func() tea.Msg {
+		msg, ok := <-events
+		if !ok {
+			return llmCancelledMsg{}
+		}
+		return msg
+	}
 }
 
 func (m Model) llmDraftCmd(form createForm, mode authoring.Mode, ctx context.Context, events chan tea.Msg) tea.Cmd {
- return func() tea.Msg {
-  if form.Assistant.Evidence!="" {mode=authoring.ModeSynthesize}
-  useContext:=form.Assistant.UseContext
-  report:=func(p llm.Progress) {
-   select {case events<-llmProgressMsg{progress:p}:default:}
-  }
-  ctx=llm.WithProgress(ctx,report)
-  result,err:=m.authoring.DraftResult(ctx,authoring.Request{
-   Mode:mode,Kind:form.Kind,Instruction:form.Assistant.Prompt.Value(),Evidence:form.Assistant.Evidence,
-   Title:form.fieldValue("title"),Description:form.Description,
-   Project:form.fieldValue("project"),Parent:form.fieldValue("parent"),
-   Milestone:form.fieldValue("milestone"),Template:form.fieldValue("template"),
-   Labels:splitCSV(form.fieldValue("labels")),AllowedLabels:m.localLabelCandidates(),
-   UseAgentsContext:&useContext,ContextProject:form.Assistant.ContextProject,
-  })
-  select {
-  case events<-llmDraftMsg{proposal:result.Proposal,context:result.Context,warnings:result.Warnings,err:err}:
-  case <-ctx.Done():
-  }
-  close(events)
-  return llmCancelledMsg{}
- }
+	return func() tea.Msg {
+		if form.Assistant.Evidence != "" {
+			mode = authoring.ModeSynthesize
+		}
+		useContext := form.Assistant.UseContext
+		report := func(p llm.Progress) {
+			select {
+			case events <- llmProgressMsg{progress: p}:
+			default:
+			}
+		}
+		ctx = llm.WithProgress(ctx, report)
+		result, err := m.authoring.DraftResult(ctx, authoring.Request{
+			Mode: mode, Kind: form.Kind, Instruction: form.Assistant.Prompt.Value(), Evidence: form.Assistant.Evidence,
+			Title: form.fieldValue("title"), Description: form.Description,
+			Project: form.fieldValue("project"), Parent: form.fieldValue("parent"),
+			Milestone: form.fieldValue("milestone"), Template: form.fieldValue("template"),
+			Labels: splitCSV(form.fieldValue("labels")), AllowedLabels: m.localLabelCandidates(),
+			UseAgentsContext: &useContext, ContextProject: form.Assistant.ContextProject,
+		})
+		select {
+		case events <- llmDraftMsg{proposal: result.Proposal, context: result.Context, warnings: result.Warnings, err: err}:
+		case <-ctx.Done():
+		}
+		close(events)
+		return llmCancelledMsg{}
+	}
 }
 
 func (m Model) nextAuthoringProject(current string) string {
@@ -1826,8 +1844,8 @@ func (m Model) renderCreateForm(width, height int) string {
 			}()+
 			m.styles.FooterKey.Render("esc")+" cancel",
 	)
-	if f.Editing && f.Kind == domain.KindEpic && strings.TrimSpace(f.Description)=="" {
-		lines=append(lines,m.styles.Muted.Render("Ctrl+Y synthesize description from linked issues and projects"))
+	if f.Editing && f.Kind == domain.KindEpic && strings.TrimSpace(f.Description) == "" {
+		lines = append(lines, m.styles.Muted.Render("Ctrl+Y synthesize description from linked issues and projects"))
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -1835,23 +1853,31 @@ func (m Model) renderCreateForm(width, height int) string {
 // llmTailPreview wraps and displays the latest text, not the first lines,
 // so reasoning remains useful while the model is still thinking.
 func llmTailPreview(value string, width, maxRows int) string {
- if width<=0 || maxRows<=0 {return ""}
- rows:=make([]string,0,32)
- for _,line:=range strings.Split(value,"\n") {
-  current:=make([]rune,0,width)
-  for _,r:=range line {
-   if r=='\t' {r=' '}
-   if r<32 || r==127 {continue}
-   current=append(current,r)
-   if len(current)==width {
-    rows=append(rows,string(current))
-    current=current[:0]
-   }
-  }
-  rows=append(rows,string(current))
- }
- if len(rows)>maxRows {rows=rows[len(rows)-maxRows:]}
- return strings.Join(rows,"\n")
+	if width <= 0 || maxRows <= 0 {
+		return ""
+	}
+	rows := make([]string, 0, 32)
+	for _, line := range strings.Split(value, "\n") {
+		current := make([]rune, 0, width)
+		for _, r := range line {
+			if r == '\t' {
+				r = ' '
+			}
+			if r < 32 || r == 127 {
+				continue
+			}
+			current = append(current, r)
+			if len(current) == width {
+				rows = append(rows, string(current))
+				current = current[:0]
+			}
+		}
+		rows = append(rows, string(current))
+	}
+	if len(rows) > maxRows {
+		rows = rows[len(rows)-maxRows:]
+	}
+	return strings.Join(rows, "\n")
 }
 
 func (m Model) renderLLMAssistant(width, height int) string {
@@ -1877,7 +1903,9 @@ func (m Model) renderLLMAssistant(width, height int) string {
 		return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 	}
 	if a.Proposal == nil {
-		if a.Evidence != "" { lines=append(lines, m.styles.Muted.Render("Epic synthesis: local issues and projects; title and labels preserved.")) }
+		if a.Evidence != "" {
+			lines = append(lines, m.styles.Muted.Render("Epic synthesis: local issues and projects; title and labels preserved."))
+		}
 		a.Prompt.SetWidth(max(20, contentW-14))
 		lines = append(lines,
 			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
@@ -1886,34 +1914,42 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			"Prompt  "+a.Prompt.View(), "",
 		)
 		if a.Busy {
-            elapsed:=time.Since(a.Started).Round(time.Second)
-            lines=append(lines,fmt.Sprintf("LLM: %s · %s · %d answer bytes · %d reasoning bytes",a.Stage,elapsed,a.Bytes,a.ReasoningBytes))
-        }
-        if a.ReasoningBytes>0 {
-            action:="show"
-            if a.ShowReasoning {action="hide"}
-            lines=append(lines,"",m.styles.Muted.Render(fmt.Sprintf("Model reasoning (%d bytes)  [Ctrl+R %s]",a.ReasoningBytes,action)))
-            if a.ShowReasoning {lines=append(lines,llmTailPreview(a.Reasoning,contentW,max(2,min(7,height/4))))}
-        } else if a.Busy {
-            lines=append(lines,m.styles.Muted.Render("No reasoning received from server yet  [Ctrl+R toggle]"))
-        }
-        if a.Generated!="" {
-            lines=append(lines,"",m.styles.Title.Render("Answer"),llmTailPreview(a.Generated,contentW,max(2,min(6,height/5))))
-        }
-        if a.Busy {
-            lines=append(lines,"",m.styles.FooterKey.Render("esc")+" cancel generation")
-        } else {
-            lines=append(lines,"",m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
-        }
+			elapsed := time.Since(a.Started).Round(time.Second)
+			lines = append(lines, fmt.Sprintf("LLM: %s · %s · %d answer bytes · %d reasoning bytes", a.Stage, elapsed, a.Bytes, a.ReasoningBytes))
+		}
+		if a.ReasoningBytes > 0 {
+			action := "show"
+			if a.ShowReasoning {
+				action = "hide"
+			}
+			lines = append(lines, "", m.styles.Muted.Render(fmt.Sprintf("Model reasoning (%d bytes)  [Ctrl+R %s]", a.ReasoningBytes, action)))
+			if a.ShowReasoning {
+				lines = append(lines, llmTailPreview(a.Reasoning, contentW, max(2, min(7, height/4))))
+			}
+		} else if a.Busy {
+			lines = append(lines, m.styles.Muted.Render("No reasoning received from server yet  [Ctrl+R toggle]"))
+		}
+		if a.Generated != "" {
+			lines = append(lines, "", m.styles.Title.Render("Answer"), llmTailPreview(a.Generated, contentW, max(2, min(6, height/5))))
+		}
+		if a.Busy {
+			lines = append(lines, "", m.styles.FooterKey.Render("esc")+" cancel generation")
+		} else {
+			lines = append(lines, "", m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
+		}
 	} else {
 		p := a.Proposal
-        if a.ReasoningBytes>0 {
-            action:="show"
-            if a.ShowReasoning {action="hide"}
-            lines=append(lines,m.styles.Muted.Render(fmt.Sprintf("Model reasoning (%d bytes)  [Ctrl+R %s]",a.ReasoningBytes,action)))
-            if a.ShowReasoning {lines=append(lines,llmTailPreview(a.Reasoning,contentW,max(2,min(5,height/5))))}
-            lines=append(lines,"")
-        }
+		if a.ReasoningBytes > 0 {
+			action := "show"
+			if a.ShowReasoning {
+				action = "hide"
+			}
+			lines = append(lines, m.styles.Muted.Render(fmt.Sprintf("Model reasoning (%d bytes)  [Ctrl+R %s]", a.ReasoningBytes, action)))
+			if a.ShowReasoning {
+				lines = append(lines, llmTailPreview(a.Reasoning, contentW, max(2, min(5, height/5))))
+			}
+			lines = append(lines, "")
+		}
 		lines = append(lines, m.styles.Title.Render(p.Title), "", cropLinesFrom(p.Description, 0, max(4, height-11)))
 		if len(p.Labels) > 0 {
 			lines = append(lines, "", m.styles.Muted.Render("Labels: "+strings.Join(p.Labels, ", ")))

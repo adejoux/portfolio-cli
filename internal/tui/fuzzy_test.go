@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestFuzzyScoreRewardsConsecutiveCharacters(t *testing.T) {

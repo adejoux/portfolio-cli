@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 type CollectionKind string

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 func TestImportIssueRecursivelyImportsIssueParent(t *testing.T) {
@@ -92,7 +92,7 @@ func gitLabImportItem(id, iid, title, namespace, parentID string) map[string]any
 	}
 	return map[string]any{
 		"id": id, "iid": iid, "title": title, "state": "OPEN",
-		"namespace": map[string]any{"fullPath": namespace},
+		"namespace":    map[string]any{"fullPath": namespace},
 		"workItemType": map[string]any{"name": "Issue"},
 		"widgets":      widgets,
 	}

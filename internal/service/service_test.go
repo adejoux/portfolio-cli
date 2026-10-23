@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	tpl "github.com/example/portfolio-cli/internal/template"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	tpl "github.com/adejoux/portfolio-cli/internal/template"
 )
 
 func TestCreateEpicUsesDefaultTemplate(t *testing.T) {

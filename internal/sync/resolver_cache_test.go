@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 type countingResolver struct {

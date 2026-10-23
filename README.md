@@ -10,6 +10,16 @@ go test ./...
 make build
 ```
 
+Before opening a pull request, run `make lint` (gofmt, go vet, staticcheck)
+and, after changing `web/`, `make web-build` and commit
+`internal/server/static`. CI checks both.
+
+Or install the binary directly:
+
+```bash
+go install github.com/adejoux/portfolio-cli/cmd/portfolio@latest
+```
+
 ## Create an issue from an editable template
 
 ```bash

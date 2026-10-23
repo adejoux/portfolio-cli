@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/service"
 )
 
 // portfolioWatcher tracks the last observed filesystem fingerprint. It is shared

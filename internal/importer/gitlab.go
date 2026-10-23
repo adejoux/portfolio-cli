@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	"github.com/example/portfolio-cli/internal/service"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 // GitLabOptions controls a targeted import from a configured GitLab remote.

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/fsutil"
-	"github.com/example/portfolio-cli/internal/markdown"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/fsutil"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 type ContextMetadata struct {
@@ -245,7 +245,7 @@ func (r *ContextResolver) loadCache(project string) (ContextDocument, error) {
 
 func safeJoin(root, relative string) (string, error) {
 	if !safeRepositoryPath(relative) {
-		return "", fmt.Errorf("path must be relative and must not contain ..")
+		return "", errors.New("path must be relative and must not contain .. components")
 	}
 	return filepath.Join(root, filepath.FromSlash(relative)), nil
 }

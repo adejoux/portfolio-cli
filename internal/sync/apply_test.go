@@ -3,7 +3,7 @@ package sync
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestTopologicalOrderParentBeforeChildAcrossKinds(t *testing.T) {
@@ -72,7 +72,7 @@ func TestApplyOptionsSourceForUsesPerItemOverride(t *testing.T) {
 	opts := ApplyOptions{
 		Source: SourceAuto,
 		SourceOverrides: map[string]SyncSource{
-			"iss_local": SourceLocal,
+			"iss_local":  SourceLocal,
 			"iss_remote": SourceGitLab,
 		},
 	}

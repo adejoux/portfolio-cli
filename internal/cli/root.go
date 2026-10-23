@@ -13,20 +13,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/doctor"
-	"github.com/example/portfolio-cli/internal/domain"
-	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	"github.com/example/portfolio-cli/internal/markdown"
-	"github.com/example/portfolio-cli/internal/portfolio"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	rendermarkdown "github.com/example/portfolio-cli/internal/render/markdown"
-	portfoliosearch "github.com/example/portfolio-cli/internal/search"
-	portfolioserver "github.com/example/portfolio-cli/internal/server"
-	"github.com/example/portfolio-cli/internal/service"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
-	"github.com/example/portfolio-cli/internal/template"
-	portfoliotui "github.com/example/portfolio-cli/internal/tui"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/doctor"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	"github.com/adejoux/portfolio-cli/internal/portfolio"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	rendermarkdown "github.com/adejoux/portfolio-cli/internal/render/markdown"
+	portfoliosearch "github.com/adejoux/portfolio-cli/internal/search"
+	portfolioserver "github.com/adejoux/portfolio-cli/internal/server"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/template"
+	portfoliotui "github.com/adejoux/portfolio-cli/internal/tui"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -1942,7 +1942,7 @@ func newMilestoneStateCmd(action string) *cobra.Command {
 		if err := repo.Save(m); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\n", strings.Title(action), m.Title)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\n", capitalize(action), m.Title)
 		return nil
 	}}
 }

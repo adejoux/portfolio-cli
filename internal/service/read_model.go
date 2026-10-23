@@ -7,12 +7,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	portfoliosearch "github.com/example/portfolio-cli/internal/search"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	portfoliosearch "github.com/adejoux/portfolio-cli/internal/search"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 // Snapshot is an immutable point-in-time view of the local Markdown portfolio.

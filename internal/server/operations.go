@@ -6,30 +6,30 @@ import (
 	"sync"
 	"time"
 
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 type Operation struct {
-	ID         string         `json:"id"`
-	Kind       string         `json:"kind"`
-	Status     string         `json:"status"`
-	Progress   int            `json:"progress"`
-	Total      int            `json:"total,omitempty"`
-	Phase      string         `json:"phase,omitempty"`
-	PhaseIndex int            `json:"phaseIndex,omitempty"`
-	PhaseCount int            `json:"phaseCount,omitempty"`
-	Current    int            `json:"current,omitempty"`
-	PhaseTotal int            `json:"phaseTotal,omitempty"`
-	ItemID     string         `json:"itemId,omitempty"`
-	ItemTitle  string         `json:"itemTitle,omitempty"`
-	Indeterminate bool        `json:"indeterminate,omitempty"`
-	Message    string         `json:"message,omitempty"`
-	Result     any            `json:"result,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	CreatedAt  time.Time      `json:"createdAt"`
-	StartedAt  *time.Time     `json:"startedAt,omitempty"`
-	FinishedAt *time.Time     `json:"finishedAt,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
+	ID            string         `json:"id"`
+	Kind          string         `json:"kind"`
+	Status        string         `json:"status"`
+	Progress      int            `json:"progress"`
+	Total         int            `json:"total,omitempty"`
+	Phase         string         `json:"phase,omitempty"`
+	PhaseIndex    int            `json:"phaseIndex,omitempty"`
+	PhaseCount    int            `json:"phaseCount,omitempty"`
+	Current       int            `json:"current,omitempty"`
+	PhaseTotal    int            `json:"phaseTotal,omitempty"`
+	ItemID        string         `json:"itemId,omitempty"`
+	ItemTitle     string         `json:"itemTitle,omitempty"`
+	Indeterminate bool           `json:"indeterminate,omitempty"`
+	Message       string         `json:"message,omitempty"`
+	Result        any            `json:"result,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	StartedAt     *time.Time     `json:"startedAt,omitempty"`
+	FinishedAt    *time.Time     `json:"finishedAt,omitempty"`
+	Metadata      map[string]any `json:"metadata,omitempty"`
 }
 
 func (m *operationManager) syncProgress(id string, event portfoliosync.ProgressEvent) {

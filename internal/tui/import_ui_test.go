@@ -6,9 +6,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/example/portfolio-cli/internal/domain"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
 
 func TestProjectImportUsesSharedHeaderAndExplicitImportStates(t *testing.T) {
@@ -99,7 +99,7 @@ func TestImportDetailsShowFullGitLabURLAndLocalMapping(t *testing.T) {
 		styles: stylesFor(themeByName("dark")),
 		milestoneImport: &milestoneImportModel{
 			Items: []milestoneImportEntry{{
-				Remote: gitlabremote.Milestone{IID: 3, Title: "Q4", State: "active", WebURL: "https://gitlab.example.com/groups/platform/-/milestones/3"},
+				Remote:   gitlabremote.Milestone{IID: 3, Title: "Q4", State: "active", WebURL: "https://gitlab.example.com/groups/platform/-/milestones/3"},
 				Imported: true, LocalID: "mil_q4",
 			}},
 			Visible: []int{0},

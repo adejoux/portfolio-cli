@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 	_ "modernc.org/sqlite"
 )
 

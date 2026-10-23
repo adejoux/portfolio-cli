@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 func TestRemoteSummaryUnchangedTimestampSkipsDetails(t *testing.T) {

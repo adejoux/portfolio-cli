@@ -3,11 +3,11 @@ package server
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/service"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 func TestProjectVisualizationsBuildsRelationsAggregatesAndDimensions(t *testing.T) {

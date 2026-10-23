@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func (m Model) importCounts(kind importFilterKind) (int, map[importItemState]int) {

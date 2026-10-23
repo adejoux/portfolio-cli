@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/example/portfolio-cli/internal/domain"
 )
 
 func TestFilterPanelCanBeClosed(t *testing.T) {
@@ -232,7 +232,7 @@ func TestAssigneeFilterOptionsIncludeUsersOutsideCurrentResults(t *testing.T) {
 			{ID: "one", Kind: domain.KindIssue, Title: "OAuth", Assignees: []string{"alice"}},
 			{ID: "two", Kind: domain.KindIssue, Title: "Database", Assignees: []string{"bob"}},
 		},
-		projects: []*domain.Project{{ID: "api", Owners: []string{"carol"}}},
+		projects:      []*domain.Project{{ID: "api", Owners: []string{"carol"}}},
 		assigneeNames: map[string]string{"alice": "Alice", "bob": "Bob"},
 	}
 	options := m.filterOptions(FilterAssignee, FilterSet{})

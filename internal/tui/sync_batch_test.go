@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 func TestResolveSyncSelectionAppliesOneSourceToEverySelectedConflict(t *testing.T) {
@@ -79,7 +79,7 @@ func TestBlockedDependencyBecomesReadyWithGitLabRepair(t *testing.T) {
 			ID: "issue-1", Kind: domain.KindIssue, Action: portfoliosync.ActionBlocked,
 			BlockedDependency: "parent", BlockedReference: "deleted-parent",
 		}},
-		syncSelected: map[string]bool{"issue-1": true},
+		syncSelected:    map[string]bool{"issue-1": true},
 		sourceOverrides: map[string]portfoliosync.SyncSource{"issue-1": portfoliosync.SourceGitLab},
 	}
 	request := m.buildSyncBatch(false)

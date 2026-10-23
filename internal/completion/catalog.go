@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/service"
 )
 
 // Option separates presentation/search metadata from the canonical value that

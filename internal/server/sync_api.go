@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 func (s *Server) requestedRemote(requested string) (string, error) {
@@ -314,12 +314,12 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 	})
 	applier := portfoliosync.NewApplier(s.cfg, s.items, s.projects, s.syncStore)
 	result, err := applier.Apply(ctx, remoteName, items, portfoliosync.ApplyOptions{
-		ConflictPolicy:    input.ConflictPolicy,
-		ConflictOverrides: input.ConflictOverrides,
-		Source:             input.Source,
-		SourceOverrides:    input.SourceOverrides,
+		ConflictPolicy:        input.ConflictPolicy,
+		ConflictOverrides:     input.ConflictOverrides,
+		Source:                input.Source,
+		SourceOverrides:       input.SourceOverrides,
 		DependencyResolutions: input.DependencyResolutions,
-		ItemIDs:           input.ItemIDs,
+		ItemIDs:               input.ItemIDs,
 		Progress: func(event portfoliosync.ProgressEvent) {
 			s.operations.syncProgress(operationID, event)
 		},

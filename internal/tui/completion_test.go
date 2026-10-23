@@ -3,8 +3,8 @@ package tui
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 func TestLocalCompletionCandidatesAreDeduplicated(t *testing.T) {

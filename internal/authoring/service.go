@@ -3,15 +3,15 @@ package authoring
 import (
 	"context"
 	"encoding/json"
- "errors"
- "io"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/llm"
-	portfoliotemplate "github.com/example/portfolio-cli/internal/template"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/llm"
+	portfoliotemplate "github.com/adejoux/portfolio-cli/internal/template"
 )
 
 type Mode string
@@ -124,11 +124,11 @@ func (s *Service) DraftResult(ctx context.Context, req Request) (Result, error) 
 	}
 	var proposal Proposal
 	if err := json.Unmarshal([]byte(stripCodeFence(raw)), &proposal); err != nil {
-        if errors.Is(err,io.ErrUnexpectedEOF) || errors.Is(err,io.EOF) || strings.Contains(err.Error(),"unexpected end of JSON input") {
-            return Result{},fmt.Errorf("LLM returned incomplete JSON (%d bytes); check finish_reason and max_output_tokens: %w",len(raw),err)
-        }
-        return Result{},fmt.Errorf("decode LLM proposal (%d bytes): %w",len(raw),err)
-    }
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || strings.Contains(err.Error(), "unexpected end of JSON input") {
+			return Result{}, fmt.Errorf("LLM returned incomplete JSON (%d bytes); check finish_reason and max_output_tokens: %w", len(raw), err)
+		}
+		return Result{}, fmt.Errorf("decode LLM proposal (%d bytes): %w", len(raw), err)
+	}
 	proposal.Title = strings.TrimSpace(proposal.Title)
 	proposal.Description = strings.TrimSpace(proposal.Description)
 	proposal.Labels = allowedLabels(proposal.Labels, req.AllowedLabels)

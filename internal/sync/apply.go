@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 type ConflictPolicy string
@@ -52,16 +52,16 @@ const (
 )
 
 type ApplyOptions struct {
-	Force             bool // Deprecated compatibility alias for ConflictLocal.
-	ConflictPolicy    ConflictPolicy
-	ConflictOverrides map[string]ConflictPolicy
-	Source             SyncSource
-	SourceOverrides    map[string]SyncSource
+	Force                 bool // Deprecated compatibility alias for ConflictLocal.
+	ConflictPolicy        ConflictPolicy
+	ConflictOverrides     map[string]ConflictPolicy
+	Source                SyncSource
+	SourceOverrides       map[string]SyncSource
 	DependencyResolutions map[string]DependencyResolution
-	ItemIDs           []string
-	DebugGraphQL      bool
-	DebugOut          io.Writer
-	Progress          ProgressFunc
+	ItemIDs               []string
+	DebugGraphQL          bool
+	DebugOut              io.Writer
+	Progress              ProgressFunc
 }
 
 func (o ApplyOptions) source() SyncSource {
@@ -117,14 +117,14 @@ func (o ApplyOptions) conflictPolicyFor(id string) ConflictPolicy {
 }
 
 type ApplyResult struct {
-	Created              int `json:"created"`
-	Updated              int `json:"updated"`
-	Pulled               int `json:"pulled"`
-	Closed               int `json:"closed"`
-	Skipped              int `json:"skipped"`
-	Blocked              int `json:"blocked"`
-	ImportedMembers      int `json:"importedMembers,omitempty"`
-	MissingRemoteMembers int `json:"missingRemoteMembers,omitempty"`
+	Created              int           `json:"created"`
+	Updated              int           `json:"updated"`
+	Pulled               int           `json:"pulled"`
+	Closed               int           `json:"closed"`
+	Skipped              int           `json:"skipped"`
+	Blocked              int           `json:"blocked"`
+	ImportedMembers      int           `json:"importedMembers,omitempty"`
+	MissingRemoteMembers int           `json:"missingRemoteMembers,omitempty"`
 	BlockedItems         []BlockedItem `json:"blockedItems,omitempty"`
 }
 
@@ -707,18 +707,6 @@ func (a *Applier) applyDependencyResolutions(items []*domain.WorkItem, opts Appl
 		}
 	}
 	return nil
-}
-
-func saveProgress(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteUpdatedAt time.Time) error {
-	if snapshot.Items == nil {
-		snapshot.Items = map[string]SnapshotItem{}
-	}
-	ref := item.Remotes[remote]
-	snapshot.Remote = remote
-	snapshot.RefreshedAt = time.Now().UTC()
-	snapshot.Items[item.ID] = SnapshotItem{ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State, Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: remoteUpdatedAt}
-	delete(snapshot.PendingRemoteChanges, ref.ID)
-	return store.Save(*snapshot)
 }
 
 func saveProgressWithRemote(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {

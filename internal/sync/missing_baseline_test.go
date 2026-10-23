@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 func TestMissingBaselineIdenticalStatesAreNoop(t *testing.T) {

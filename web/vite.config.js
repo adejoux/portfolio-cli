@@ -6,9 +6,10 @@ export default defineConfig({
   plugins: [svelte()],
   build: {
     outDir: path.resolve('../internal/server/static'),
-    // Keep previous content-hashed bundles so browsers holding a cached HTML
-    // document can finish loading safely across a server update.
-    emptyOutDir: false,
+    // The output is embedded in the Go binary, so only the current build
+    // belongs here. index.html is served with no-store and the app is a
+    // single bundle, so a previous build's assets are never requested.
+    emptyOutDir: true,
     assetsDir: 'assets',
   },
   server: {

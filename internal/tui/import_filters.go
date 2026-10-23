@@ -8,7 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 type importFilterKind string
@@ -288,19 +288,6 @@ func (m Model) importItemCount(kind importFilterKind) int {
 		return len(m.workItemImport.Items)
 	case importFilterMilestones:
 		return len(m.milestoneImport.Items)
-	default:
-		return 0
-	}
-}
-
-func (m Model) importVisibleCount(kind importFilterKind) int {
-	switch kind {
-	case importFilterProjects:
-		return len(m.projectImport.Visible)
-	case importFilterIssues, importFilterEpics:
-		return len(m.workItemImport.Visible)
-	case importFilterMilestones:
-		return len(m.milestoneImport.Visible)
 	default:
 		return 0
 	}

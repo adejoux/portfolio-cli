@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/example/portfolio-cli/internal/completion"
+	"github.com/adejoux/portfolio-cli/internal/completion"
 )
 
 func (s *Server) handleCompletions(w http.ResponseWriter, _ *http.Request) {

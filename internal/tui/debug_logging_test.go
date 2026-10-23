@@ -3,7 +3,7 @@ package tui
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/tuilog"
+	"github.com/adejoux/portfolio-cli/internal/tuilog"
 )
 
 func TestModelKeepsDebugConfiguration(t *testing.T) {

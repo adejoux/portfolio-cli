@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/example/portfolio-cli/internal/domain"
 )
 
 func TestSortedUniqueLabelsIsCaseInsensitiveAndAlphabetical(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/config"
 )
 
 func TestDoctorDebugWritesGraphQLWireTrace(t *testing.T) {

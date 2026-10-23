@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/service"
 )
 
 type VisualizationsResponse struct {
@@ -178,7 +178,7 @@ func projectVisualizations(cfg config.Config, snap service.Snapshot) Visualizati
 			ID: item.ID, Kind: item.Kind, Title: item.Title,
 			State: item.State, Status: item.Status, Weight: item.Weight,
 			ProjectID: item.Project, ProjectName: projectName,
-			ParentID: resolveVisualizationItem(snap, item.Parent),
+			ParentID:    resolveVisualizationItem(snap, item.Parent),
 			MilestoneID: milestoneID, MilestoneName: milestoneName,
 			Labels: append([]string(nil), item.Labels...), Assignees: dto.Assignees,
 			CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Closed: visualizationClosed(item),
@@ -206,7 +206,7 @@ func projectVisualizations(cfg config.Config, snap service.Snapshot) Visualizati
 		if group := milestones[milestoneID]; group != nil {
 			updateVisualizationGroup(group, item)
 		}
-		addDimension("kind", string(item.Kind), strings.Title(string(item.Kind)), item)
+		addDimension("kind", string(item.Kind), capitalize(string(item.Kind)), item)
 		addDimension("project", item.Project, firstNonEmpty(projectName, "No project"), item)
 		addDimension("milestone", milestoneID, firstNonEmpty(milestoneName, "No milestone"), item)
 		addDimension("status", item.Status, firstNonEmpty(item.Status, "No status"), item)

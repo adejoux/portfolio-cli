@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/config"
 )
 
 func TestNewDisabled(t *testing.T) {
@@ -37,8 +37,8 @@ func TestGenerateRetriesServerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	streaming:=false
- client, status := New(&config.LLM{Endpoint: server.URL, Model: "test-model",Streaming:&streaming})
+	streaming := false
+	client, status := New(&config.LLM{Endpoint: server.URL, Model: "test-model", Streaming: &streaming})
 	if !status.Available {
 		t.Fatalf("status unavailable: %#v", status)
 	}
@@ -52,15 +52,22 @@ func TestGenerateRetriesServerError(t *testing.T) {
 }
 
 func TestGenerateStreaming(t *testing.T) {
- server:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-  var req map[string]any
-  if err:=json.NewDecoder(r.Body).Decode(&req);err!=nil {t.Error(err);return}
-  if req["stream"]!=true {t.Errorf("stream = %v",req["stream"])}
-  w.Header().Set("Content-Type","text/event-stream")
-  _,_=w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\ndata: [DONE]\n\n"))
- }))
- defer server.Close()
- client,_:=New(&config.LLM{Endpoint:server.URL,Model:"test-model"})
- got,err:=client.Generate(context.Background(),GenerateRequest{System:"system",User:"user"})
- if err!=nil || got!="hello world" {t.Fatalf("got=%q err=%v",got,err)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req["stream"] != true {
+			t.Errorf("stream = %v", req["stream"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+	client, _ := New(&config.LLM{Endpoint: server.URL, Model: "test-model"})
+	got, err := client.Generate(context.Background(), GenerateRequest{System: "system", User: "user"})
+	if err != nil || got != "hello world" {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
 }

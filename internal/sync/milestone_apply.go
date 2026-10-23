@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo *markdown.Repository, items []*domain.WorkItem, repo *markdown.MilestoneRepository, store *Store, remoteName, groupPath string, snapshot *Snapshot, opts ApplyOptions) (ApplyResult, map[string]*domain.Milestone, error) {
@@ -58,7 +58,7 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 			result.BlockedItems = append(result.BlockedItems, BlockedItem{
 				ID: m.ID, Kind: domain.KindMilestone, Title: m.Title,
 				Reason: "cannot force GitLab as source because this local milestone has no GitLab mapping",
-				Hint: "Import or link the GitLab milestone first, or choose local as the source to create it in GitLab.",
+				Hint:   "Import or link the GitLab milestone first, or choose local as the source to create it in GitLab.",
 			})
 			continue
 		}

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/markdown"
-	"github.com/example/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	"github.com/adejoux/portfolio-cli/internal/service"
 	"gopkg.in/yaml.v3"
 )
 
