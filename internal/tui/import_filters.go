@@ -497,8 +497,8 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 	if kind == importFilterIssues && m.workItemImport != nil {
 		counts += fmt.Sprintf(" · Selected: %d (%d visible)", m.workItemImport.selectedCount(), m.workItemImport.selectedVisibleCount())
 	}
-	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("/") + " search  " + m.styles.FooterKey.Render("space") + " toggle  " + m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("?") + " help  " + m.styles.FooterKey.Render("esc") + " cancel"
-	lines = append(lines, "", m.styles.Muted.Render(counts), truncateANSI(footer, width))
+	footer := m.hints(width, "h/l", "facet", "j/k", "value", "/", "search", "space", "toggle", "enter", "apply", "x/c", "clear", "?", "help", "esc", "cancel")
+	lines = append(lines, "", m.styles.Muted.Render(counts), footer)
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

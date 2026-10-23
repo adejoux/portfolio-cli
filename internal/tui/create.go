@@ -1832,17 +1832,13 @@ func (m Model) renderCreateForm(width, height int) string {
 		action = "save"
 	}
 	lines = append(lines, "",
-		m.styles.FooterKey.Render("tab")+" next   "+
-			m.styles.FooterKey.Render("shift+tab")+" previous   "+
-			m.styles.FooterKey.Render("enter")+" choose/next   "+
-			m.styles.FooterKey.Render("ctrl+s")+" "+action+"   "+
-			func() string {
-				if !f.Import && !f.Project && (f.Kind == domain.KindIssue || f.Kind == domain.KindEpic) {
-					return m.styles.FooterKey.Render("ctrl+g") + " assist   "
-				}
-				return ""
-			}()+
-			m.styles.FooterKey.Render("esc")+" cancel",
+		m.hints(width, func() []string {
+			pairs := []string{"tab", "next", "shift+tab", "previous", "enter", "choose/next", "ctrl+s", action}
+			if !f.Import && !f.Project && (f.Kind == domain.KindIssue || f.Kind == domain.KindEpic) {
+				pairs = append(pairs, "ctrl+g", "assist")
+			}
+			return append(pairs, "esc", "cancel")
+		}()...),
 	)
 	if f.Editing && f.Kind == domain.KindEpic && strings.TrimSpace(f.Description) == "" {
 		lines = append(lines, m.styles.Muted.Render("Ctrl+Y synthesize description from linked issues and projects"))
@@ -1899,7 +1895,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 		for _, warning := range a.Context.Warnings {
 			lines = append(lines, m.styles.Error.Render(warning))
 		}
-		lines = append(lines, "", m.styles.FooterKey.Render("esc")+" back")
+		lines = append(lines, "", m.hints(width, "esc", "back"))
 		return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 	}
 	if a.Proposal == nil {
@@ -1933,9 +1929,9 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			lines = append(lines, "", m.styles.Title.Render("Answer"), llmTailPreview(a.Generated, contentW, max(2, min(6, height/5))))
 		}
 		if a.Busy {
-			lines = append(lines, "", m.styles.FooterKey.Render("esc")+" cancel generation")
+			lines = append(lines, "", m.hints(width, "esc", "cancel generation"))
 		} else {
-			lines = append(lines, "", m.styles.FooterKey.Render("enter")+" generate   "+m.styles.FooterKey.Render("esc")+" cancel")
+			lines = append(lines, "", m.hints(width, "enter", "generate", "esc", "cancel"))
 		}
 	} else {
 		p := a.Proposal
@@ -1962,7 +1958,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 		for _, warning := range a.Warnings {
 			lines = append(lines, m.styles.Error.Render(warning))
 		}
-		lines = append(lines, "", m.styles.FooterKey.Render("1")+" title   "+m.styles.FooterKey.Render("2")+" description   "+m.styles.FooterKey.Render("3")+" labels   "+m.styles.FooterKey.Render("enter")+" apply all   "+m.styles.FooterKey.Render("esc")+" discard")
+		lines = append(lines, "", m.hints(width, "1", "title", "2", "description", "3", "labels", "enter", "apply all", "esc", "discard"))
 	}
 	if a.Error != "" {
 		lines = append(lines, "", m.styles.Error.Render(a.Error))
@@ -2013,10 +2009,7 @@ func (m Model) renderFieldPicker(width, height int) string {
 	}
 	lines = append(lines, "",
 		m.styles.Muted.Render(fmt.Sprintf("%d / %d matches", len(ps.Filtered), len(field.Options))),
-		m.styles.FooterKey.Render("type")+" filter   "+
-			m.styles.FooterKey.Render("↑/↓")+" navigate   "+
-			m.styles.FooterKey.Render("enter")+" select   "+
-			m.styles.FooterKey.Render("esc")+" cancel",
+		m.hints(width, "type", "filter", "↑/↓", "navigate", "enter", "select", "esc", "cancel"),
 	)
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -2042,7 +2035,7 @@ func (m Model) renderCreatedPrompt(width, height int) string {
 	} else {
 		lines = append(lines, "Use your external editor if you want to refine the project YAML.")
 	}
-	lines = append(lines, "", m.styles.FooterKey.Render("e")+" edit   "+m.styles.FooterKey.Render("enter")+" open/select   "+m.styles.FooterKey.Render("esc")+" close")
+	lines = append(lines, "", m.hints(width, "e", "edit", "enter", "open/select", "esc", "close"))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

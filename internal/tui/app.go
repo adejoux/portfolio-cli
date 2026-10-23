@@ -1921,8 +1921,8 @@ func (m Model) renderProjectImport(width, height int) string {
 			lines = append(lines, block)
 		}
 	}
-	footer := m.styles.FooterKey.Render("Enter") + " import/refresh   " + m.styles.FooterKey.Render("n") + " actionable   " + m.styles.FooterKey.Render("f") + " facets   " + m.styles.FooterKey.Render("/") + " search   " + m.styles.FooterKey.Render("d") + " details   " + m.styles.FooterKey.Render("?") + " help   " + m.styles.FooterKey.Render("Esc") + " cancel"
-	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), truncateANSI(footer, width))
+	footer := m.hints(width, "enter", "import/refresh", "n", "actionable", "f", "facets", "/", "search", "d", "details", "?", "help", "esc", "cancel")
+	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), footer)
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
@@ -2437,30 +2437,17 @@ func (m Model) renderWorkItemImport(width, height int) string {
 	} else {
 		pageState = importSecondaryLine(pageState, "end")
 	}
-	footer := m.styles.FooterKey.Render("Enter") + " import/refresh   " +
-		m.styles.FooterKey.Render("f") + " facets   " +
-		m.styles.FooterKey.Render("/") + " search   " +
-		m.styles.FooterKey.Render("d") + " details   " +
-		m.styles.FooterKey.Render("?") + " help   " +
-		m.styles.FooterKey.Render("Esc") + " cancel"
+	footerPairs := []string{"enter", "import/refresh", "f", "facets", "/", "search", "d", "details", "?", "help", "esc", "cancel"}
 	if im.Kind == domain.KindIssue || im.Kind == domain.KindEpic {
-		footer = m.styles.FooterKey.Render("Space") + " select   " +
-			m.styles.FooterKey.Render("a") + " all visible   " +
-			m.styles.FooterKey.Render("Enter") + " import selected   " +
-			m.styles.FooterKey.Render("n") + " actionable   " +
-			m.styles.FooterKey.Render("g") + " group   " +
-			m.styles.FooterKey.Render("f") + " facets   " +
-			m.styles.FooterKey.Render("/") + " search   " +
-			m.styles.FooterKey.Render("d") + " details   " +
-			m.styles.FooterKey.Render("?") + " help   " +
-			m.styles.FooterKey.Render("Esc") + " cancel"
+		footerPairs = []string{"space", "select", "a", "all visible", "enter", "import selected", "n", "actionable", "g", "group", "f", "facets", "/", "search", "d", "details", "?", "help", "esc", "cancel"}
 		if im.Kind == domain.KindEpic {
-			footer += "   " + m.styles.FooterKey.Render("c") + " children"
+			footerPairs = append(footerPairs, "c", "children")
 		}
 	}
 	if im.HasNextPage && !im.LoadingMore {
-		footer = m.styles.FooterKey.Render("m") + " load more   " + footer
+		footerPairs = append([]string{"m", "load more"}, footerPairs...)
 	}
+	footer := m.hints(width, footerPairs...)
 	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), im.selectedCount(), pageState, width), truncateANSI(footer, width))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
@@ -2924,8 +2911,8 @@ func (m Model) renderMilestoneImport(width, height int) string {
 			lines = append(lines, block)
 		}
 	}
-	footer := m.styles.FooterKey.Render("Enter") + " import/refresh   " + m.styles.FooterKey.Render("n") + " actionable   " + m.styles.FooterKey.Render("f") + " facets   " + m.styles.FooterKey.Render("/") + " search   " + m.styles.FooterKey.Render("d") + " details   " + m.styles.FooterKey.Render("?") + " help   " + m.styles.FooterKey.Render("Esc") + " cancel"
-	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), truncateANSI(footer, width))
+	footer := m.hints(width, "enter", "import/refresh", "n", "actionable", "f", "facets", "/", "search", "d", "details", "?", "help", "esc", "cancel")
+	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), footer)
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 
@@ -3030,9 +3017,7 @@ func (m Model) render() string {
 	header := m.renderHeader(w)
 
 	var body string
-	if m.shortcutHelp != nil {
-		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderShortcutHelp(max(18, w-6), bodyH-2))
-	} else if m.filterPanel != nil {
+	if m.filterPanel != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderFilterPanel(max(18, w-6), bodyH-2))
 	} else if m.syncConfirm != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderSyncConfirmation(max(18, w-6), bodyH-2))
@@ -3058,6 +3043,10 @@ func (m Model) render() string {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderDetails(max(18, w-6), bodyH-2))
 	} else {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
+	}
+	if m.shortcutHelp != nil {
+		// The shortcut dialog floats over the current screen.
+		body = overlay(body, m.renderShortcutHelp(w, bodyH), w, bodyH)
 	}
 	statusBar := m.renderStatusBar(w)
 	footer := m.renderFooter(w)
@@ -3730,12 +3719,10 @@ func (m Model) renderBlockedDetails(r row, width, height int) string {
 	}
 	lines = append(lines, "", m.styles.Muted.Render("This item will be skipped; independent sync items can still be applied."))
 	if r.CollectionAction == "" && strings.Contains(strings.ToLower(reason), "milestone") {
-		lines = append(lines, "", m.styles.FooterKey.Render("m")+" choose/remove milestone   "+
-			m.styles.FooterKey.Render("e")+" edit fields")
+		lines = append(lines, "", m.hints(width, "m", "choose/remove milestone", "e", "edit fields"))
 	}
 	if r.CollectionAction == "" && (r.BlockedDependency == "parent" || r.BlockedDependency == "milestone") {
-		lines = append(lines, "", m.styles.FooterKey.Render("r")+" take GitLab + import dependency   "+
-			m.styles.FooterKey.Render("D")+" detach relation")
+		lines = append(lines, "", m.hints(width, "r", "take GitLab + import dependency", "D", "detach relation"))
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }
@@ -3765,7 +3752,7 @@ func (m Model) renderConflictDetails(r row, width, height int) string {
 	} else if len(r.Fields) > 0 {
 		lines = append(lines, "", m.styles.Heading.Render("Fields changed on both sides"), strings.Join(r.Fields, ", "))
 	}
-	lines = append(lines, "", "Resolution: "+m.styles.Conflict.Render(choice), m.styles.FooterKey.Render("l")+" local wins   "+m.styles.FooterKey.Render("r")+" GitLab wins   "+m.styles.FooterKey.Render("a")+" apply item   "+m.styles.FooterKey.Render("d")+" full diff")
+	lines = append(lines, "", "Resolution: "+m.styles.Conflict.Render(choice), m.hints(width, "l", "local wins", "r", "GitLab wins", "a", "apply item", "d", "full diff"))
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
@@ -3815,7 +3802,7 @@ func (m Model) renderStatusBar(width int) string {
 func (m Model) renderFooter(width int) string {
 	var pairs [][2]string
 	if m.syncConfirm != nil {
-		pairs = [][2]string{{"enter", "confirm"}, {"esc", "cancel"}, {"q", "quit"}}
+		pairs = [][2]string{{"enter", "confirm"}, {"esc", "cancel"}}
 	} else if m.projectImport != nil {
 		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"esc", "cancel"}}
 	} else if m.workItemImport != nil {
@@ -3846,26 +3833,32 @@ func (m Model) renderFooter(width int) string {
 	} else if m.justCreated != nil {
 		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
 	} else if m.detailView {
-		pairs = [][2]string{{"esc", "list"}, {"o", "open web"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+		pairs = [][2]string{{"esc", "list"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"o", "open web"}}
 	} else if m.page == PageSync && m.diffView {
-		pairs = [][2]string{{"esc", "back"}, {"space", "select"}, {"l", "local"}, {"r", "GitLab"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}, {"q", "quit"}}
+		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"space", "select"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"space", "select"}, {"A", "visible"}, {"x", "clear"}, {"enter/d", "diff"}, {"l/r", "force source"}, {"D", "detach blocked"}, {"a", "apply selection"}, {"S", "apply ready"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"space", "select"}, {"a", "apply selection"}, {"S", "apply ready"}, {"enter/d", "diff"}, {"l/r", "force source"}, {"D", "detach blocked"}, {"A", "visible"}, {"x", "clear"}, {"o", "open web"}}
 	} else if m.page == PageBoard {
-		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"o", "open web"}, {"tab", "issues/epics"}, {"H/L", "move"}, {"enter", "details"}, {"f", "filters"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"q", "quit"}}
+		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"H/L", "move"}, {"enter", "details"}, {"tab", "issues/epics"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"f", "filters"}, {"o", "open web"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
-		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh issues"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"u", "refresh issues"}, {"e", "edit"}, {"/", "search"}, {"f", "filters"}, {"s", "plan"}, {"h/l", "fold"}, {"o", "open web"}}
 	} else if m.page == PageEpics {
-		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"enter", "details"}, {"v", "issues"}, {"h/l", "fold"}, {"f", "filters"}, {"u", "refresh descendants"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"v", "issues"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"f", "filters"}, {"u", "refresh descendants"}, {"s", "plan"}, {"h/l", "fold"}, {"o", "open web"}}
 	} else {
-		pairs = [][2]string{{"j/k", "navigate"}, {"o", "open web"}, {"enter", "details"}, {"h/l", "fold"}, {"f", "filters"}, {"n", "new"}, {"i", "browse import"}, {"I", "direct import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"s", "plan"}, {"q", "quit"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"f", "filters"}, {"s", "plan"}, {"I", "direct import"}, {"h/l", "fold"}, {"o", "open web"}}
 	}
 
-	chunks := make([]string, 0, len(pairs))
+	hints := make([]keyHint, 0, len(pairs))
 	for _, p := range pairs {
-		chunks = append(chunks, m.styles.FooterKey.Render(p[0])+" "+m.styles.FooterText.Render(p[1]))
+		hints = append(hints, keyHint{Key: p[0], Desc: p[1]})
 	}
-	return truncateANSI(strings.Join(chunks, "   "), width)
+	// "?" is taken as text in forms, pickers and import searches; F1 works
+	// everywhere.
+	pinned := helpHint
+	if m.createForm != nil || m.filterPanel != nil || m.projectImport != nil || m.workItemImport != nil || m.milestoneImport != nil {
+		pinned = keyHint{Key: "f1", Desc: "help"}
+	}
+	return " " + m.renderKeyHints(hints, &pinned, max(0, width-2))
 }
 
 func (m *Model) rebuildRows() {
