@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 func TestResolveSyncSelectionAppliesOneSourceToEverySelectedConflict(t *testing.T) {

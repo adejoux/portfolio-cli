@@ -6,8 +6,8 @@ import (
  "net/http/httptest"
  "testing"
 
- "github.com/example/portfolio-cli/internal/config"
- "github.com/example/portfolio-cli/internal/domain"
+ "github.com/adejoux/portfolio-cli/internal/config"
+ "github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestRemoteCollectionPlanPrunesOrphanEpic(t *testing.T) {

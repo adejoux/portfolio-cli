@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/llm"
-	portfoliotemplate "github.com/example/portfolio-cli/internal/template"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/llm"
+	portfoliotemplate "github.com/adejoux/portfolio-cli/internal/template"
 )
 
 type Mode string

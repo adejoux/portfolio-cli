@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/example/portfolio-cli/internal/llm"
+	"github.com/adejoux/portfolio-cli/internal/llm"
 )
 
 func TestLLMProgressStoresReasoningSeparateFromAnswer(t *testing.T) {

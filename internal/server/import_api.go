@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 func parseLimit(r *http.Request, fallback, max int) int {

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 type syncExecutionStatus string

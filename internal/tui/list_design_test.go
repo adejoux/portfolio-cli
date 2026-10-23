@@ -6,7 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestEnterOpensFullScreenDetailAtAnyWidth(t *testing.T) {

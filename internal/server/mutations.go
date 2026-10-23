@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/service"
 )
 
 func decodeJSONBody(r *http.Request, out any) error {

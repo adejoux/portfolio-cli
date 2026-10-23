@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/completion"
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/completion"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/service"
 )
 
 func TestCompletionsEndpointReturnsCatalog(t *testing.T) {

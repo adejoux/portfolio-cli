@@ -1,4 +1,4 @@
-module github.com/example/portfolio-cli
+module github.com/adejoux/portfolio-cli
 
 go 1.26.0
 

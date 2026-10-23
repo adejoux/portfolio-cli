@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 type Operation struct {

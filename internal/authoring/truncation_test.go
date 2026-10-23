@@ -5,8 +5,8 @@ import (
  "strings"
  "testing"
 
- "github.com/example/portfolio-cli/internal/config"
- "github.com/example/portfolio-cli/internal/domain"
+ "github.com/adejoux/portfolio-cli/internal/config"
+ "github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestDraftResultIncompleteJSONDiagnostic(t *testing.T) {

@@ -11,14 +11,14 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/portfolio-cli/internal/authoring"
-	"github.com/example/portfolio-cli/internal/completion"
-	"github.com/example/portfolio-cli/internal/domain"
- "github.com/example/portfolio-cli/internal/llm"
-	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	"github.com/example/portfolio-cli/internal/service"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/authoring"
+	"github.com/adejoux/portfolio-cli/internal/completion"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+ "github.com/adejoux/portfolio-cli/internal/llm"
+	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 type createFieldKind int

@@ -22,16 +22,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/authoring"
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/llm"
-	"github.com/example/portfolio-cli/internal/markdown"
-	portfoliosearch "github.com/example/portfolio-cli/internal/search"
-	"github.com/example/portfolio-cli/internal/service"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
-	"github.com/example/portfolio-cli/internal/template"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/authoring"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/llm"
+	"github.com/adejoux/portfolio-cli/internal/markdown"
+	portfoliosearch "github.com/adejoux/portfolio-cli/internal/search"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/template"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 //go:embed static/*

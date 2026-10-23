@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/example/portfolio-cli/internal/cli"
+	"github.com/adejoux/portfolio-cli/internal/cli"
 )
 
 func main() {

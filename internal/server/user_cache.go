@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	"github.com/example/portfolio-cli/internal/service"
-	"github.com/example/portfolio-cli/internal/usercache"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 const assigneeNameTTL = 24 * time.Hour

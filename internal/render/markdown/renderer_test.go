@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	"github.com/example/portfolio-cli/internal/portfolio"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/portfolio"
 )
 
 func TestRenderFriendlyMarkdown(t *testing.T) {

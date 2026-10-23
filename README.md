@@ -10,6 +10,12 @@ go test ./...
 make build
 ```
 
+Or install the binary directly:
+
+```bash
+go install github.com/adejoux/portfolio-cli/cmd/portfolio@latest
+```
+
 ## Create an issue from an editable template
 
 ```bash

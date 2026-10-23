@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 type importItemState string

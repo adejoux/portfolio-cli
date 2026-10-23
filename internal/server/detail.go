@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
-	"github.com/example/portfolio-cli/internal/service"
-	"github.com/example/portfolio-cli/internal/usercache"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/portfolio-cli/internal/service"
+	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
 // workItemDetailDTO deliberately re-reads the Markdown body from disk instead of

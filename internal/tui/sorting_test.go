@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestIssueRowsSortByUpdatedAtDescending(t *testing.T) {

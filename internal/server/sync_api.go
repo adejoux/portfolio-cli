@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/example/portfolio-cli/internal/domain"
-	portfolioimport "github.com/example/portfolio-cli/internal/importer"
-	portfoliosync "github.com/example/portfolio-cli/internal/sync"
+	"github.com/adejoux/portfolio-cli/internal/domain"
+	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
 func (s *Server) requestedRemote(requested string) (string, error) {

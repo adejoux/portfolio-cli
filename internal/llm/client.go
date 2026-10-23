@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/config"
 )
 
 type Status struct {

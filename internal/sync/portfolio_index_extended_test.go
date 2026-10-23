@@ -3,7 +3,7 @@ package sync
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestPortfolioIndexSecondaryIndexes(t *testing.T) {

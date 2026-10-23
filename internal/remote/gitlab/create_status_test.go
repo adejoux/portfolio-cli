@@ -3,7 +3,7 @@ package gitlab
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestBuildWorkItemCreateInputNeverSendsStatusWidget(t *testing.T) {

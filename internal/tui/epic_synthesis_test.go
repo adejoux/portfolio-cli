@@ -4,7 +4,7 @@ import (
  "strings"
  "testing"
 
- "github.com/example/portfolio-cli/internal/domain"
+ "github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestEpicEvidenceIncludesLinkedIssuesAndProjects(t *testing.T) {

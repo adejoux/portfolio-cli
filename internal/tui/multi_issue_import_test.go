@@ -3,7 +3,7 @@ package tui
 import (
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func issueImportEntry(project, iid string) workItemImportEntry {

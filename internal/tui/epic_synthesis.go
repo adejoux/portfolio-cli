@@ -4,7 +4,7 @@ import (
  "fmt"
  "strings"
 
- "github.com/example/portfolio-cli/internal/domain"
+ "github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 // epicEvidence is a bounded, local-only snapshot. The caller never writes it to disk.

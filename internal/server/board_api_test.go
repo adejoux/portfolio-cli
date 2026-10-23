@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 func TestMergeBoardStatusNamesMatchesTUIOrderAndPreservesCustomStatuses(t *testing.T) {

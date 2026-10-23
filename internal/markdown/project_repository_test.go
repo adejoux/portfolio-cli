@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/portfolio-cli/internal/config"
-	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/adejoux/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
 func TestProjectRepositorySaveFindDelete(t *testing.T) {

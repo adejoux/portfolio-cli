@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/example/portfolio-cli/internal/config"
+	"github.com/adejoux/portfolio-cli/internal/config"
 )
 
 func TestNewDisabled(t *testing.T) {
