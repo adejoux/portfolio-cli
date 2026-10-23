@@ -115,6 +115,7 @@ type Model struct {
 	syncReplanAfterLoad   bool
 	syncAppliedAfterLoad  []string
 	syncResultStatus      string
+	syncErrAfterLoad      error
 	syncPlanGeneration    uint64
 	syncProgress          *portfoliosync.ProgressEvent
 
@@ -511,7 +512,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status, m.err = m.importResultStatus, m.importResultErr
 			m.importResultStatus, m.importResultErr = "", nil
 		}
-		if len(m.syncAppliedAfterLoad) > 0 {
+		if m.syncAppliedAfterLoad != nil {
 			m.removeAppliedSyncRows(m.syncAppliedAfterLoad)
 			m.syncAppliedAfterLoad = nil
 			m.switchPage(PageSync)
@@ -521,6 +522,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = m.syncResultStatus
 				m.syncResultStatus = ""
 			}
+			// A sync that stopped early is still reported after the reload
+			// that shows its partial work.
+			m.err, m.syncErrAfterLoad = m.syncErrAfterLoad, nil
 			return m, m.refreshAssigneeNamesCmd()
 		}
 		if m.syncReplanAfterLoad {
@@ -599,30 +603,54 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case syncApplyMsg:
 		m.busy = false
 		m.syncProgress = nil
+		outcomes := syncOutcomeStates(msg.result)
 		if msg.err != nil {
+			// The run stopped early. Rows it synchronized leave the plan; rows it
+			// blocked or failed keep their reason; the error is attributed to the
+			// rows it names, or to every row not reached when it names none.
+			synced := make(map[string]bool, len(msg.result.SyncedIDs))
+			for _, id := range msg.result.SyncedIDs {
+				synced[id] = true
+			}
 			failed := syncFailureRowIDs(msg.request, msg.err)
-			outcomes := syncOutcomeStates(msg.result)
+			applied := []string{}
+			failedCount := 0
 			for _, id := range msg.request.RowIDs {
-				if state, ok := outcomes[id]; ok {
+				switch state, ok := outcomes[id]; {
+				case ok:
 					m.syncExecution[id] = state
-				} else if failed[id] {
+					failedCount++
+				case synced[id]:
+					applied = append(applied, id)
+				case failed[id]:
 					m.syncExecution[id] = syncExecutionState{Status: syncExecutionFailed, Error: msg.err.Error()}
-				} else {
+					failedCount++
+				default:
 					delete(m.syncExecution, id)
 				}
 			}
 			m.err = msg.err
 			m.logError("sync apply failed", msg.err)
-			m.status = fmt.Sprintf("Sync failed for %d item(s)", len(failed))
-			return m, nil
+			m.status = fmt.Sprintf("Sync stopped: %d synced, %d item(s) need attention", len(applied), failedCount)
+			if len(applied) == 0 {
+				return m, nil
+			}
+			m.syncResultStatus = m.status
+			m.syncErrAfterLoad = msg.err
+			m.busy = true
+			m.syncReplanAfterLoad = false
+			m.syncAppliedAfterLoad = applied
+			return m, m.loadCmd()
 		}
-		outcomes := syncOutcomeStates(msg.result)
+		applied := []string{}
 		for _, id := range msg.request.RowIDs {
 			if state, ok := outcomes[id]; ok {
-				// Keep the user's choices for rows that still need attention.
+				// Keep the row, its reason and the user's choices so the
+				// problem can be fixed and the row synchronized again.
 				m.syncExecution[id] = state
 				continue
 			}
+			applied = append(applied, id)
 			m.syncExecution[id] = syncExecutionState{Status: syncExecutionSynced}
 			delete(m.resolutions, id)
 			delete(m.sourceOverrides, id)
@@ -630,17 +658,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			delete(m.syncSelected, id)
 		}
 		m.syncResultStatus = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d failed, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.Failed, msg.result.MissingRemoteMembers)
-		if len(msg.result.FailedItems) > 0 {
-			m.syncResultStatus += " · failed: " + msg.result.FailedItems[0].Error
-		} else if len(msg.result.BlockedItems) > 0 {
-			m.syncResultStatus += " · blocked: " + msg.result.BlockedItems[0].Reason
+		if problems := msg.result.Blocked + msg.result.Failed; problems > 0 {
+			m.syncResultStatus += fmt.Sprintf(" · %d row(s) marked BLOCKED/FAILED stay in the plan; select one to see why", problems)
 		}
 		m.status = m.syncResultStatus
 		m.err = nil
 		m.busy = true
 		m.diffView = false
 		m.syncReplanAfterLoad = false
-		m.syncAppliedAfterLoad = append([]string(nil), msg.request.RowIDs...)
+		m.syncAppliedAfterLoad = applied
 		return m, m.loadCmd()
 	case createResultMsg:
 		m.busy = false

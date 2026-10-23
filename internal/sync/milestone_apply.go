@@ -62,7 +62,7 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 		result.Blocked++
 		result.BlockedItems = append(result.BlockedItems, BlockedItem{ID: m.ID, Kind: domain.KindMilestone, Title: m.Title, Reason: reason, Hint: hint})
 	}
-	conflictHint := "Choose which side wins for this milestone: pull GitLab (CLI: --conflict=remote) or overwrite GitLab (CLI: --conflict=local)."
+	conflictHint := "Choose which side wins for this milestone: GitLab (TUI: r, CLI: --conflict=remote) or local (TUI: l, CLI: --conflict=local)."
 	for _, change := range changes {
 		if !milestoneSelected(opts, byRef[change.ID], items) {
 			continue

@@ -129,6 +129,10 @@ type ApplyResult struct {
 	MissingRemoteMembers int           `json:"missingRemoteMembers,omitempty"`
 	BlockedItems         []BlockedItem `json:"blockedItems,omitempty"`
 	FailedItems          []FailedItem  `json:"failedItems,omitempty"`
+	// SyncedIDs lists the work items reconciled in this run, including those
+	// already up to date. When a run stops early, items in neither SyncedIDs,
+	// BlockedItems nor FailedItems were not reached.
+	SyncedIDs []string `json:"syncedIds,omitempty"`
 }
 
 func (r *ApplyResult) addFailure(failed FailedItem) {
@@ -349,7 +353,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				c.Action = ActionBlocked
 				c.Fields = []string{"conflict"}
 				c.BlockedReason = "conflict: local and GitLab both changed since the last sync"
-				c.BlockedHint = "Choose which side wins for this item: pull GitLab (CLI: --conflict=remote) or overwrite GitLab (CLI: --conflict=local)."
+				c.BlockedHint = "Choose which side wins for this item: GitLab (TUI: r, CLI: --conflict=remote) or local (TUI: l, CLI: --conflict=local)."
 				changes[item.ID] = c
 				continue
 			}
@@ -703,6 +707,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		err := applyOne(item, change)
 		if err == nil {
 			tracker.success()
+			result.SyncedIDs = append(result.SyncedIDs, item.ID)
 			continue
 		}
 		var blockedErr *blockedError
