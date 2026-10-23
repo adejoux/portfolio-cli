@@ -11,6 +11,7 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -42,8 +43,11 @@ func (r *MilestoneRepository) Save(m *domain.Milestone) error {
 	if !strings.HasSuffix(m.Description, "\n") {
 		b.WriteByte('\n')
 	}
+	if err := checkFileStem("milestone slug", m.Slug); err != nil {
+		return err
+	}
 	path := filepath.Join(r.dir(), m.Slug+".md")
-	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(path, b.Bytes(), 0o644); err != nil {
 		return err
 	}
 	m.Path = path
@@ -119,6 +123,9 @@ func (r *MilestoneRepository) Find(ref string) (*domain.Milestone, error) {
 }
 
 func (r *MilestoneRepository) Rename(m *domain.Milestone, oldPath string) error {
+	if err := checkFileStem("milestone slug", m.Slug); err != nil {
+		return err
+	}
 	newPath := filepath.Join(r.dir(), m.Slug+".md")
 	if oldPath != newPath {
 		if _, err := os.Stat(newPath); err == nil {

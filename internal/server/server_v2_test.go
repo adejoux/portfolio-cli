@@ -14,7 +14,7 @@ import (
 func TestCreateIssueAPI(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/issues", bytes.NewBufferString(`{
+	req := newRequest(http.MethodPost, "/api/v1/issues", bytes.NewBufferString(`{
 		"title":"Trace OAuth callback",
 		"project":"api",
 		"description":"## Work\n\nAdd tracing.",
@@ -48,7 +48,7 @@ func TestCreateIssueAPI(t *testing.T) {
 func TestPatchIssueRejectsStaleRevision(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(
+	req := newRequest(
 		http.MethodPatch,
 		"/api/v1/issues/iss_oauth",
 		bytes.NewBufferString(`{"description":"new content"}`),
@@ -68,7 +68,7 @@ func TestPatchIssueRejectsStaleRevision(t *testing.T) {
 func TestPatchIssueWithCurrentRevision(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(
+	req := newRequest(
 		http.MethodPatch,
 		"/api/v1/issues/iss_oauth",
 		bytes.NewBufferString(`{"description":"updated from web","status":"In progress"}`),
@@ -95,7 +95,7 @@ func TestPatchIssueWithCurrentRevision(t *testing.T) {
 func TestCreateProjectAPI(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(
+	req := newRequest(
 		http.MethodPost,
 		"/api/v1/projects",
 		bytes.NewBufferString(`{
@@ -123,7 +123,7 @@ func TestCreateProjectAPI(t *testing.T) {
 func TestOfflineSyncPlanAPI(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(
+	req := newRequest(
 		http.MethodPost,
 		"/api/v1/sync/plan",
 		bytes.NewBufferString(`{"remote":"gitlab-main","offline":true}`),
@@ -154,7 +154,7 @@ func TestOfflineSyncPlanAPI(t *testing.T) {
 func TestOpenAPIDocumentsV2Endpoints(t *testing.T) {
 	srv, _ := serverFixture(t)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	srv.Handler().ServeHTTP(rec, newRequest(http.MethodGet, "/openapi.json", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d", rec.Code)
@@ -187,7 +187,7 @@ func TestOperationEndpoint(t *testing.T) {
 	srv.operations.progress(op.ID, 1, "half")
 
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/operations/"+op.ID, nil))
+	srv.Handler().ServeHTTP(rec, newRequest(http.MethodGet, "/api/v1/operations/"+op.ID, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}

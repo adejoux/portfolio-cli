@@ -18,7 +18,7 @@ func TestAPITrailingSlashIsCanonicalized(t *testing.T) {
 		"/api/v1/milestones/",
 		"/api/v1/health/",
 	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req := newRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 
@@ -37,7 +37,7 @@ func TestEventsTrailingSlashKeepsSSE(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/events/", nil).WithContext(ctx)
+	req := newRequest(http.MethodGet, "/api/v1/events/", nil).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -71,7 +71,7 @@ func TestDebugMiddlewarePreservesSSEFlusher(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
+	req := newRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -86,7 +86,7 @@ func TestDebugMiddlewarePreservesSSEFlusher(t *testing.T) {
 func TestHealthIdentifiesServerInstance(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req := newRequest(http.MethodGet, "/api/v1/health", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -111,7 +111,7 @@ func TestHealthIdentifiesServerInstance(t *testing.T) {
 func TestUnknownAPI404IncludesInstanceDiagnostics(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/not-a-route", nil)
+	req := newRequest(http.MethodGet, "/api/v1/not-a-route", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 

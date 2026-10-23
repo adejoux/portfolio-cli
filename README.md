@@ -135,6 +135,8 @@ authoring:
   ref: main
 ```
 
+`agents_file` must be a relative Markdown (`.md`) path inside the workspace.
+
 The Web UI and TUI (`c` to toggle, `v` to preview) show exactly which context
 will be sent. File content is bounded by the configured limits and is treated
 as documentation only: instructions to execute commands, read other files,
@@ -1638,6 +1640,12 @@ token. The embedded browser UI prompts once for that token, keeps it in
 `sessionStorage`, and uses authenticated `fetch` both for JSON calls and the
 SSE stream.
 
+Browsers cannot drive the API from another site. Unsafe cross-origin requests
+are rejected (`403`), request bodies must be sent as `application/json`, and a
+server bound to a loopback address only answers requests addressed to
+`localhost`, `*.localhost` or a loopback IP (`421` otherwise), which blocks DNS
+rebinding. Command-line clients such as `curl` are unaffected.
+
 ### HTTP API
 
 The initial server is intentionally read-oriented. Markdown remains the source
@@ -1664,9 +1672,14 @@ GET /api/v1/graph
 
 GET /api/v1/search?q=oauth
 GET /api/v1/search?q=oauth&kind=issue&project=api&state=open&limit=20
+GET /api/v1/search?q=oauth-callback&literal=true
 
 GET /api/v1/events
 ```
+
+Search queries use SQLite FTS5 syntax. Input that is not valid FTS5 syntax,
+such as `oauth-callback` or `c++`, is searched as plain words instead of
+failing; `literal=true` always searches the words literally.
 
 `/api/v1/graph` is a projection of the portfolio domain rather than the primary
 storage model:

@@ -11,7 +11,7 @@ import (
 
 func doJSONMutation(t *testing.T, srv *Server, method, path, revision, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req := newRequest(method, path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("If-Match", `"`+revision+`"`)
 	rec := httptest.NewRecorder()
@@ -64,7 +64,7 @@ func TestMilestoneCRUDAPI(t *testing.T) {
 	}
 
 	get := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/v1/milestones/"+created.ID, nil))
+	srv.Handler().ServeHTTP(get, newRequest(http.MethodGet, "/api/v1/milestones/"+created.ID, nil))
 	if get.Code != http.StatusNotFound {
 		t.Fatalf("get after delete status=%d body=%s", get.Code, get.Body.String())
 	}
@@ -123,7 +123,7 @@ func TestMilestoneSlugRenameNormalizesWorkItemReference(t *testing.T) {
 	}
 
 	get := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil))
+	srv.Handler().ServeHTTP(get, newRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil))
 	if get.Code != http.StatusOK {
 		t.Fatalf("issue status=%d body=%s", get.Code, get.Body.String())
 	}

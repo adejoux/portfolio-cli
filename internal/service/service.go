@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -39,6 +40,34 @@ func (s *Service) milestoneRepository() (*markdown.MilestoneRepository, error) {
 }
 
 var slugRx = regexp.MustCompile(`[^a-z0-9]+`)
+
+// identifierRx accepts the identifiers users may choose explicitly (project
+// IDs, milestone IDs and slugs). They become file names and cross-references,
+// so path separators, leading dots and whitespace are rejected.
+var identifierRx = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateAgentsFile checks a project's authoring agents_file setting: a
+// relative Markdown path that stays inside the project workspace.
+func ValidateAgentsFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if filepath.IsAbs(path) || clean == ".." || strings.HasPrefix(clean, "../") ||
+		!strings.EqualFold(filepath.Ext(clean), ".md") {
+		return fmt.Errorf("invalid agents file %q: use a relative Markdown (.md) path inside the workspace", path)
+	}
+	return nil
+}
+
+// ValidateIdentifier reports whether value is usable as an explicit project
+// ID, milestone ID or milestone slug.
+func ValidateIdentifier(kind, value string) error {
+	if !identifierRx.MatchString(value) {
+		return fmt.Errorf("invalid %s %q: use letters, digits, '.', '_' or '-', starting with a letter or digit", kind, value)
+	}
+	return nil
+}
 
 func Slug(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -284,6 +313,12 @@ func (s *Service) CreateProject(in CreateProjectInput) (*domain.Project, error) 
 	if in.ID == "" {
 		return nil, errors.New("project id is required")
 	}
+	if err := ValidateIdentifier("project id", in.ID); err != nil {
+		return nil, err
+	}
+	if err := ValidateAgentsFile(strings.TrimSpace(in.AgentsFile)); err != nil {
+		return nil, err
+	}
 	if existing, err := s.projects.Find(in.ID); err == nil && existing != nil {
 		return nil, fmt.Errorf("project %q already exists", in.ID)
 	}
@@ -354,6 +389,9 @@ func (s *Service) UpdateProject(ref string, in UpdateProjectInput) (*domain.Proj
 		project.Authoring.Workspace = strings.TrimSpace(*in.Workspace)
 	}
 	if in.AgentsFile != nil {
+		if err := ValidateAgentsFile(strings.TrimSpace(*in.AgentsFile)); err != nil {
+			return nil, err
+		}
 		project.Authoring.AgentsFile = strings.TrimSpace(*in.AgentsFile)
 	}
 	if in.AuthoringRef != nil {
@@ -466,6 +504,9 @@ func (s *Service) CreateMilestone(in CreateMilestoneInput) (*domain.Milestone, e
 	if slug == "" {
 		return nil, errors.New("milestone slug is required")
 	}
+	if err := ValidateIdentifier("milestone slug", slug); err != nil {
+		return nil, err
+	}
 	state, err := normalizeMilestoneState(in.State)
 	if err != nil {
 		return nil, err
@@ -479,6 +520,9 @@ func (s *Service) CreateMilestone(in CreateMilestoneInput) (*domain.Milestone, e
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
 		id = NewMilestoneID()
+	}
+	if err := ValidateIdentifier("milestone id", id); err != nil {
+		return nil, err
 	}
 	items, err := repo.List()
 	if err != nil {
@@ -534,6 +578,9 @@ func (s *Service) UpdateMilestone(ref string, in UpdateMilestoneInput) (*domain.
 		slug := strings.TrimSpace(*in.Slug)
 		if slug == "" {
 			return nil, errors.New("milestone slug cannot be empty")
+		}
+		if err := ValidateIdentifier("milestone slug", slug); err != nil {
+			return nil, err
 		}
 		m.Slug = slug
 	}

@@ -70,7 +70,7 @@ func serverFixture(t *testing.T) (*Server, config.Config) {
 
 func TestGraphEndpoint(t *testing.T) {
 	srv, _ := serverFixture(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/graph", nil)
+	req := newRequest(http.MethodGet, "/api/v1/graph", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -88,7 +88,7 @@ func TestGraphEndpoint(t *testing.T) {
 
 func TestIssueDetailEndpointReturnsMarkdownContent(t *testing.T) {
 	srv, _ := serverFixture(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil)
+	req := newRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -109,7 +109,7 @@ func TestIssueDetailEndpointReturnsMarkdownContent(t *testing.T) {
 
 func TestEpicDetailEndpointReturnsMarkdownContent(t *testing.T) {
 	srv, _ := serverFixture(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/epics/epc_auth", nil)
+	req := newRequest(http.MethodGet, "/api/v1/epics/epc_auth", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -127,7 +127,7 @@ func TestEpicDetailEndpointReturnsMarkdownContent(t *testing.T) {
 
 func TestEmbeddedUIIsServed(t *testing.T) {
 	srv, _ := serverFixture(t)
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := newRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -158,12 +158,12 @@ func TestBearerAuth(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	srv.Handler().ServeHTTP(rec, newRequest(http.MethodGet, "/api/v1/health", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized status=%d", rec.Code)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req := newRequest(http.MethodGet, "/api/v1/health", nil)
 	req.Header.Set("Authorization", "Bearer secret")
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)

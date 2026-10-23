@@ -67,6 +67,14 @@ type Server struct {
 
 	mutationMu sync.Mutex
 	token      string
+
+	// Background operations (imports, sync apply) run under bgCtx so that
+	// shutting the server down cancels in-flight GitLab calls, and Run waits
+	// for them before returning instead of exiting mid-write.
+	bgCtx          context.Context
+	stopBackground context.CancelFunc
+	background     sync.WaitGroup
+
 	instanceID string
 	handler    http.Handler
 }
@@ -104,23 +112,26 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 	events := newEventBroker()
 	llmClient, llmStatus := llm.New(cfg.LLM)
 
+	bgCtx, stopBackground := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:        cfg,
-		opts:       opts,
-		readModel:  service.NewReadModel(cfg, remote),
-		service:    service.New(items, projects, template.New(cfg), milestones),
-		items:      items,
-		projects:   projects,
-		milestones: milestones,
-		syncStore:  portfoliosync.NewStore(cfg.Storage.Root),
-		userCache:  usercache.NewStore(cfg.Storage.Root),
-		authoring:  authoring.New(cfg, llmClient),
-		llmStatus:  llmStatus,
-		events:     events,
-		operations: newOperationManager(events),
-		watcher:    newPortfolioWatcher(cfg),
-		token:      token,
-		instanceID: fmt.Sprintf("srv_%x", time.Now().UTC().UnixNano()),
+		bgCtx:          bgCtx,
+		stopBackground: stopBackground,
+		cfg:            cfg,
+		opts:           opts,
+		readModel:      service.NewReadModel(cfg, remote),
+		service:        service.New(items, projects, template.New(cfg), milestones),
+		items:          items,
+		projects:       projects,
+		milestones:     milestones,
+		syncStore:      portfoliosync.NewStore(cfg.Storage.Root),
+		userCache:      usercache.NewStore(cfg.Storage.Root),
+		authoring:      authoring.New(cfg, llmClient),
+		llmStatus:      llmStatus,
+		events:         events,
+		operations:     newOperationManager(events),
+		watcher:        newPortfolioWatcher(cfg),
+		token:          token,
+		instanceID:     fmt.Sprintf("srv_%x", time.Now().UTC().UnixNano()),
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -191,6 +202,8 @@ func (s *Server) Run(ctx context.Context) error {
 		errCh <- err
 	}()
 
+	defer s.stopBackgroundOperations()
+
 	select {
 	case <-ctx.Done():
 		cancelWatch()
@@ -202,6 +215,31 @@ func (s *Server) Run(ctx context.Context) error {
 		return <-errCh
 	case err := <-errCh:
 		return err
+	}
+}
+
+// goBackground runs an asynchronous operation that Run waits for on shutdown.
+func (s *Server) goBackground(run func()) {
+	s.background.Add(1)
+	go func() {
+		defer s.background.Done()
+		run()
+	}()
+}
+
+// stopBackgroundOperations cancels running imports and sync applies, then
+// waits a bounded time for them to stop so their last local write completes.
+func (s *Server) stopBackgroundOperations() {
+	s.stopBackground()
+	done := make(chan struct{})
+	go func() {
+		s.background.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		s.opts.Logger.Printf("background operations still running after shutdown timeout")
 	}
 }
 
@@ -319,6 +357,14 @@ func (s *Server) routes() http.Handler {
 	var handler http.Handler = mux
 	if s.token != "" {
 		handler = s.authMiddleware(handler)
+	}
+	// Browsers must not be able to drive this API from another site. Cross-origin
+	// protection rejects unsafe cross-site requests (CSRF), and the Host check
+	// defeats DNS rebinding against a loopback listener, where an attacker's
+	// hostname resolves to 127.0.0.1 and the browser treats it as same-origin.
+	handler = http.NewCrossOriginProtection().Handler(handler)
+	if isLoopbackListen(s.opts.Listen) {
+		handler = loopbackHostMiddleware(handler)
 	}
 	// Keep route normalization and the server-instance header outside auth so
 	// even rejected/diagnostic requests identify the process that answered.
@@ -493,7 +539,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			filters.Limit = n
 		}
 	}
+	literal := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("literal")), "true")
+	if literal {
+		query = portfoliosearch.LiteralQuery(query)
+	}
 	results, err := s.readModel.Search(r.Context(), query, filters)
+	if err != nil && !literal && r.Context().Err() == nil {
+		// Everyday input such as "oauth-callback", "c++" or a stray quote is
+		// not valid FTS5 syntax. Retry it as plain words rather than failing,
+		// so FTS operators keep working for those who use them.
+		results, err = s.readModel.Search(r.Context(), portfoliosearch.LiteralQuery(query), filters)
+	}
 	if err != nil {
 		writeProblem(w, http.StatusInternalServerError, err.Error())
 		return
@@ -690,6 +746,33 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// loopbackHostMiddleware only serves requests addressed to a loopback host
+// name. A server bound to 127.0.0.1 is otherwise reachable from any web page
+// through DNS rebinding, which would let that page read the portfolio and
+// trigger mutations or GitLab synchronization.
+func loopbackHostMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHost(r.Host) {
+			writeProblem(w, http.StatusMisdirectedRequest, "host is not allowed; use localhost or 127.0.0.1")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) debugMiddleware(next http.Handler) http.Handler {

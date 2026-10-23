@@ -17,7 +17,7 @@ func TestSyncApplyRejectsInvalidConflictOverride(t *testing.T) {
 		"conflictPolicy":"fail",
 		"conflictOverrides":{"iss_oauth":"merge"}
 	}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync/apply", strings.NewReader(body))
+	req := newRequest(http.MethodPost, "/api/v1/sync/apply", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("If-Match", `"`+itoaRevision(revision)+`"`)
 	rec := httptest.NewRecorder()
