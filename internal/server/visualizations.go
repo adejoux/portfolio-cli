@@ -206,7 +206,7 @@ func projectVisualizations(cfg config.Config, snap service.Snapshot) Visualizati
 		if group := milestones[milestoneID]; group != nil {
 			updateVisualizationGroup(group, item)
 		}
-		addDimension("kind", string(item.Kind), strings.Title(string(item.Kind)), item)
+		addDimension("kind", string(item.Kind), capitalize(string(item.Kind)), item)
 		addDimension("project", item.Project, firstNonEmpty(projectName, "No project"), item)
 		addDimension("milestone", milestoneID, firstNonEmpty(milestoneName, "No milestone"), item)
 		addDimension("status", item.Status, firstNonEmpty(item.Status, "No status"), item)

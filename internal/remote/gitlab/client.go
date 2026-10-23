@@ -335,41 +335,6 @@ func (c *Client) debugGraphQLResponse(status int, raw []byte) {
 	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=graphql direction=response_end")
 }
 
-func (c *Client) debugRESTRequest(method, path string, payload []byte) {
-	out := c.debugOut
-	if out == nil {
-		out = io.Discard
-	}
-	fmt.Fprintf(out, "\nlevel=DEBUG component=gitlab transport=rest direction=request method=%s path=%q\n", method, path)
-	if len(payload) > 0 {
-		fmt.Fprintln(out, "payload:")
-		var pretty bytes.Buffer
-		if json.Indent(&pretty, payload, "", "  ") == nil {
-			fmt.Fprintln(out, pretty.String())
-		} else {
-			fmt.Fprintln(out, string(payload))
-		}
-	} else {
-		fmt.Fprintln(out, "payload: <empty>")
-	}
-	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=rest direction=request_end")
-}
-
-func (c *Client) debugRESTResponse(method, path string, status int, raw []byte) {
-	out := c.debugOut
-	if out == nil {
-		out = io.Discard
-	}
-	fmt.Fprintf(out, "level=DEBUG component=gitlab transport=rest direction=response method=%s path=%q http_status=%d\n", method, path, status)
-	var pretty bytes.Buffer
-	if json.Indent(&pretty, raw, "", "  ") == nil {
-		fmt.Fprintln(out, pretty.String())
-	} else {
-		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
-	}
-	fmt.Fprintln(out, "level=DEBUG component=gitlab transport=rest direction=response_end")
-}
-
 func (c *Client) WorkItemTypeID(ctx context.Context, namespacePath string, kind domain.Kind) (string, error) {
 	q := operationDocument(OpWorkItemTypes)
 	var data struct {

@@ -709,18 +709,6 @@ func (a *Applier) applyDependencyResolutions(items []*domain.WorkItem, opts Appl
 	return nil
 }
 
-func saveProgress(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteUpdatedAt time.Time) error {
-	if snapshot.Items == nil {
-		snapshot.Items = map[string]SnapshotItem{}
-	}
-	ref := item.Remotes[remote]
-	snapshot.Remote = remote
-	snapshot.RefreshedAt = time.Now().UTC()
-	snapshot.Items[item.ID] = SnapshotItem{ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State, Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference, RemoteUpdatedAt: remoteUpdatedAt}
-	delete(snapshot.PendingRemoteChanges, ref.ID)
-	return store.Save(*snapshot)
-}
-
 func saveProgressWithRemote(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
 	if snapshot.Items == nil {
 		snapshot.Items = map[string]SnapshotItem{}

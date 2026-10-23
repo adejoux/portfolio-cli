@@ -1647,7 +1647,6 @@ func (m *Model) refreshImportBrowsers() {
 			}
 			projectID := ""
 			if entry.Kind == domain.KindIssue {
-				projectID = entry.ProjectID
 				if project := m.portfolioIndex.ProjectByGitLabPath(entry.ProjectPath); project != nil {
 					projectID, entry.ProjectID, entry.Project = project.ID, project.ID, project.Name
 				} else {
@@ -3270,28 +3269,6 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	return []string{gutter + primary, gutter + secondary}
 }
 
-func (m Model) renderRowSecondaryContent(metadata string, labels []string, width int) string {
-	metadata = strings.TrimSpace(metadata)
-	metadataText := m.styles.Muted.Render(truncate(metadata, width))
-	if len(sortedUniqueLabels(labels)) == 0 {
-		return metadataText
-	}
-	allLabels := m.compactLabels(labels, 1<<20)
-	if metadata == "" {
-		return m.compactLabels(labels, width)
-	}
-	if lipgloss.Width(metadataText)+2+lipgloss.Width(allLabels) <= width {
-		return allLabels + m.styles.Muted.Render("  ·  ") + metadataText
-	}
-
-	labelWidth := max(10, width*45/100)
-	labelWidth = min(labelWidth, max(1, width-3))
-	metadataWidth := max(1, width-labelWidth-2)
-	metadataText = m.styles.Muted.Render(truncate(metadata, metadataWidth))
-	labelText := m.compactLabels(labels, labelWidth)
-	return padToWidth(labelText, labelWidth) + "  " + metadataText
-}
-
 func (m Model) rowPrimaryMetadata(r row, width int) string {
 	layout := listColumnsForWidth(width)
 	if !layout.status {
@@ -3762,26 +3739,6 @@ func containsFieldDiff(diffs []portfoliosync.FieldDiff, field string) bool {
 		}
 	}
 	return false
-}
-
-func conflictLocalSummary(r row, width int) string {
-	parts := []string{}
-	if r.State != "" {
-		parts = append(parts, "state: "+r.State)
-	}
-	if r.Project != "" {
-		parts = append(parts, "project: "+r.Project)
-	}
-	if r.Milestone != "" {
-		parts = append(parts, "milestone: "+r.Milestone)
-	}
-	if len(r.Labels) > 0 {
-		parts = append(parts, "labels: "+strings.Join(r.Labels, ", "))
-	}
-	if len(parts) == 0 {
-		parts = append(parts, "Local work item")
-	}
-	return wrapPlain(strings.Join(parts, "\n"), width)
 }
 
 func (m Model) renderStatusBar(width int) string {

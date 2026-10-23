@@ -1942,7 +1942,7 @@ func newMilestoneStateCmd(action string) *cobra.Command {
 		if err := repo.Save(m); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\n", strings.Title(action), m.Title)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s milestone %s\n", capitalize(action), m.Title)
 		return nil
 	}}
 }

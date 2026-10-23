@@ -245,7 +245,7 @@ func (r *ContextResolver) loadCache(project string) (ContextDocument, error) {
 
 func safeJoin(root, relative string) (string, error) {
 	if !safeRepositoryPath(relative) {
-		return "", fmt.Errorf("path must be relative and must not contain ..")
+		return "", errors.New("path must be relative and must not contain .. components")
 	}
 	return filepath.Join(root, filepath.FromSlash(relative)), nil
 }

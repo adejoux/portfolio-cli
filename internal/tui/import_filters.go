@@ -293,19 +293,6 @@ func (m Model) importItemCount(kind importFilterKind) int {
 	}
 }
 
-func (m Model) importVisibleCount(kind importFilterKind) int {
-	switch kind {
-	case importFilterProjects:
-		return len(m.projectImport.Visible)
-	case importFilterIssues, importFilterEpics:
-		return len(m.workItemImport.Visible)
-	case importFilterMilestones:
-		return len(m.milestoneImport.Visible)
-	default:
-		return 0
-	}
-}
-
 func (m Model) importMatchingCount(kind importFilterKind, filters FilterSet) int {
 	now := time.Now()
 	count := 0
