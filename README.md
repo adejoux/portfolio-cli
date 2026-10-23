@@ -578,7 +578,33 @@ To overwrite GitLab from local Markdown regardless of which side is newer, force
 portfolio sync apply --remote gitlab-main --source=local
 ```
 
-After every successful push or pull, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. The baseline stores both the local checksum and the normalized GitLab checksum. If only GitLab changed, the change is pulled into Markdown. If only Markdown changed, it is pushed. If both sides changed, apply stops with a conflict unless a source is chosen.
+After every successful push or pull, the local `remotes` reference and `.portfolio/sync/<remote>.json` baseline are persisted. The baseline stores both the local checksum and the normalized GitLab checksum. If only GitLab changed, the change is pulled into Markdown. If only Markdown changed, it is pushed. If both sides changed, the item is reported as a conflict and left untouched unless a source or conflict policy is chosen; the other items still synchronize.
+
+### When an item cannot be synchronized
+
+A problem on one item does not stop the others. Each item ends up in one of
+three outcomes:
+
+- **Synchronized.**
+- **Blocked**: nothing was sent to GitLab, because the item refers to something
+  that does not exist (a label, user or status unknown to GitLab, an unmapped
+  parent or milestone), is in conflict, or depends on a parent that could not
+  be synchronized in this run. Labels, users and statuses are checked before
+  anything is written.
+- **Failed**: GitLab rejected or could not apply the write. Temporary failures
+  (network, rate limiting, server errors) are marked as such; sync again.
+
+`sync apply` lists every blocked and failed item with the reason and how to
+fix it, and exits with an error when at least one item failed. The web UI and
+the TUI show the same per-item outcome.
+
+The run stops early only when continuing cannot help: GitLab rejects the token
+(HTTP 401), GitLab fails three times in a row, a local file cannot be written,
+or the run is cancelled. Work done before that point is kept and reported.
+
+An item created in GitLab whose state or status could not be set afterwards
+keeps its GitLab link; the next sync applies the missing state without
+creating a duplicate. The same holds for a milestone created closed.
 
 ## Global milestones
 

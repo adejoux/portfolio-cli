@@ -46,6 +46,23 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 		}
 	}
 	result := ApplyResult{}
+	tracker := &failureTracker{}
+	// fail records a GitLab failure on one milestone and carries on; items
+	// that reference a milestone left without a GitLab link are then blocked
+	// by the work item preflight. It returns a non-nil error only when the
+	// whole run must stop.
+	fail := func(m *domain.Milestone, action Action, err error) error {
+		record, fatal := tracker.classify(ctx, err)
+		if record {
+			result.addFailure(newFailedItem(m.ID, domain.KindMilestone, m.Title, action, err))
+		}
+		return fatal
+	}
+	block := func(m *domain.Milestone, reason, hint string) {
+		result.Blocked++
+		result.BlockedItems = append(result.BlockedItems, BlockedItem{ID: m.ID, Kind: domain.KindMilestone, Title: m.Title, Reason: reason, Hint: hint})
+	}
+	conflictHint := "Choose which side wins for this milestone: GitLab (TUI: r, CLI: --conflict=remote) or local (TUI: l, CLI: --conflict=local)."
 	for _, change := range changes {
 		if !milestoneSelected(opts, byRef[change.ID], items) {
 			continue
@@ -92,7 +109,8 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 					continue
 				default:
 					removeMilestoneFromIndex(byRef, m)
-					result.Blocked++
+					block(m, "GitLab milestone was deleted while the local milestone changed",
+						"Recreate it in GitLab (CLI: --conflict=local) or accept the deletion (CLI: --conflict=remote).")
 					continue
 				}
 			} else {
@@ -124,7 +142,8 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 					case ConflictLocal:
 						// Continue below and overwrite GitLab from the local milestone.
 					default:
-						return result, byRef, fmt.Errorf("conflict on milestone %s: GitLab link exists but no sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
+						block(m, "conflict: the milestone is linked to GitLab but has no sync baseline", conflictHint)
+						continue
 					}
 				} else {
 					localChanged = prev.Checksum != ChecksumMilestone(m)
@@ -142,7 +161,8 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 						case ConflictLocal:
 							// Continue below and overwrite GitLab from the local milestone.
 						default:
-							return result, byRef, fmt.Errorf("conflict on milestone %s: local and GitLab changed since the last sync baseline (use --conflict=remote to pull GitLab or --conflict=local to overwrite GitLab)", m.ID)
+							block(m, "conflict: local and GitLab both changed since the last sync", conflictHint)
+							continue
 						}
 					case remoteHasChanged && !localChanged:
 						if err := pullMilestone(repo, store, remoteName, snapshot, m, remoteMilestone); err != nil {
@@ -165,25 +185,47 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 		case ActionCreate:
 			rm, err := client.CreateGroupMilestone(ctx, groupPath, gitlabremote.MilestoneInput{Title: m.Title, Description: m.Description, StartDate: m.StartDate, DueDate: m.DueDate})
 			if err != nil {
-				return result, byRef, fmt.Errorf("create milestone %s: %w", m.ID, err)
+				if fatal := fail(m, ActionCreate, fmt.Errorf("create milestone %s: %w", m.ID, err)); fatal != nil {
+					return result, byRef, fatal
+				}
+				continue
 			}
 			if m.Remotes == nil {
 				m.Remotes = map[string]domain.RemoteRef{}
 			}
 			m.Remotes[remoteName] = domain.RemoteRef{ID: strconv.Itoa(rm.ID), IID: strconv.Itoa(rm.IID), Reference: "%" + strconv.Itoa(rm.IID), URL: rm.WebURL}
-			if m.State == "closed" {
-				rm, err = client.UpdateGroupMilestone(ctx, groupPath, strconv.Itoa(rm.ID), gitlabremote.MilestoneInput{Title: m.Title, Description: m.Description, StartDate: m.StartDate, DueDate: m.DueDate, StateEvent: "close"})
-				if err != nil {
-					return result, byRef, err
-				}
-			}
+			// Save the link before anything else can fail, otherwise a retry
+			// would create the milestone a second time.
 			if err := repo.Save(m); err != nil {
-				return result, byRef, err
-			}
-			if err := saveMilestoneProgress(store, remoteName, snapshot, m, rm); err != nil {
-				return result, byRef, err
+				return result, byRef, localWrite(fmt.Errorf("created milestone %s in GitLab as %%%d but could not save the reference locally; link it manually before syncing again: %w", m.ID, rm.IID, err))
 			}
 			result.Created++
+			if m.State == "closed" {
+				closed, err := client.UpdateGroupMilestone(ctx, groupPath, strconv.Itoa(rm.ID), gitlabremote.MilestoneInput{Title: m.Title, Description: m.Description, StartDate: m.StartDate, DueDate: m.DueDate, StateEvent: "close"})
+				if err != nil {
+					// Record GitLab's open state as the baseline so the next run
+					// pushes the close as a plain local change.
+					asCreated := *m
+					asCreated.State = strings.ToLower(rm.State)
+					if saveErr := saveMilestoneProgress(store, remoteName, snapshot, &asCreated, rm); saveErr != nil {
+						return result, byRef, localWrite(saveErr)
+					}
+					if fatal := fail(m, ActionCreate, &itemError{
+						action:    ActionCreate,
+						err:       fmt.Errorf("created milestone %s in GitLab but closing it failed: %w", m.ID, err),
+						hint:      "The milestone exists in GitLab; the next sync closes it again.",
+						retryable: true,
+					}); fatal != nil {
+						return result, byRef, fatal
+					}
+					continue
+				}
+				rm = closed
+			}
+			if err := saveMilestoneProgress(store, remoteName, snapshot, m, rm); err != nil {
+				return result, byRef, localWrite(err)
+			}
+			tracker.success()
 		case ActionUpdate, ActionClose:
 			ref := m.Remotes[remoteName]
 			stateEvent := ""
@@ -194,8 +236,12 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 			}
 			rm, err := client.UpdateGroupMilestone(ctx, groupPath, ref.ID, gitlabremote.MilestoneInput{Title: m.Title, Description: m.Description, StartDate: m.StartDate, DueDate: m.DueDate, StateEvent: stateEvent})
 			if err != nil {
-				return result, byRef, fmt.Errorf("update milestone %s: %w", m.ID, err)
+				if fatal := fail(m, change.Action, fmt.Errorf("update milestone %s: %w", m.ID, err)); fatal != nil {
+					return result, byRef, fatal
+				}
+				continue
 			}
+			tracker.success()
 			ref.IID = strconv.Itoa(rm.IID)
 			ref.Reference = "%" + ref.IID
 			if rm.WebURL != "" {
