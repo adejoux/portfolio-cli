@@ -51,20 +51,20 @@ type FieldDiff struct {
 }
 
 type Change struct {
-	Action        Action      `json:"action"`
-	Kind          domain.Kind `json:"kind"`
-	ID            string      `json:"id"`
-	Title         string      `json:"title"`
-	Remote        string      `json:"remote,omitempty"`
-	Fields        []string    `json:"fields,omitempty"`
-	Checksum      string      `json:"checksum,omitempty"`
-	Local         *ItemState  `json:"local,omitempty"`
-	RemoteState   *ItemState  `json:"remoteState,omitempty"`
-	Diffs         []FieldDiff `json:"diffs,omitempty"`
-	BlockedReason string      `json:"blockedReason,omitempty"`
-	BlockedHint   string      `json:"blockedHint,omitempty"`
-	BlockedDependency string   `json:"blockedDependency,omitempty"`
-	BlockedReference  string   `json:"blockedReference,omitempty"`
+	Action            Action      `json:"action"`
+	Kind              domain.Kind `json:"kind"`
+	ID                string      `json:"id"`
+	Title             string      `json:"title"`
+	Remote            string      `json:"remote,omitempty"`
+	Fields            []string    `json:"fields,omitempty"`
+	Checksum          string      `json:"checksum,omitempty"`
+	Local             *ItemState  `json:"local,omitempty"`
+	RemoteState       *ItemState  `json:"remoteState,omitempty"`
+	Diffs             []FieldDiff `json:"diffs,omitempty"`
+	BlockedReason     string      `json:"blockedReason,omitempty"`
+	BlockedHint       string      `json:"blockedHint,omitempty"`
+	BlockedDependency string      `json:"blockedDependency,omitempty"`
+	BlockedReference  string      `json:"blockedReference,omitempty"`
 }
 
 type Plan struct {
@@ -103,7 +103,7 @@ type Snapshot struct {
 	RefreshedAt          time.Time                     `json:"refreshed_at"`
 	RemoteScanAt         time.Time                     `json:"remote_scan_at,omitempty"`
 	RemoteFullScanAt     time.Time                     `json:"remote_full_scan_at,omitempty"`
-	PendingRemoteChanges map[string]time.Time           `json:"pending_remote_changes,omitempty"`
+	PendingRemoteChanges map[string]time.Time          `json:"pending_remote_changes,omitempty"`
 	Items                map[string]SnapshotItem       `json:"items"`
 	Collections          map[string]CollectionSnapshot `json:"collections,omitempty"`
 }

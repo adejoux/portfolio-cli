@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestWorkItemImportBrowserFiltersByTitleIIDAndProject(t *testing.T) {

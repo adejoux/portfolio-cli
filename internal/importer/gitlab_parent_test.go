@@ -92,7 +92,7 @@ func gitLabImportItem(id, iid, title, namespace, parentID string) map[string]any
 	}
 	return map[string]any{
 		"id": id, "iid": iid, "title": title, "state": "OPEN",
-		"namespace": map[string]any{"fullPath": namespace},
+		"namespace":    map[string]any{"fullPath": namespace},
 		"workItemType": map[string]any{"name": "Issue"},
 		"widgets":      widgets,
 	}

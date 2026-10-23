@@ -52,16 +52,16 @@ const (
 )
 
 type ApplyOptions struct {
-	Force             bool // Deprecated compatibility alias for ConflictLocal.
-	ConflictPolicy    ConflictPolicy
-	ConflictOverrides map[string]ConflictPolicy
-	Source             SyncSource
-	SourceOverrides    map[string]SyncSource
+	Force                 bool // Deprecated compatibility alias for ConflictLocal.
+	ConflictPolicy        ConflictPolicy
+	ConflictOverrides     map[string]ConflictPolicy
+	Source                SyncSource
+	SourceOverrides       map[string]SyncSource
 	DependencyResolutions map[string]DependencyResolution
-	ItemIDs           []string
-	DebugGraphQL      bool
-	DebugOut          io.Writer
-	Progress          ProgressFunc
+	ItemIDs               []string
+	DebugGraphQL          bool
+	DebugOut              io.Writer
+	Progress              ProgressFunc
 }
 
 func (o ApplyOptions) source() SyncSource {
@@ -117,14 +117,14 @@ func (o ApplyOptions) conflictPolicyFor(id string) ConflictPolicy {
 }
 
 type ApplyResult struct {
-	Created              int `json:"created"`
-	Updated              int `json:"updated"`
-	Pulled               int `json:"pulled"`
-	Closed               int `json:"closed"`
-	Skipped              int `json:"skipped"`
-	Blocked              int `json:"blocked"`
-	ImportedMembers      int `json:"importedMembers,omitempty"`
-	MissingRemoteMembers int `json:"missingRemoteMembers,omitempty"`
+	Created              int           `json:"created"`
+	Updated              int           `json:"updated"`
+	Pulled               int           `json:"pulled"`
+	Closed               int           `json:"closed"`
+	Skipped              int           `json:"skipped"`
+	Blocked              int           `json:"blocked"`
+	ImportedMembers      int           `json:"importedMembers,omitempty"`
+	MissingRemoteMembers int           `json:"missingRemoteMembers,omitempty"`
 	BlockedItems         []BlockedItem `json:"blockedItems,omitempty"`
 }
 

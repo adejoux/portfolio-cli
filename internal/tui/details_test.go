@@ -103,7 +103,7 @@ func TestBlockedDetailsShowCollectionReason(t *testing.T) {
 	m := testListModel(nil)
 	m.collectionChanges = []portfoliosync.CollectionChange{{
 		ID: "epic:root::outside/app#4", Action: portfoliosync.CollectionBlocked,
-		Reason: "GitLab project \"outside/app\" is outside configured group \"platform\"",
+		Reason:      "GitLab project \"outside/app\" is outside configured group \"platform\"",
 		BlockedHint: "Configure a remote whose group_path contains \"outside/app\".",
 	}}
 	r := row{ID: m.collectionChanges[0].ID, Action: portfoliosync.ActionBlocked,

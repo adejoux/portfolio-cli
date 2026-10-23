@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func testListModel(rows []row) Model {

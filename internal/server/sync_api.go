@@ -314,12 +314,12 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 	})
 	applier := portfoliosync.NewApplier(s.cfg, s.items, s.projects, s.syncStore)
 	result, err := applier.Apply(ctx, remoteName, items, portfoliosync.ApplyOptions{
-		ConflictPolicy:    input.ConflictPolicy,
-		ConflictOverrides: input.ConflictOverrides,
-		Source:             input.Source,
-		SourceOverrides:    input.SourceOverrides,
+		ConflictPolicy:        input.ConflictPolicy,
+		ConflictOverrides:     input.ConflictOverrides,
+		Source:                input.Source,
+		SourceOverrides:       input.SourceOverrides,
 		DependencyResolutions: input.DependencyResolutions,
-		ItemIDs:           input.ItemIDs,
+		ItemIDs:               input.ItemIDs,
 		Progress: func(event portfoliosync.ProgressEvent) {
 			s.operations.syncProgress(operationID, event)
 		},

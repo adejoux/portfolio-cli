@@ -507,7 +507,7 @@ func isBatchLimitError(err error) bool {
 // IsMissingWorkItemError reports GitLab's specific inaccessible/missing work-item response.
 // It does not prove deletion: permission changes can produce the same response.
 func IsMissingWorkItemError(err error) bool {
- return isMissingWorkItemError(err)
+	return isMissingWorkItemError(err)
 }
 
 func isMissingWorkItemError(err error) bool {

@@ -20,7 +20,7 @@ func TestIssueImportListUpdatesWithoutClosing(t *testing.T) {
 			{Kind: domain.KindIssue, IID: "43", Title: "Other", ProjectID: "api", ProjectPath: "group/api"},
 		},
 		Selected: map[string]bool{"api:42": true, "api:43": true},
-		Facets: importFilterState{Filters: FilterSet{FilterImported: []string{"new"}}},
+		Facets:   importFilterState{Filters: FilterSet{FilterImported: []string{"new"}}},
 	}
 	m.workItemImport.rebuild()
 
@@ -51,11 +51,11 @@ func TestProjectAndMilestoneImportListsReconcileLoadedFiles(t *testing.T) {
 	m := testListModel(nil)
 	m.remote = "gitlab-main"
 	m.projectImport = &projectImportModel{
-		Items: []projectImportEntry{{Remote: gitlabremote.Project{PathWithNamespace: "group/api"}}},
+		Items:  []projectImportEntry{{Remote: gitlabremote.Project{PathWithNamespace: "group/api"}}},
 		Facets: importFilterState{Filters: FilterSet{FilterImported: []string{"new"}}},
 	}
 	m.milestoneImport = &milestoneImportModel{
-		Items: []milestoneImportEntry{{Remote: gitlabremote.Milestone{ID: 17, IID: 3}}},
+		Items:  []milestoneImportEntry{{Remote: gitlabremote.Milestone{ID: 17, IID: 3}}},
 		Facets: importFilterState{Filters: FilterSet{FilterImported: []string{"new"}}},
 	}
 	m.projects = []*domain.Project{{ID: "api", GitLab: domain.ProjectGitLab{Remote: "gitlab-main", Path: "group/api"}}}

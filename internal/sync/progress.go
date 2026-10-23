@@ -15,15 +15,15 @@ const (
 )
 
 type ProgressEvent struct {
-	Phase        ProgressPhase `json:"phase"`
-	PhaseIndex   int           `json:"phaseIndex"`
-	PhaseCount   int           `json:"phaseCount"`
-	Current      int           `json:"current"`
-	Total        int           `json:"total"`
-	ItemID       string        `json:"itemId,omitempty"`
-	ItemTitle    string        `json:"itemTitle,omitempty"`
-	Message      string        `json:"message"`
-	Indeterminate bool         `json:"indeterminate,omitempty"`
+	Phase         ProgressPhase `json:"phase"`
+	PhaseIndex    int           `json:"phaseIndex"`
+	PhaseCount    int           `json:"phaseCount"`
+	Current       int           `json:"current"`
+	Total         int           `json:"total"`
+	ItemID        string        `json:"itemId,omitempty"`
+	ItemTitle     string        `json:"itemTitle,omitempty"`
+	Message       string        `json:"message"`
+	Indeterminate bool          `json:"indeterminate,omitempty"`
 }
 
 type ProgressFunc func(ProgressEvent)
@@ -40,4 +40,3 @@ func (o ApplyOptions) reportProgress(event ProgressEvent) {
 	}
 	o.Progress(event)
 }
-

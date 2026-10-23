@@ -63,9 +63,9 @@ type viewState struct {
 
 type Model struct {
 	shortcutHelp *shortcutHelp
-	cfg        config.Config
-	configPath string
-	remote     string
+	cfg          config.Config
+	configPath   string
+	remote       string
 
 	itemsRepo     *markdown.Repository
 	projectRepo   *markdown.ProjectRepository
@@ -659,28 +659,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.loadCmd()
 	case llmProgressMsg:
-        if m.createForm==nil || m.createForm.Assistant==nil || !m.createForm.Assistant.Busy {return m,nil}
-        a:=m.createForm.Assistant
-        a.Stage=msg.progress.Stage
-        a.Generated=msg.progress.Text
-        a.Bytes=msg.progress.Bytes
-        if msg.progress.ReasoningBytes>0 {
-            a.Reasoning=msg.progress.Reasoning
-            a.ReasoningBytes=msg.progress.ReasoningBytes
-        }
-        return m,waitLLMEvent(a.Events)
-    case llmCancelledMsg:
-        return m,nil
-    case llmDraftMsg:
-        m.busy = false
+		if m.createForm == nil || m.createForm.Assistant == nil || !m.createForm.Assistant.Busy {
+			return m, nil
+		}
+		a := m.createForm.Assistant
+		a.Stage = msg.progress.Stage
+		a.Generated = msg.progress.Text
+		a.Bytes = msg.progress.Bytes
+		if msg.progress.ReasoningBytes > 0 {
+			a.Reasoning = msg.progress.Reasoning
+			a.ReasoningBytes = msg.progress.ReasoningBytes
+		}
+		return m, waitLLMEvent(a.Events)
+	case llmCancelledMsg:
+		return m, nil
+	case llmDraftMsg:
+		m.busy = false
 		if m.createForm == nil || m.createForm.Assistant == nil {
 			return m, nil
 		}
 		m.createForm.Assistant.Busy = false
-        if m.createForm.Assistant.Cancel!=nil {m.createForm.Assistant.Cancel();m.createForm.Assistant.Cancel=nil}
-        m.createForm.Assistant.Events=nil
+		if m.createForm.Assistant.Cancel != nil {
+			m.createForm.Assistant.Cancel()
+			m.createForm.Assistant.Cancel = nil
+		}
+		m.createForm.Assistant.Events = nil
 		if msg.err != nil {
-            m.logError("LLM generation failed",msg.err,"stage",m.createForm.Assistant.Stage,"received_bytes",m.createForm.Assistant.Bytes,"elapsed",time.Since(m.createForm.Assistant.Started).String())
+			m.logError("LLM generation failed", msg.err, "stage", m.createForm.Assistant.Stage, "received_bytes", m.createForm.Assistant.Bytes, "elapsed", time.Since(m.createForm.Assistant.Started).String())
 			m.createForm.Assistant.Error = msg.err.Error()
 			m.err = msg.err
 			m.status = "Writing assistant failed"
@@ -1038,7 +1043,9 @@ func (m *Model) showIssuesForEpic(epicID string) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.shortcutHelp != nil { return m.handleShortcutHelpKey(msg) }
+	if m.shortcutHelp != nil {
+		return m.handleShortcutHelpKey(msg)
+	}
 	if msg.String() == "f1" || (msg.String() == "?" && !m.searching && m.createForm == nil && m.filterPanel == nil && m.projectImport == nil && m.workItemImport == nil && m.milestoneImport == nil) {
 		m.shortcutHelp = &shortcutHelp{}
 		return m, nil
@@ -2988,7 +2995,7 @@ func (m Model) render() string {
 
 	var body string
 	if m.shortcutHelp != nil {
-		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderShortcutHelp(max(18,w-6),bodyH-2))
+		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderShortcutHelp(max(18, w-6), bodyH-2))
 	} else if m.filterPanel != nil {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderFilterPanel(max(18, w-6), bodyH-2))
 	} else if m.syncConfirm != nil {
@@ -4786,44 +4793,54 @@ func max(a, b int) int {
 	return b
 }
 
- 
 // synthesizeSelectedEpic opens the edit form with the LLM synthesis assistant.
 func (m Model) synthesizeSelectedEpic() (tea.Model, tea.Cmd) {
- r,ok:=m.selected()
- if !ok || r.Synthetic || r.Kind!=domain.KindEpic {
-  m.err=fmt.Errorf("select an epic to synthesize")
-  m.status="Epic synthesis unavailable"
-  return m,nil
- }
- if m.busy {m.status="Wait for the current operation to finish";return m,nil}
- if !m.llmStatus.Available {
-  m.err=fmt.Errorf("LLM assistant unavailable: check the LLM provider configuration")
-  m.status="Epic synthesis unavailable"
-  return m,nil
- }
- item,err:=m.itemsRepo.Find(domain.KindEpic,r.ID)
- if err!=nil {m.err=err;m.status="Cannot load epic";return m,nil}
- if strings.TrimSpace(item.Description)!="" {
-  m.err=fmt.Errorf("epic %q already has a description; synthesis only fills empty descriptions",item.Title)
-  m.status="Epic synthesis skipped"
-  return m,nil
- }
- _,count,_:=m.epicEvidence(r.ID)
- if count==0 {
-  m.err=fmt.Errorf("epic %q has no linked local issues; import or attach issues before synthesis",item.Title)
-  m.status="Epic synthesis unavailable"
-  return m,nil
- }
- form,err:=m.newContextualEditForm()
- if err!=nil {m.err=err;m.status="Cannot edit epic";return m,nil}
- m.createForm=form
- _=prepareCreateForm(form)
- next,cmd:=m.startEpicSynthesis()
- updated:=next.(Model)
- if updated.createForm!=nil && updated.createForm.Assistant==nil {
-  updated.createForm=nil
-  updated.err=fmt.Errorf("epic synthesis could not start: %s",updated.status)
-  updated.status="Epic synthesis unavailable"
- }
- return updated,cmd
+	r, ok := m.selected()
+	if !ok || r.Synthetic || r.Kind != domain.KindEpic {
+		m.err = fmt.Errorf("select an epic to synthesize")
+		m.status = "Epic synthesis unavailable"
+		return m, nil
+	}
+	if m.busy {
+		m.status = "Wait for the current operation to finish"
+		return m, nil
+	}
+	if !m.llmStatus.Available {
+		m.err = fmt.Errorf("LLM assistant unavailable: check the LLM provider configuration")
+		m.status = "Epic synthesis unavailable"
+		return m, nil
+	}
+	item, err := m.itemsRepo.Find(domain.KindEpic, r.ID)
+	if err != nil {
+		m.err = err
+		m.status = "Cannot load epic"
+		return m, nil
+	}
+	if strings.TrimSpace(item.Description) != "" {
+		m.err = fmt.Errorf("epic %q already has a description; synthesis only fills empty descriptions", item.Title)
+		m.status = "Epic synthesis skipped"
+		return m, nil
+	}
+	_, count, _ := m.epicEvidence(r.ID)
+	if count == 0 {
+		m.err = fmt.Errorf("epic %q has no linked local issues; import or attach issues before synthesis", item.Title)
+		m.status = "Epic synthesis unavailable"
+		return m, nil
+	}
+	form, err := m.newContextualEditForm()
+	if err != nil {
+		m.err = err
+		m.status = "Cannot edit epic"
+		return m, nil
+	}
+	m.createForm = form
+	_ = prepareCreateForm(form)
+	next, cmd := m.startEpicSynthesis()
+	updated := next.(Model)
+	if updated.createForm != nil && updated.createForm.Assistant == nil {
+		updated.createForm = nil
+		updated.err = fmt.Errorf("epic synthesis could not start: %s", updated.status)
+		updated.status = "Epic synthesis unavailable"
+	}
+	return updated, cmd
 }

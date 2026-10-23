@@ -50,18 +50,18 @@ func TestLocalEpicCollectionSnapshotIncludesRecursiveDescendants(t *testing.T) {
 
 func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *testing.T) {
 	const (
-		rootID  = "gid://work/1"
-		epicID  = "gid://work/2"
-		issueID = "gid://work/3"
-		badID   = "gid://work/4"
-		newID   = "gid://work/5"
+		rootID   = "gid://work/1"
+		epicID   = "gid://work/2"
+		issueID  = "gid://work/3"
+		badID    = "gid://work/4"
+		newID    = "gid://work/5"
 		nestedID = "gid://work/6"
 	)
 	details := map[string]map[string]any{
-		epicID:  epicGraphQLItem(epicID, "2", "Child epic", "Epic", "platform"),
-		issueID: epicGraphQLItem(issueID, "3", "Mapped issue", "Issue", "platform/api"),
-		badID:   epicGraphQLItem(badID, "4", "Unmapped issue", "Issue", "outside/app"),
-		newID:   epicGraphQLItem(newID, "5", "New project issue", "Issue", "platform/new-api"),
+		epicID:   epicGraphQLItem(epicID, "2", "Child epic", "Epic", "platform"),
+		issueID:  epicGraphQLItem(issueID, "3", "Mapped issue", "Issue", "platform/api"),
+		badID:    epicGraphQLItem(badID, "4", "Unmapped issue", "Issue", "outside/app"),
+		newID:    epicGraphQLItem(newID, "5", "New project issue", "Issue", "platform/new-api"),
 		nestedID: epicGraphQLItem(nestedID, "6", "Nested issue", "Issue", "platform/api"),
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

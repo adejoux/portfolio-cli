@@ -19,16 +19,16 @@ type Remote struct {
 // is the API base URL (for example https://api.openai.com/v1); credentials are
 // only ever read from TokenEnv.
 type LLM struct {
-	Provider        string `yaml:"provider"`
-	Endpoint        string `yaml:"endpoint"`
-	Model           string `yaml:"model"`
-	TokenEnv        string `yaml:"token_env"`
-	TimeoutSeconds  int    `yaml:"timeout_seconds"`
-	ConnectTimeoutSeconds int `yaml:"connect_timeout_seconds"`
-	IdleTimeoutSeconds int `yaml:"idle_timeout_seconds"`
-	TotalTimeoutSeconds int `yaml:"total_timeout_seconds"`
-	Streaming *bool `yaml:"streaming"`
-	MaxOutputTokens int    `yaml:"max_output_tokens"`
+	Provider              string `yaml:"provider"`
+	Endpoint              string `yaml:"endpoint"`
+	Model                 string `yaml:"model"`
+	TokenEnv              string `yaml:"token_env"`
+	TimeoutSeconds        int    `yaml:"timeout_seconds"`
+	ConnectTimeoutSeconds int    `yaml:"connect_timeout_seconds"`
+	IdleTimeoutSeconds    int    `yaml:"idle_timeout_seconds"`
+	TotalTimeoutSeconds   int    `yaml:"total_timeout_seconds"`
+	Streaming             *bool  `yaml:"streaming"`
+	MaxOutputTokens       int    `yaml:"max_output_tokens"`
 }
 
 type AgentsContext struct {

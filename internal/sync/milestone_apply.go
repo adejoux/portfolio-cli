@@ -58,7 +58,7 @@ func applyMilestones(ctx context.Context, client *gitlabremote.Client, itemRepo 
 			result.BlockedItems = append(result.BlockedItems, BlockedItem{
 				ID: m.ID, Kind: domain.KindMilestone, Title: m.Title,
 				Reason: "cannot force GitLab as source because this local milestone has no GitLab mapping",
-				Hint: "Import or link the GitLab milestone first, or choose local as the source to create it in GitLab.",
+				Hint:   "Import or link the GitLab milestone first, or choose local as the source to create it in GitLab.",
 			})
 			continue
 		}

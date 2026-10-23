@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestListColumnsKeepUpdatedDateAlignedWhenWeightIsNil(t *testing.T) {

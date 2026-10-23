@@ -178,7 +178,7 @@ func projectVisualizations(cfg config.Config, snap service.Snapshot) Visualizati
 			ID: item.ID, Kind: item.Kind, Title: item.Title,
 			State: item.State, Status: item.Status, Weight: item.Weight,
 			ProjectID: item.Project, ProjectName: projectName,
-			ParentID: resolveVisualizationItem(snap, item.Parent),
+			ParentID:    resolveVisualizationItem(snap, item.Parent),
 			MilestoneID: milestoneID, MilestoneName: milestoneName,
 			Labels: append([]string(nil), item.Labels...), Assignees: dto.Assignees,
 			CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Closed: visualizationClosed(item),

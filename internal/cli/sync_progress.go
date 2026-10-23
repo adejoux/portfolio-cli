@@ -71,4 +71,3 @@ func formatSyncProgress(event portfoliosync.ProgressEvent) string {
 	}
 	return fmt.Sprintf("[%s%s] %3.0f%% · %s%s%s", strings.Repeat("=", filled), strings.Repeat("-", width-filled), overall*100, event.Message, count, item)
 }
-

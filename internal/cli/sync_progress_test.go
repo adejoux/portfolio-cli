@@ -18,4 +18,3 @@ func TestFormatSyncProgressShowsOverallAndPhaseProgress(t *testing.T) {
 		}
 	}
 }
-

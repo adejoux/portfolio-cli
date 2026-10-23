@@ -361,7 +361,7 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request) {
 		dto := RemoteProjectDTO{
 			ID: remote.ID, Name: remote.Name, Path: remote.Path,
 			PathWithNamespace: remote.PathWithNamespace,
-			Description: remote.Description, WebURL: remote.WebURL,
+			Description:       remote.Description, WebURL: remote.WebURL,
 			LastActivityAt: remote.LastActivityAt,
 		}
 		var local *domain.Project
