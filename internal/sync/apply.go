@@ -515,7 +515,11 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			item.Remotes[remoteName] = domain.RemoteRef{ID: remoteItem.ID, IID: remoteItem.IID, Reference: remoteReference(item.Kind, remoteItem.IID)}
 			if err := a.repo.Save(item); err != nil {
-				return result, fmt.Errorf("save remote reference for %s %s: %w", item.Kind, item.ID, err)
+				// The item now exists in GitLab but the local file does not
+				// know it; a retry would create a duplicate. Name the remote
+				// item so it can be linked by hand.
+				return result, fmt.Errorf("created %s %s in GitLab as %s (id %s) but could not save the reference locally; link it manually before syncing again: %w",
+					item.Kind, item.ID, remoteReference(item.Kind, remoteItem.IID), remoteItem.ID, err)
 			}
 			// GitLab status creation support differs across WorkItemCreateInput
 			// schemas. Let GitLab apply its lifecycle default during create and

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/fsutil"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
 
@@ -171,7 +172,7 @@ func (s *Store) Save(snapshot Snapshot) error {
 		return err
 	}
 	b = append(b, '\n')
-	if err := os.WriteFile(s.path(snapshot.Remote), b, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(s.path(snapshot.Remote), b, 0o644); err != nil {
 		return fmt.Errorf("write sync snapshot: %w", err)
 	}
 	return nil

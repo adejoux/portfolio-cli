@@ -470,7 +470,7 @@ func (s *Server) handleImportIssues(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
 	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
 
-	go s.runImportIssues(op.ID, snapshot.Revision, remoteName, input)
+	s.goBackground(func() { s.runImportIssues(op.ID, snapshot.Revision, remoteName, input) })
 }
 
 func (s *Server) runImportIssues(operationID string, acceptedRevision uint64, remoteName string, input ImportIssuesRequest) {
@@ -515,7 +515,7 @@ func (s *Server) runImportIssues(operationID string, acceptedRevision uint64, re
 			continue
 		}
 
-		results, err := importer.ImportIssue(context.Background(), ref.IID, portfolioimport.GitLabOptions{
+		results, err := importer.ImportIssue(s.bgCtx, ref.IID, portfolioimport.GitLabOptions{
 			RemoteName: remoteName, GroupPath: remoteCfg.GroupPath,
 			ProjectID: project.ID, ProjectPath: project.GitLab.Path,
 			Update: update,
@@ -567,7 +567,7 @@ func (s *Server) handleImportEpics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
 	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
 
-	go s.runImportEpics(op.ID, snapshot.Revision, remoteName, input)
+	s.goBackground(func() { s.runImportEpics(op.ID, snapshot.Revision, remoteName, input) })
 }
 
 func (s *Server) runImportEpics(operationID string, acceptedRevision uint64, remoteName string, input ImportEpicsRequest) {
@@ -593,7 +593,7 @@ func (s *Server) runImportEpics(operationID string, acceptedRevision uint64, rem
 
 	result := ImportBatchResult{}
 	for idx, ref := range input.Items {
-		results, err := importer.ImportEpic(context.Background(), ref.IID, portfolioimport.GitLabOptions{
+		results, err := importer.ImportEpic(s.bgCtx, ref.IID, portfolioimport.GitLabOptions{
 			RemoteName: remoteName, GroupPath: remoteCfg.GroupPath,
 			Update: update, WithChildren: input.WithChildren,
 		})
@@ -646,7 +646,7 @@ func (s *Server) handleImportProjects(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
 	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
-	go s.runImportProjects(op.ID, snapshot.Revision, remoteName, input)
+	s.goBackground(func() { s.runImportProjects(op.ID, snapshot.Revision, remoteName, input) })
 }
 
 func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, remoteName string, input ImportProjectsRequest) {
@@ -657,7 +657,7 @@ func (s *Server) runImportProjects(operationID string, acceptedRevision uint64, 
 	if !s.ensureOperationRevision(operationID, acceptedRevision) {
 		return
 	}
-	ctx := context.Background()
+	ctx := s.bgCtx
 	remoteCfg := s.cfg.Remotes[remoteName]
 	client, err := gitlabremote.New(remoteCfg)
 	if err != nil {
@@ -802,7 +802,7 @@ func (s *Server) handleImportMilestones(w http.ResponseWriter, r *http.Request) 
 	})
 	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
 	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
-	go s.runImportMilestones(op.ID, snapshot.Revision, remoteName, input)
+	s.goBackground(func() { s.runImportMilestones(op.ID, snapshot.Revision, remoteName, input) })
 }
 
 func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64, remoteName string, input ImportMilestonesRequest) {
@@ -813,7 +813,7 @@ func (s *Server) runImportMilestones(operationID string, acceptedRevision uint64
 	if !s.ensureOperationRevision(operationID, acceptedRevision) {
 		return
 	}
-	ctx := context.Background()
+	ctx := s.bgCtx
 	remoteCfg := s.cfg.Remotes[remoteName]
 	client, err := gitlabremote.New(remoteCfg)
 	if err != nil {
@@ -975,7 +975,7 @@ func appendImportResults(batch *ImportBatchResult, results []portfolioimport.Res
 func (s *Server) ensureOperationRevision(operationID string, acceptedRevision uint64) bool {
 	if s.watcher != nil {
 		if changed, err := s.watcher.changed(); err == nil && changed {
-			if _, err := s.readModel.Load(context.Background()); err != nil {
+			if _, err := s.readModel.Load(s.bgCtx); err != nil {
 				s.operations.fail(operationID, fmt.Errorf("reload before operation: %w", err))
 				return false
 			}
@@ -993,7 +993,7 @@ func (s *Server) ensureOperationRevision(operationID string, acceptedRevision ui
 }
 
 func (s *Server) finishImportOperation(operationID, remoteName, kind string, result ImportBatchResult) {
-	reloaded, err := s.readModel.Load(context.Background())
+	reloaded, err := s.readModel.Load(s.bgCtx)
 	if err != nil {
 		s.operations.fail(operationID, fmt.Errorf("import finished but portfolio reload failed: %w", err))
 		return

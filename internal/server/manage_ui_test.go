@@ -12,7 +12,7 @@ import (
 func TestRemotesEndpointDoesNotExposeTokenEnv(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/remotes", nil)
+	req := newRequest(http.MethodGet, "/api/v1/remotes", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -38,7 +38,7 @@ func TestRemotesEndpointDoesNotExposeTokenEnv(t *testing.T) {
 func TestEmbeddedUIContainsManageActions(t *testing.T) {
 	srv, _ := serverFixture(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := newRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -54,7 +54,7 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 	if len(match) != 2 {
 		t.Fatalf("embedded UI has no JavaScript asset: %s", body)
 	}
-	jsReq := httptest.NewRequest(http.MethodGet, match[1], nil)
+	jsReq := newRequest(http.MethodGet, match[1], nil)
 	jsRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(jsRec, jsReq)
 	if jsRec.Code != http.StatusOK {
@@ -72,7 +72,7 @@ func TestEmbeddedUIContainsManageActions(t *testing.T) {
 
 func TestEmbeddedUIMissingAssetDoesNotFallBackToHTML(t *testing.T) {
 	srv, _ := serverFixture(t)
-	req := httptest.NewRequest(http.MethodGet, "/assets/missing-bundle.js", nil)
+	req := newRequest(http.MethodGet, "/assets/missing-bundle.js", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 
@@ -89,7 +89,7 @@ func TestEmbeddedUIMissingAssetDoesNotFallBackToHTML(t *testing.T) {
 
 func TestEmbeddedUIEntryPointIsNotCached(t *testing.T) {
 	srv, _ := serverFixture(t)
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := newRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 

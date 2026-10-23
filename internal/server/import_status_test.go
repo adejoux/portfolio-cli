@@ -28,7 +28,7 @@ func TestWorkItemImportState(t *testing.T) {
 		{
 			name: "newer remote baseline", local: local,
 			baseline: portfoliosync.SnapshotItem{RemoteUpdatedAt: baselineTime},
-			title: "OAuth", state: "opened", updatedAt: baselineTime.Add(time.Minute),
+			title:    "OAuth", state: "opened", updatedAt: baselineTime.Add(time.Minute),
 			wantStatus: importStatusUpdateAvailable, wantDiffs: 1,
 		},
 	}

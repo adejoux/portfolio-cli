@@ -14,6 +14,7 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/fsutil"
 	"github.com/example/portfolio-cli/internal/markdown"
 	gitlabremote "github.com/example/portfolio-cli/internal/remote/gitlab"
 )
@@ -112,8 +113,8 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 	if agentsFile == "" {
 		agentsFile = "AGENTS.md"
 	}
-	if !safeRepositoryPath(agentsFile) {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("project %s agents_file must be a relative path without ..", project.ID))
+	if !safeRepositoryPath(agentsFile) || !isMarkdownPath(agentsFile) {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("project %s agents_file must be a relative Markdown (.md) path without ..", project.ID))
 		return result
 	}
 
@@ -222,7 +223,7 @@ func (r *ContextResolver) saveCache(project string, doc ContextDocument) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	return fsutil.WriteFileAtomic(path, data, 0o600)
 }
 
 func (r *ContextResolver) loadCache(project string) (ContextDocument, error) {
@@ -255,6 +256,14 @@ func safeRepositoryPath(path string) bool {
 	}
 	clean := filepath.ToSlash(filepath.Clean(path))
 	return clean != ".." && !strings.HasPrefix(clean, "../")
+}
+
+// isMarkdownPath limits project context files to Markdown documents. The
+// workspace may point anywhere on disk (for example ../sources/api), so the
+// file name is what keeps a project definition from exposing arbitrary local
+// files such as keys or .env files through the LLM context.
+func isMarkdownPath(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".md")
 }
 
 func contentRevision(raw []byte) string {

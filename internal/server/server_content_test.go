@@ -37,7 +37,7 @@ func TestDetailEndpointReadsCurrentMarkdownBodyFromDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil)
+	req := newRequest(http.MethodGet, "/api/v1/issues/iss_oauth", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,8 +33,8 @@ func (r *Repository) Save(item *domain.WorkItem) error {
 	if err := os.MkdirAll(r.dir(item.Kind), 0o755); err != nil {
 		return err
 	}
-	if item.Slug == "" {
-		return errors.New("slug is required")
+	if err := checkFileStem("slug", item.Slug); err != nil {
+		return err
 	}
 	path := filepath.Join(r.dir(item.Kind), item.Slug+".md")
 	meta, err := yaml.Marshal(item)
@@ -48,7 +49,7 @@ func (r *Repository) Save(item *domain.WorkItem) error {
 	if !strings.HasSuffix(item.Description, "\n") {
 		b.WriteByte('\n')
 	}
-	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(path, b.Bytes(), 0o644); err != nil {
 		return err
 	}
 	item.Path = path

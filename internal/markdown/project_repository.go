@@ -10,6 +10,7 @@ import (
 
 	"github.com/example/portfolio-cli/internal/config"
 	"github.com/example/portfolio-cli/internal/domain"
+	"github.com/example/portfolio-cli/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,8 +23,8 @@ func (r *ProjectRepository) dir() string {
 }
 
 func (r *ProjectRepository) Save(project *domain.Project) error {
-	if strings.TrimSpace(project.ID) == "" {
-		return errors.New("project id is required")
+	if err := checkFileStem("project id", project.ID); err != nil {
+		return err
 	}
 	if strings.TrimSpace(project.Name) == "" {
 		return errors.New("project name is required")
@@ -36,7 +37,7 @@ func (r *ProjectRepository) Save(project *domain.Project) error {
 	if err != nil {
 		return fmt.Errorf("marshal project: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(path, data, 0o644); err != nil {
 		return fmt.Errorf("write project: %w", err)
 	}
 	project.Path = path

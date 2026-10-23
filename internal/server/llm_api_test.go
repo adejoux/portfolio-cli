@@ -25,7 +25,7 @@ func TestLLMContextPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/llm/context", nil))
+	srv.Handler().ServeHTTP(rec, newRequest(http.MethodGet, "/api/v1/llm/context", nil))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Use precise acceptance criteria.")) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -34,7 +34,7 @@ func TestLLMContextPreview(t *testing.T) {
 func TestLLMStatusDisabled(t *testing.T) {
 	srv, _ := serverFixture(t)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/llm/status", nil))
+	srv.Handler().ServeHTTP(rec, newRequest(http.MethodGet, "/api/v1/llm/status", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -62,13 +62,13 @@ func TestLLMDraftReturnsProposalWithoutMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.readModel.Load(httptest.NewRequest(http.MethodGet, "/", nil).Context()); err != nil {
+	if _, err := srv.readModel.Load(newRequest(http.MethodGet, "/", nil).Context()); err != nil {
 		t.Fatal(err)
 	}
 
 	body := bytes.NewBufferString(`{"kind":"issue","instruction":"write tracing work"}`)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/llm/draft", body))
+	srv.Handler().ServeHTTP(rec, newRequest(http.MethodPost, "/api/v1/llm/draft", body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}

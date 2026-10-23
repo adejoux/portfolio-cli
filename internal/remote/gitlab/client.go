@@ -88,7 +88,7 @@ func New(remote config.Remote) (*Client, error) {
 	if token == "" {
 		return nil, fmt.Errorf("environment variable %s is empty", remote.TokenEnv)
 	}
-	return NewWithHTTP(remote.URL, token, http.DefaultClient)
+	return NewWithHTTP(remote.URL, token, newHTTPClient())
 }
 
 func NewWithHTTP(baseURL, token string, hc *http.Client) (*Client, error) {
@@ -100,7 +100,7 @@ func NewWithHTTP(baseURL, token string, hc *http.Client) (*Client, error) {
 		return nil, fmt.Errorf("invalid gitlab url: %w", err)
 	}
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = newHTTPClient()
 	}
 	defaultDebugMu.RLock()
 	debug, debugOut := defaultDebug, defaultDebugOut
@@ -150,7 +150,7 @@ func (c *Client) graphql(ctx context.Context, query string, variables any, out a
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("gitlab graphql: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("gitlab graphql: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
 	}
 	var env gqlEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -178,12 +178,37 @@ func (c *Client) do(req *http.Request, payload []byte, transport string) (*http.
 	}
 
 	resp, err := c.http.Do(req)
+	for attempt := 0; attempt < maxRateLimitRetries && rateLimited(resp, err) && replayable(req); attempt++ {
+		delay := retryAfter(resp, attempt, time.Now())
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorDetailBytes))
+		_ = resp.Body.Close()
+		timer := time.NewTimer(delay)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return nil, req.Context().Err()
+		case <-timer.C:
+		}
+		retry := req.Clone(req.Context())
+		if req.GetBody != nil {
+			body, bodyErr := req.GetBody()
+			if bodyErr != nil {
+				return nil, bodyErr
+			}
+			retry.Body = body
+		}
+		if c.debug {
+			c.debugWireRequest(requestID, transport, retry, payload)
+		}
+		resp, err = c.http.Do(retry)
+	}
 	if err != nil {
 		if c.debug {
 			c.debugWireError(requestID, transport, req, err)
 		}
 		return nil, err
 	}
+	resp.Body = limitResponseBody(resp.Body)
 
 	if !c.debug {
 		return resp, nil
@@ -1160,7 +1185,7 @@ func (c *Client) restJSON(ctx context.Context, method, path string, body any, ou
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("gitlab REST: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("gitlab REST: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
@@ -1277,7 +1302,7 @@ func (c *Client) RecentGroupIssuesPage(ctx context.Context, groupPath string, li
 		return RecentIssuePage{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RecentIssuePage{}, fmt.Errorf("gitlab REST group issues: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return RecentIssuePage{}, fmt.Errorf("gitlab REST group issues: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
 	}
 
 	var batch []restIssue
@@ -1682,7 +1707,7 @@ func (c *Client) RepositoryFile(ctx context.Context, projectPath, filePath, ref 
 		return nil, "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("gitlab repository file: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, "", fmt.Errorf("gitlab repository file: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
 	}
 	revision := strings.TrimSpace(resp.Header.Get("X-Gitlab-Last-Commit-Id"))
 	if revision == "" {
@@ -1760,7 +1785,7 @@ func (c *Client) ListGroupProjectsPage(ctx context.Context, groupPath string, li
 		return ProjectPage{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ProjectPage{}, fmt.Errorf("gitlab REST group projects: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return ProjectPage{}, fmt.Errorf("gitlab REST group projects: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
 	}
 	var batch []Project
 	if err := json.Unmarshal(raw, &batch); err != nil {
@@ -1871,7 +1896,7 @@ func (c *Client) ListGroupMilestonesPage(ctx context.Context, groupPath string, 
 		return MilestonePage{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return MilestonePage{}, fmt.Errorf("gitlab REST group milestones: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return MilestonePage{}, fmt.Errorf("gitlab REST group milestones: HTTP %d: %s", resp.StatusCode, errorDetail(raw))
 	}
 	var batch []Milestone
 	if err := json.Unmarshal(raw, &batch); err != nil {

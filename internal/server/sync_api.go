@@ -206,7 +206,7 @@ func (s *Server) handleSyncApply(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", "/api/v1/operations/"+op.ID)
 	writeJSONRevision(w, http.StatusAccepted, snapshot.Revision, op)
 
-	go s.runSyncApply(op.ID, snapshot.Revision, remoteName, input)
+	s.goBackground(func() { s.runSyncApply(op.ID, snapshot.Revision, remoteName, input) })
 }
 
 func (s *Server) currentWorkItems() ([]*domain.WorkItem, error) {
@@ -245,7 +245,7 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 	// the operation and acquiring the mutation lock.
 	if s.watcher != nil {
 		if changed, err := s.watcher.changed(); err == nil && changed {
-			if _, err := s.readModel.Load(context.Background()); err != nil {
+			if _, err := s.readModel.Load(s.bgCtx); err != nil {
 				s.operations.fail(operationID, fmt.Errorf("reload before sync apply: %w", err))
 				return
 			}
@@ -261,7 +261,7 @@ func (s *Server) runSyncApply(operationID string, acceptedRevision uint64, remot
 		return
 	}
 
-	ctx := context.Background()
+	ctx := s.bgCtx
 	s.operations.syncProgress(operationID, portfoliosync.ProgressEvent{
 		Phase: portfoliosync.ProgressPrepare, PhaseIndex: 1, PhaseCount: portfoliosync.ProgressPhaseCount,
 		Current: 0, Total: 1, Message: "Discovering tracked collection changes", Indeterminate: true,

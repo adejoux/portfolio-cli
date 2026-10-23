@@ -21,7 +21,7 @@ func TestCompletionsEndpointReturnsCatalog(t *testing.T) {
 	}
 	srv := &Server{cfg: cfg, readModel: readModel}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/completions", nil)
+	req := newRequest(http.MethodGet, "/api/v1/completions", nil)
 	srv.handleCompletions(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())

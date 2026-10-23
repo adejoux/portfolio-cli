@@ -98,3 +98,26 @@ func TestContextResolverRejectsTraversal(t *testing.T) {
 		t.Fatalf("result=%#v", result)
 	}
 }
+
+func TestContextResolverOnlyReadsMarkdownAgentsFiles(t *testing.T) {
+	cfg, project := contextFixture(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, ".env"), []byte("SECRET=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	project.Authoring.Workspace = outside
+	project.Authoring.AgentsFile = ".env"
+	if err := markdown.NewProjectRepository(cfg).Save(project); err != nil {
+		t.Fatal(err)
+	}
+
+	result := NewContextResolver(cfg).Resolve(context.Background(), "api")
+	for _, doc := range result.Documents {
+		if doc.Content == "SECRET=1" {
+			t.Fatalf("non-Markdown agents file was exposed: %#v", doc)
+		}
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("expected a warning for the rejected agents file")
+	}
+}
