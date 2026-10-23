@@ -15,6 +15,7 @@ const (
 	syncExecutionSyncing syncExecutionStatus = "syncing"
 	syncExecutionSynced  syncExecutionStatus = "synced"
 	syncExecutionFailed  syncExecutionStatus = "failed"
+	syncExecutionBlocked syncExecutionStatus = "blocked"
 )
 
 type syncExecutionState struct {
@@ -150,6 +151,27 @@ func syncFailureRowIDs(request syncBatchRequest, err error) map[string]bool {
 		}
 	}
 	return failed
+}
+
+// syncOutcomeStates maps the blocked and failed items of a sync result to the
+// row states shown in the sync view. Rows absent from the map were synced.
+func syncOutcomeStates(result portfoliosync.ApplyResult) map[string]syncExecutionState {
+	states := make(map[string]syncExecutionState, len(result.BlockedItems)+len(result.FailedItems))
+	for _, blocked := range result.BlockedItems {
+		message := blocked.Reason
+		if blocked.Hint != "" {
+			message += " — " + blocked.Hint
+		}
+		states[blocked.ID] = syncExecutionState{Status: syncExecutionBlocked, Error: message}
+	}
+	for _, failed := range result.FailedItems {
+		message := failed.Error
+		if failed.Hint != "" {
+			message += " — " + failed.Hint
+		}
+		states[failed.ID] = syncExecutionState{Status: syncExecutionFailed, Error: message}
+	}
+	return states
 }
 
 func (m *Model) toggleSyncSelection() {
@@ -494,6 +516,8 @@ func (m Model) syncExecutionBadge(r row) string {
 		return m.styles.Open.Render("✓ SYNCED")
 	case syncExecutionFailed:
 		return m.styles.Conflict.Render("✕ FAILED")
+	case syncExecutionBlocked:
+		return m.styles.Conflict.Render("⊘ BLOCKED")
 	default:
 		return ""
 	}

@@ -593,7 +593,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.err = nil
-		m.status = fmt.Sprintf("Refreshed %s %s: %d imported, %d updated, %d pulled, %d missing remote", msg.kind, msg.id, msg.result.ImportedMembers, msg.result.Updated, msg.result.Pulled, msg.result.MissingRemoteMembers)
+		m.status = fmt.Sprintf("Refreshed %s %s: %d imported, %d updated, %d pulled, %d blocked, %d failed, %d missing remote", msg.kind, msg.id, msg.result.ImportedMembers, msg.result.Updated, msg.result.Pulled, msg.result.Blocked, msg.result.Failed, msg.result.MissingRemoteMembers)
 		m.syncReplanAfterLoad = true
 		return m, m.loadCmd()
 	case syncApplyMsg:
@@ -601,8 +601,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncProgress = nil
 		if msg.err != nil {
 			failed := syncFailureRowIDs(msg.request, msg.err)
+			outcomes := syncOutcomeStates(msg.result)
 			for _, id := range msg.request.RowIDs {
-				if failed[id] {
+				if state, ok := outcomes[id]; ok {
+					m.syncExecution[id] = state
+				} else if failed[id] {
 					m.syncExecution[id] = syncExecutionState{Status: syncExecutionFailed, Error: msg.err.Error()}
 				} else {
 					delete(m.syncExecution, id)
@@ -613,15 +616,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Sync failed for %d item(s)", len(failed))
 			return m, nil
 		}
+		outcomes := syncOutcomeStates(msg.result)
 		for _, id := range msg.request.RowIDs {
+			if state, ok := outcomes[id]; ok {
+				// Keep the user's choices for rows that still need attention.
+				m.syncExecution[id] = state
+				continue
+			}
 			m.syncExecution[id] = syncExecutionState{Status: syncExecutionSynced}
 			delete(m.resolutions, id)
 			delete(m.sourceOverrides, id)
 			delete(m.dependencyResolutions, id)
 			delete(m.syncSelected, id)
 		}
-		m.syncResultStatus = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.MissingRemoteMembers)
-		if len(msg.result.BlockedItems) > 0 {
+		m.syncResultStatus = fmt.Sprintf("Sync applied: %d imported members, %d created, %d updated, %d pulled, %d closed, %d blocked, %d failed, %d missing remote", msg.result.ImportedMembers, msg.result.Created, msg.result.Updated, msg.result.Pulled, msg.result.Closed, msg.result.Blocked, msg.result.Failed, msg.result.MissingRemoteMembers)
+		if len(msg.result.FailedItems) > 0 {
+			m.syncResultStatus += " · failed: " + msg.result.FailedItems[0].Error
+		} else if len(msg.result.BlockedItems) > 0 {
 			m.syncResultStatus += " · blocked: " + msg.result.BlockedItems[0].Reason
 		}
 		m.status = m.syncResultStatus
@@ -3339,7 +3350,7 @@ func (m Model) rowSecondaryMetadata(r row) string {
 		default:
 			add("local → GitLab")
 		}
-		if state, ok := m.syncExecution[r.ID]; ok && state.Status == syncExecutionFailed && state.Error != "" {
+		if state, ok := m.syncExecution[r.ID]; ok && (state.Status == syncExecutionFailed || state.Status == syncExecutionBlocked) && state.Error != "" {
 			add("error: " + state.Error)
 		}
 		if len(r.Fields) > 0 {

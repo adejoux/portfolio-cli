@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1236,6 +1237,12 @@ func newCollectionRefreshCmd(kind portfoliosync.CollectionKind) *cobra.Command {
 				return fmt.Errorf("record collection baseline: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Refreshed %s %s\nImported members: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nMissing remote members: %d\n", label, localID, result.ImportedMembers, result.Updated, result.Pulled, result.Closed, result.MissingRemoteMembers)
+			if result.Blocked+result.Failed > 0 {
+				printApplyResult(cmd.OutOrStdout(), result)
+			}
+			if result.Failed > 0 {
+				return fmt.Errorf("refresh completed with %d failed item(s); see FAILED above", result.Failed)
+			}
 			return nil
 		},
 	}
@@ -1534,6 +1541,11 @@ func newSyncCmd() *cobra.Command {
 			applier := portfoliosync.NewApplier(cfg, repo, projectRepo, store)
 			result, err := applier.Apply(cmd.Context(), remoteName, items, portfoliosync.ApplyOptions{ConflictPolicy: policy, Source: source, SourceOverrides: sourceOverrides, DependencyResolutions: dependencyResolutions, ItemIDs: applyIDs, DebugGraphQL: debugGraphQL, DebugOut: cmd.ErrOrStderr(), Progress: progress})
 			if err != nil {
+				// Report what was synchronized before the run stopped.
+				if result.Created+result.Updated+result.Pulled+result.Closed+result.Failed+result.Blocked > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "Sync to %s stopped before completion.\n", remoteName)
+					printApplyResult(cmd.OutOrStdout(), result)
+				}
 				return err
 			}
 			if len(applyIDs) == 0 {
@@ -1542,12 +1554,10 @@ func newSyncCmd() *cobra.Command {
 					return fmt.Errorf("record collection baselines: %w", err)
 				}
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\nCreated: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\nBlocked: %d\nImported members: %d\nMissing remote members: %d\n", remoteName, result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped, result.Blocked, result.ImportedMembers, result.MissingRemoteMembers)
-			for _, blocked := range result.BlockedItems {
-				fmt.Fprintf(cmd.OutOrStdout(), "\nBLOCKED %s %s · %s\n  Why: %s\n", blocked.Kind, blocked.ID, blocked.Title, blocked.Reason)
-				if blocked.Hint != "" {
-					fmt.Fprintf(cmd.OutOrStdout(), "  How to fix: %s\n", blocked.Hint)
-				}
+			fmt.Fprintf(cmd.OutOrStdout(), "Applied sync to %s\n", remoteName)
+			printApplyResult(cmd.OutOrStdout(), result)
+			if result.Failed > 0 {
+				return fmt.Errorf("sync completed with %d failed item(s); see FAILED above", result.Failed)
 			}
 			return nil
 		},
@@ -1946,6 +1956,30 @@ func newMilestoneStateCmd(action string) *cobra.Command {
 		return nil
 	}}
 }
+
+// printApplyResult prints sync counts followed by each blocked and failed
+// item with the reason and a hint to fix it.
+func printApplyResult(w io.Writer, result portfoliosync.ApplyResult) {
+	fmt.Fprintf(w, "Created: %d\nUpdated: %d\nPulled: %d\nClosed: %d\nUnchanged: %d\nBlocked: %d\nFailed: %d\nImported members: %d\nMissing remote members: %d\n",
+		result.Created, result.Updated, result.Pulled, result.Closed, result.Skipped, result.Blocked, result.Failed, result.ImportedMembers, result.MissingRemoteMembers)
+	for _, blocked := range result.BlockedItems {
+		fmt.Fprintf(w, "\nBLOCKED %s %s · %s\n  Why: %s\n", blocked.Kind, blocked.ID, blocked.Title, blocked.Reason)
+		if blocked.Hint != "" {
+			fmt.Fprintf(w, "  How to fix: %s\n", blocked.Hint)
+		}
+	}
+	for _, failed := range result.FailedItems {
+		retry := ""
+		if failed.Retryable {
+			retry = " (temporary: sync again)"
+		}
+		fmt.Fprintf(w, "\nFAILED %s %s %s · %s%s\n  Error: %s\n", failed.Action, failed.Kind, failed.ID, failed.Title, retry, failed.Error)
+		if failed.Hint != "" {
+			fmt.Fprintf(w, "  How to fix: %s\n", failed.Hint)
+		}
+	}
+}
+
 func newMilestoneDeleteCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{Use: "delete <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
