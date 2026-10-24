@@ -459,7 +459,7 @@ func (m Model) renderSyncConfirmation(width, height int) string {
 			lines = append(lines, fmt.Sprintf("Blocked                 %d", request.BlockedCount))
 		}
 	}
-	lines = append(lines, "", m.styles.FooterKey.Render("Enter")+" confirm   "+m.styles.FooterKey.Render("Esc")+" cancel")
+	lines = append(lines, "", m.hints(width, "enter", "confirm", "esc", "cancel"))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

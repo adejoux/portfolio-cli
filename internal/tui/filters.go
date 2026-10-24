@@ -840,12 +840,12 @@ func (m Model) renderFilterPanel(width, height int) string {
 			lines = append(lines, line)
 		}
 	}
-	footer := m.styles.FooterKey.Render("h/l") + " facet  " + m.styles.FooterKey.Render("j/k") + " value  " + m.styles.FooterKey.Render("/") + " search  " + m.styles.FooterKey.Render("space") + " toggle  "
+	footerPairs := []string{"h/l", "facet", "j/k", "value", "/", "search", "space", "toggle"}
 	if supportsFilterMode(definition.Key) {
-		footer += m.styles.FooterKey.Render("o") + " any/all  "
+		footerPairs = append(footerPairs, "o", "any/all")
 	}
-	footer += m.styles.FooterKey.Render("enter") + " apply  " + m.styles.FooterKey.Render("x/c") + " clear  " + m.styles.FooterKey.Render("esc") + " cancel"
-	lines = append(lines, "", truncateANSI(footer, width))
+	footerPairs = append(footerPairs, "enter", "apply", "x/c", "clear", "esc", "cancel")
+	lines = append(lines, "", m.hints(width, footerPairs...))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

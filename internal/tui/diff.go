@@ -73,9 +73,9 @@ func (m Model) renderDiffView(r row, width, height int) string {
 	}
 
 	if r.Action == portfoliosync.ActionConflict {
-		lines = append(lines, "", m.styles.FooterKey.Render("l")+" local wins   "+m.styles.FooterKey.Render("r")+" GitLab wins   "+m.styles.FooterKey.Render("a")+" apply this item")
+		lines = append(lines, "", m.hints(width, "l", "local wins", "r", "GitLab wins", "a", "apply this item"))
 	} else {
-		lines = append(lines, "", m.styles.FooterKey.Render("a")+" apply this item   "+m.styles.FooterKey.Render("esc")+" back")
+		lines = append(lines, "", m.hints(width, "a", "apply this item", "esc", "back"))
 	}
 	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
 }

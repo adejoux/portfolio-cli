@@ -298,11 +298,11 @@ func (m Model) renderImportBatchReport(width, height int) string {
 		}
 		lines = append(lines, truncateANSI(line, width), m.styles.Muted.Render("  "+truncate(meta, max(8, width-2))))
 	}
-	footer := m.styles.FooterKey.Render("Enter/Esc") + " close"
+	footerPairs := []string{"enter/esc", "close"}
 	if failed > 0 {
-		footer = m.styles.FooterKey.Render("r") + " retry failed   " + footer
+		footerPairs = append([]string{"r", "retry failed"}, footerPairs...)
 	}
-	lines = append(lines, "", truncateANSI(footer, width))
+	lines = append(lines, "", m.hints(width, footerPairs...))
 	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
 }
 

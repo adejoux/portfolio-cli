@@ -1184,8 +1184,15 @@ keyboard-help footer. The bottom of the TUI is now split into two rows:
 
 ```text
 ℹ Imported issue OAuth callback
-j/k navigate   n new   i import   e edit   / search   s plan   q quit
+j/k navigate • enter details • n new • i browse import • e edit • / search … • ? more
 ```
+
+The hint line keeps the most useful keys first, ends with `…` when the
+terminal is too narrow for the rest, and always keeps `? more` (or `f1 help`
+in forms) at the end. `?` or `F1` opens the shortcut dialog over the current
+screen: type to filter (matches also search the descriptions), `tab` switches
+between the shortcuts of this screen and all of them, `↑↓` scrolls and `esc`
+closes it.
 
 Errors use the same dedicated status row, while keyboard shortcuts remain
 visible underneath. The `i` key now always uses the contextual import form in
