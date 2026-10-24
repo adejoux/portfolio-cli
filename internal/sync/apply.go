@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	gosync "sync"
 	"time"
 
 	"github.com/adejoux/portfolio-cli/internal/config"
@@ -416,7 +417,9 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 	// Resolve labels, assignees and statuses before writing anything, so an
 	// item that refers to GitLab metadata that does not exist is reported as
-	// blocked up front instead of failing halfway through the run.
+	// blocked up front instead of failing halfway through the run. The
+	// lookups are prefetched concurrently first; the loop then reads the cache.
+	a.prefetchItemMetadata(ctx, resolvers, index, remoteName, items, opts, changes, blocked)
 	resolved := map[string]resolvedItem{}
 	for _, item := range items {
 		if !opts.selected(item.ID) {
@@ -464,24 +467,38 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 	}
 
+	// State shared by concurrent writes: counters, the sync snapshot and the
+	// progress callback.
+	var stateMu gosync.Mutex
+	count := func(update func(*ApplyResult)) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		update(&result)
+	}
+	saveState := func(item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem)
+	}
+
 	// applyOne applies a single work item change. Failures are returned to the
 	// loop below, which records them against the item and carries on, except
 	// for the fatal ones (credentials, local writes, cancellation).
-	applyOne := func(item *domain.WorkItem, change Change) error {
+	applyOne := func(ctx context.Context, item *domain.WorkItem, change Change) error {
 		if change.Action == ActionNoop {
 			if remoteItem, ok := adoptBaseline[item.ID]; ok {
-				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+				if err := saveState(item, remoteItem); err != nil {
 					return localWrite(fmt.Errorf("adopt baseline for %s %s: %w", item.Kind, item.ID, err))
 				}
 			} else if remoteItem, ok := remoteItems[item.ID]; ok {
 				// The remote updatedAt may have advanced for unmanaged data such as
 				// comments. Persist the verified remote half of the baseline and clear
 				// any pending incremental candidate.
-				if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+				if err := saveState(item, remoteItem); err != nil {
 					return localWrite(fmt.Errorf("refresh baseline for %s %s: %w", item.Kind, item.ID, err))
 				}
 			}
-			result.Skipped++
+			count(func(r *ApplyResult) { r.Skipped++ })
 			return nil
 		}
 		if change.Action == ActionPull {
@@ -495,10 +512,10 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				return localWrite(err)
 			}
 			*item = *pulled
-			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+			if err := saveState(item, remoteItem); err != nil {
 				return localWrite(err)
 			}
-			result.Pulled++
+			count(func(r *ApplyResult) { r.Pulled++ })
 			return nil
 		}
 
@@ -564,7 +581,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				return localWrite(fmt.Errorf("created %s %s in GitLab as %s (id %s) but could not save the reference locally; link it manually before syncing again: %w",
 					item.Kind, item.ID, remoteReference(item.Kind, remoteItem.IID), remoteItem.ID, err))
 			}
-			result.Created++
+			count(func(r *ApplyResult) { r.Created++ })
 			// GitLab status creation support differs across WorkItemCreateInput
 			// schemas. Let GitLab apply its lifecycle default during create and
 			// then patch an explicitly requested issue status with WorkItemUpdate.
@@ -588,7 +605,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 					asCreated := cloneWorkItem(item)
 					asCreated.State = strings.ToLower(remoteItem.State)
 					asCreated.Status = remoteItem.Status
-					if saveErr := saveProgressWithRemote(a.store, remoteName, &snapshot, asCreated, remoteItem); saveErr != nil {
+					if saveErr := saveState(asCreated, remoteItem); saveErr != nil {
 						return localWrite(saveErr)
 					}
 					return &itemError{
@@ -600,7 +617,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 				}
 				remoteItem = finalized
 			}
-			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+			if err := saveState(item, remoteItem); err != nil {
 				return localWrite(err)
 			}
 
@@ -674,57 +691,136 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			if err := a.repo.Save(item); err != nil {
 				return localWrite(err)
 			}
-			if err := saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem); err != nil {
+			if err := saveState(item, remoteItem); err != nil {
 				return localWrite(err)
 			}
 			if change.Action == ActionClose {
-				result.Closed++
+				count(func(r *ApplyResult) { r.Closed++ })
 			} else {
-				result.Updated++
+				count(func(r *ApplyResult) { r.Updated++ })
 			}
 		}
 		return nil
 	}
 
 	tracker := &failureTracker{}
+	outcomes := make(map[string]itemOutcome, selectedCount)
 	processed := 0
+	reportDone := func(item *domain.WorkItem) {
+		processed++
+		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronized %s %s", item.Kind, item.Title)})
+	}
+	// record turns the error of one item into its outcome. It returns a
+	// non-nil error when the whole run must stop. Callers hold stateMu.
+	record := func(ctx context.Context, item *domain.WorkItem, change Change, err error) error {
+		defer reportDone(item)
+		if err == nil {
+			tracker.success()
+			outcomes[item.ID] = itemOutcome{synced: true}
+			return nil
+		}
+		var blockedErr *blockedError
+		if errors.As(err, &blockedErr) {
+			outcomes[item.ID] = itemOutcome{blocked: &BlockedItem{
+				ID: item.ID, Kind: item.Kind, Title: item.Title, Reason: blockedErr.reason, Hint: blockedErr.hint,
+			}}
+			return nil
+		}
+		keep, fatal := tracker.classify(ctx, err)
+		if keep {
+			failed := newFailedItem(item.ID, item.Kind, item.Title, change.Action, err)
+			outcomes[item.ID] = itemOutcome{failed: &failed}
+		}
+		return fatal
+	}
 	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: 0, Total: selectedCount, Message: "Applying work item changes", Indeterminate: selectedCount == 0})
+
+	// Phase A: outcomes that need no GitLab call (blocked, unchanged,
+	// pulled), in dependency order. Pulls rewrite local items, so they run
+	// before any concurrent write reads them.
+	var writes []*domain.WorkItem
 	for _, item := range order {
 		if !opts.selected(item.ID) {
 			continue
 		}
-		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronizing %s %s", item.Kind, item.Title)})
-		processed++
 		if blockedItem, isBlocked := blocked[item.ID]; isBlocked {
 			blockedItem.ID = item.ID
 			blockedItem.Kind = item.Kind
 			blockedItem.Title = item.Title
-			result.BlockedItems = append(result.BlockedItems, blockedItem)
-			result.Blocked++
+			outcomes[item.ID] = itemOutcome{blocked: &blockedItem}
+			reportDone(item)
 			continue
 		}
 		change := changes[item.ID]
-		err := applyOne(item, change)
-		if err == nil {
-			tracker.success()
-			result.SyncedIDs = append(result.SyncedIDs, item.ID)
+		switch change.Action {
+		case ActionCreate, ActionUpdate, ActionClose:
+			writes = append(writes, item)
 			continue
 		}
-		var blockedErr *blockedError
-		if errors.As(err, &blockedErr) {
-			result.BlockedItems = append(result.BlockedItems, BlockedItem{
-				ID: item.ID, Kind: item.Kind, Title: item.Title, Reason: blockedErr.reason, Hint: blockedErr.hint,
-			})
-			result.Blocked++
-			continue
+		if fatal := record(ctx, item, change, applyOne(ctx, item, change)); fatal != nil {
+			return assembleItemOutcomes(result, order, outcomes), fatal
 		}
-		record, fatal := tracker.classify(ctx, err)
-		if record {
-			result.addFailure(newFailedItem(item.ID, item.Kind, item.Title, change.Action, err))
+	}
+
+	// Phase B: GitLab writes, up to writeConcurrency at a time. An item waits
+	// for its parent when the parent is written in this run, so the parent's
+	// GitLab ID is known before the child refers to it.
+	//
+	// A fatal error stops new writes from starting (writeCtx) but lets the
+	// writes already sent finish with the run's context: cancelling a create
+	// GitLab may already have performed would lose its link and duplicate it
+	// on the next sync.
+	writeCtx, stopWrites := context.WithCancel(ctx)
+	defer stopWrites()
+	done := make(map[string]chan struct{}, len(writes))
+	for _, item := range writes {
+		done[item.ID] = make(chan struct{})
+	}
+	slots := make(chan struct{}, writeConcurrency)
+	var fatalErr error
+	var wg gosync.WaitGroup
+	for _, item := range writes {
+		var waitFor chan struct{}
+		if parent := index.Item(item.Parent); parent != nil {
+			waitFor = done[parent.ID]
 		}
-		if fatal != nil {
-			return result, fatal
-		}
+		wg.Add(1)
+		go func(item *domain.WorkItem, waitFor chan struct{}) {
+			defer wg.Done()
+			defer close(done[item.ID])
+			if waitFor != nil {
+				select {
+				case <-waitFor:
+				case <-writeCtx.Done():
+					return
+				}
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-writeCtx.Done():
+				return
+			}
+			defer func() { <-slots }()
+			if writeCtx.Err() != nil {
+				return // the run stopped while this item waited: not reached
+			}
+			change := changes[item.ID]
+			err := applyOne(ctx, item, change)
+			stateMu.Lock()
+			defer stateMu.Unlock()
+			if fatal := record(ctx, item, change, err); fatal != nil && fatalErr == nil {
+				fatalErr = fatal
+				stopWrites()
+			}
+		}(item, waitFor)
+	}
+	wg.Wait()
+	result = assembleItemOutcomes(result, order, outcomes)
+	if fatalErr != nil {
+		return result, fatalErr
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: selectedCount, Total: selectedCount, Message: "Work items synchronized"})
 

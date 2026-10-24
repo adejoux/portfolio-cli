@@ -78,6 +78,9 @@ type WorkItem struct {
 	MilestoneTitle  string
 	NamespacePath   string
 	ChildrenIDs     []string
+	// ChildrenHasMore reports that ChildrenIDs holds only the first page;
+	// Children returns them all.
+	ChildrenHasMore bool
 }
 
 func New(remote config.Remote) (*Client, error) {
@@ -379,8 +382,12 @@ func (c *Client) Get(ctx context.Context, id string) (WorkItem, error) {
 const (
 	workItemSummaryBatchMaxItems = 50
 	workItemDetailBatchMaxItems  = 4
-	workItemBatchMaxQuery        = 48 * 1024
-	workItemBatchConcurrency     = 4
+	// Member reads have one connection (children) instead of the three of a
+	// detail read, so they fit more items per query; GitLab complexity
+	// errors still split a batch automatically.
+	workItemMemberBatchMaxItems = 20
+	workItemBatchMaxQuery       = 48 * 1024
+	workItemBatchConcurrency    = 4
 )
 
 const workItemSummaryGraphQLFields = `
@@ -389,6 +396,17 @@ const workItemSummaryGraphQLFields = `
         workItemType { name }
         widgets {
           ... on WorkItemWidgetStatus { status { id name } }
+        }`
+
+// workItemMemberGraphQLFields is what tracked collection discovery needs:
+// identity, kind, state and the first page of children, so a hierarchy can
+// be walked one level per batch instead of one request per work item.
+const workItemMemberGraphQLFields = `
+        id iid title state updatedAt webUrl
+        namespace { fullPath }
+        workItemType { name }
+        widgets {
+          ... on WorkItemWidgetHierarchy { children(first: 100) { pageInfo { hasNextPage } nodes { id } } }
         }`
 
 const workItemGraphQLFields = `
@@ -598,6 +616,12 @@ func (c *Client) GetManySummary(ctx context.Context, ids []string) (map[string]W
 	return c.getManyWithFields(ctx, ids, workItemSummaryGraphQLFields, workItemSummaryBatchMaxItems)
 }
 
+// GetManyMembers loads what collection discovery needs for each work item,
+// including the first page of its children (see ChildrenHasMore).
+func (c *Client) GetManyMembers(ctx context.Context, ids []string) (map[string]WorkItem, error) {
+	return c.getManyWithFields(ctx, ids, workItemMemberGraphQLFields, workItemMemberBatchMaxItems)
+}
+
 // GetManyDetails loads full reconciliation fields only for candidate items that
 // actually need a diff, pull, conflict resolution or update.
 func (c *Client) GetManyDetails(ctx context.Context, ids []string) (map[string]WorkItem, error) {
@@ -657,6 +681,9 @@ type gqlWorkItem struct {
 			Nodes []struct {
 				ID string `json:"id"`
 			} `json:"nodes"`
+			PageInfo struct {
+				HasNextPage bool `json:"hasNextPage"`
+			} `json:"pageInfo"`
 		} `json:"children"`
 		Milestone *struct{ ID, Title string } `json:"milestone"`
 		Status    *struct{ ID, Name string }  `json:"status"`
@@ -698,6 +725,7 @@ func convertWorkItem(raw *gqlWorkItem) WorkItem {
 			for _, child := range w.Children.Nodes {
 				wi.ChildrenIDs = append(wi.ChildrenIDs, child.ID)
 			}
+			wi.ChildrenHasMore = w.Children.PageInfo.HasNextPage
 		}
 		if w.Milestone != nil {
 			wi.MilestoneID = w.Milestone.ID

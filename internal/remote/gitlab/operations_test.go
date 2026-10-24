@@ -27,6 +27,7 @@ func TestGraphQLOperationRegistryCoversRuntimeOperations(t *testing.T) {
 		OpStatusInputSchema,
 		OpWorkItemsBatchSummary,
 		OpWorkItemsBatchDetails,
+		OpWorkItemsBatchMembers,
 	} {
 		if !got[want] {
 			t.Fatalf("operation %s missing from registry", want)
@@ -38,6 +39,10 @@ func TestBatchQueryUsesRegisteredOperationNames(t *testing.T) {
 	q, _ := buildWorkItemBatchQuery([]string{"gid://gitlab/WorkItem/1"}, workItemSummaryGraphQLFields)
 	if !strings.HasPrefix(q, "query "+string(OpWorkItemsBatchSummary)+"(") {
 		t.Fatalf("summary batch operation name not registered: %s", q)
+	}
+	q, _ = buildWorkItemBatchQuery([]string{"gid://gitlab/WorkItem/1"}, workItemMemberGraphQLFields)
+	if !strings.HasPrefix(q, "query "+string(OpWorkItemsBatchMembers)+"(") {
+		t.Fatalf("member batch operation name not registered: %s", q)
 	}
 	q, _ = buildWorkItemBatchQuery([]string{"gid://gitlab/WorkItem/1"}, workItemGraphQLFields)
 	if !strings.HasPrefix(q, "query "+string(OpWorkItemsBatchDetails)+"(") {

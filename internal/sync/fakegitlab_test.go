@@ -43,6 +43,12 @@ type fakeGitLab struct {
 	httpStatus            map[string]int    // operation name -> HTTP status to return
 
 	calls map[string]int
+
+	// latency simulates the network round trip of a real GitLab; requests are
+	// served concurrently while they wait.
+	latency time.Duration
+	// inFlight / maxInFlight track request concurrency.
+	inFlight, maxInFlight int
 }
 
 type fakeMilestone struct {
@@ -121,7 +127,16 @@ var operationNameRx = regexp.MustCompile(`^\s*(?:query|mutation)\s+(\w+)`)
 
 func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
+	f.inFlight++
+	f.maxInFlight = max(f.maxInFlight, f.inFlight)
+	latency := f.latency
+	f.mu.Unlock()
+	if latency > 0 {
+		time.Sleep(latency)
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	defer func() { f.inFlight-- }()
 
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/labels"):
