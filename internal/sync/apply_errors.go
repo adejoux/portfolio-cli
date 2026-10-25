@@ -128,6 +128,9 @@ func hintFor(err error) string {
 	case errors.As(err, &notFound):
 		switch notFound.Kind {
 		case "label":
+			if notFound.SimilarName != "" {
+				return fmt.Sprintf("Rename the label %q to %q on the item: GitLab label names are case-sensitive.", notFound.Name, notFound.SimilarName)
+			}
 			return fmt.Sprintf("Create the label %q in GitLab (%s) or remove it from the item.", notFound.Name, notFound.Scope)
 		case "user":
 			return fmt.Sprintf("Check the GitLab username %q or remove it from the assignees.", notFound.Name)

@@ -671,6 +671,17 @@ func acceptCompletion(field *createField) bool {
 	}
 	selected := field.Suggestions[field.SuggestPos].Value
 	value := field.Input.Value()
+	token := currentCompletionToken(value)
+	if field.CompletionWhole {
+		token = strings.TrimSpace(value)
+	}
+	if token != selected && strings.EqualFold(token, selected) {
+		// The value is already typed in full, with another case: keep it as
+		// typed. Label names are case-sensitive in GitLab.
+		field.Suggestions = nil
+		field.SuggestPos = 0
+		return false
+	}
 	prefix := ""
 	if !field.CompletionWhole {
 		if i := strings.LastIndex(value, ","); i >= 0 {

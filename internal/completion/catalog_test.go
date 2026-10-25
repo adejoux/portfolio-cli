@@ -7,6 +7,7 @@ import (
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/adejoux/portfolio-cli/internal/service"
+	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 	"github.com/adejoux/portfolio-cli/internal/usercache"
 )
 
@@ -57,5 +58,23 @@ func TestTemplateOptionsUsesMarkdownBasename(t *testing.T) {
 	got := TemplateOptions(root, "templates/issues")
 	if len(got) != 1 || got[0].Value != "feature" {
 		t.Fatalf("templates=%#v", got)
+	}
+}
+
+func TestLabelOptionsKeepTheLabelCase(t *testing.T) {
+	issues := []*domain.WorkItem{{ID: "iss_1", Kind: domain.KindIssue, Labels: []string{"Backend", "Team::API"}}}
+	snap := service.Snapshot{
+		Issues: issues,
+		Index:  portfoliosync.NewPortfolioIndex(issues, nil, nil, "gitlab-main"),
+	}
+	got := map[string]bool{}
+	for _, option := range LabelOptions(snap) {
+		got[option.Value] = true
+		if option.Label != option.Value {
+			t.Fatalf("option label %q differs from value %q", option.Label, option.Value)
+		}
+	}
+	if !got["Backend"] || !got["Team::API"] || len(got) != 2 {
+		t.Fatalf("label options = %v, want Backend and Team::API as written", got)
 	}
 }

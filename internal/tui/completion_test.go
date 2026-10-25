@@ -124,3 +124,26 @@ func TestAssigneeCompletionStillMatchesUsername(t *testing.T) {
 		t.Fatalf("suggestions=%#v", f.Suggestions)
 	}
 }
+
+func TestCompletionKeepsTheCaseOfAFullyTypedValue(t *testing.T) {
+	form := &createForm{Fields: []createField{
+		completionField("labels", "Labels", "", []string{"api", "Backend"}),
+	}}
+	_ = prepareCreateForm(form)
+	f := &form.Fields[0]
+
+	f.Input.SetValue("Backend, API")
+	refreshCompletion(f)
+	if acceptCompletion(f) {
+		t.Fatal("a value typed in full must not be replaced by a suggestion with another case")
+	}
+	if got := f.Input.Value(); got != "Backend, API" {
+		t.Fatalf("value=%q", got)
+	}
+
+	f.Input.SetValue("back")
+	refreshCompletion(f)
+	if !acceptCompletion(f) || f.Input.Value() != "Backend" {
+		t.Fatalf("completing a prefix should use the label as written, got %q", f.Input.Value())
+	}
+}

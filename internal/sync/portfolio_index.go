@@ -27,6 +27,11 @@ type PortfolioIndex struct {
 	itemsByLabel     map[string][]*domain.WorkItem
 	itemsByAssignee  map[string][]*domain.WorkItem
 	itemsByRemoteIID map[string]*domain.WorkItem
+
+	// Lookups by label or assignee ignore case; these keep the spelling of
+	// the first occurrence, which is what GitLab and the files use.
+	labelNames    map[string]string
+	assigneeNames map[string]string
 }
 
 func NewPortfolioIndex(
@@ -50,6 +55,8 @@ func NewPortfolioIndex(
 		itemsByMilestone:     make(map[string][]*domain.WorkItem),
 		itemsByLabel:         make(map[string][]*domain.WorkItem),
 		itemsByAssignee:      make(map[string][]*domain.WorkItem),
+		labelNames:           make(map[string]string),
+		assigneeNames:        make(map[string]string),
 		itemsByRemoteIID:     make(map[string]*domain.WorkItem),
 	}
 
@@ -81,12 +88,18 @@ func NewPortfolioIndex(
 		for _, label := range item.Labels {
 			key := normalizeIndexKey(label)
 			if key != "" {
+				if _, known := idx.labelNames[key]; !known {
+					idx.labelNames[key] = strings.TrimSpace(label)
+				}
 				idx.itemsByLabel[key] = append(idx.itemsByLabel[key], item)
 			}
 		}
 		for _, assignee := range item.Assignees {
 			key := normalizeIndexKey(strings.TrimPrefix(assignee, "@"))
 			if key != "" {
+				if _, known := idx.assigneeNames[key]; !known {
+					idx.assigneeNames[key] = strings.TrimSpace(strings.TrimPrefix(assignee, "@"))
+				}
 				idx.itemsByAssignee[key] = append(idx.itemsByAssignee[key], item)
 			}
 		}
@@ -226,20 +239,28 @@ func (idx *PortfolioIndex) ItemsByAssignee(assignee string) []*domain.WorkItem {
 	return append([]*domain.WorkItem(nil), idx.itemsByAssignee[normalizeIndexKey(strings.TrimPrefix(assignee, "@"))]...)
 }
 
+// Labels returns each label once, spelled as in the portfolio. Labels that
+// differ only by case are returned once, with the first spelling found.
 func (idx *PortfolioIndex) Labels() []string {
-	labels := make([]string, 0, len(idx.itemsByLabel))
-	for label := range idx.itemsByLabel {
-		labels = append(labels, label)
-	}
-	sort.Strings(labels)
-	return labels
+	return sortedNames(idx.labelNames)
 }
 
+// Assignees returns each assignee once, spelled as in the portfolio.
 func (idx *PortfolioIndex) Assignees() []string {
-	assignees := make([]string, 0, len(idx.itemsByAssignee))
-	for assignee := range idx.itemsByAssignee {
-		assignees = append(assignees, assignee)
+	return sortedNames(idx.assigneeNames)
+}
+
+func sortedNames(names map[string]string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, name)
 	}
-	sort.Strings(assignees)
-	return assignees
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i]), strings.ToLower(out[j])
+		if a != b {
+			return a < b
+		}
+		return out[i] < out[j]
+	})
+	return out
 }

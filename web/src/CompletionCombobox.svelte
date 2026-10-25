@@ -10,6 +10,9 @@
     disabled = false,
     required = false,
     emptyLabel = '',
+    // Values whose case matters (GitLab labels): "Backend" and "backend" are
+    // different, and a typed value keeps its case.
+    caseSensitive = false,
   } = $props();
 
   let query = $state('');
@@ -27,9 +30,10 @@
 
   let filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    const selected = new Set(selectedValues.map((entry) => String(entry).toLowerCase()));
+    const fold = (entry) => (caseSensitive ? String(entry) : String(entry).toLowerCase());
+    const selected = new Set(selectedValues.map(fold));
     const out = normalizedOptions.filter((option) => {
-      if (multi && selected.has(option.value.toLowerCase())) return false;
+      if (multi && selected.has(fold(option.value))) return false;
       if (!q) return true;
       return [option.label, option.value, option.description, option.searchText]
         .filter(Boolean)
@@ -102,7 +106,8 @@
     if (event.key === 'Enter') {
       if (!open) return;
       event.preventDefault();
-      if (filtered[active]) choose(filtered[active]);
+      if (caseSensitive && allowCustom && differsOnlyByCase()) chooseCustom();
+      else if (filtered[active]) choose(filtered[active]);
       else chooseCustom();
       return;
     }
@@ -112,8 +117,19 @@
   }
 
   function hasExactQuery() {
+    if (caseSensitive) {
+      const q = query.trim();
+      return normalizedOptions.some((option) => option.value === q);
+    }
     const q = query.trim().toLowerCase();
     return normalizedOptions.some((option) => option.value.toLowerCase() === q || option.label.toLowerCase() === q);
+  }
+
+  // differsOnlyByCase reports a typed value that matches an option only when
+  // case is ignored: Enter then adds the value as typed instead of the option.
+  function differsOnlyByCase() {
+    const q = query.trim();
+    return q !== '' && !hasExactQuery() && normalizedOptions.some((option) => option.value.toLowerCase() === q.toLowerCase());
   }
 </script>
 
