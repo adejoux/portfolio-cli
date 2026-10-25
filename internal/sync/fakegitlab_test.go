@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	gosync "sync"
@@ -208,6 +209,22 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeFakeJSON(w, map[string]any{"data": data})
+	case "UpdatedGroupWorkItems":
+		// Every item, most recently updated first, in one page.
+		var nodes []any
+		for _, item := range f.items {
+			nodes = append(nodes, map[string]any{
+				"id": item.ID, "iid": item.IID, "title": item.Title, "state": item.State,
+				"createdAt": item.UpdatedAt.Format(time.RFC3339), "updatedAt": item.UpdatedAt.Format(time.RFC3339),
+				"workItemType": map[string]any{"name": item.Kind}, "namespace": map[string]any{"fullPath": "acme/api"},
+			})
+		}
+		sort.Slice(nodes, func(i, j int) bool {
+			return nodes[i].(map[string]any)["updatedAt"].(string) > nodes[j].(map[string]any)["updatedAt"].(string)
+		})
+		writeFakeJSON(w, map[string]any{"data": map[string]any{"group": map[string]any{"workItems": map[string]any{
+			"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+		}}}})
 	case "CreateWorkItem":
 		f.create(w, req.Variables["input"].(map[string]any))
 	case "UpdateWorkItem":
@@ -376,6 +393,9 @@ func (f *fakeGitLab) update(w http.ResponseWriter, input map[string]any) {
 	}
 	if widget, ok := input["descriptionWidget"].(map[string]any); ok {
 		item.Description, _ = widget["description"].(string)
+	}
+	if widget, ok := input["hierarchyWidget"].(map[string]any); ok {
+		item.ParentID, _ = widget["parentId"].(string)
 	}
 	switch input["stateEvent"] {
 	case "CLOSE":

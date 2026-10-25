@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
@@ -210,6 +211,18 @@ func cloneWorkItem(item *domain.WorkItem) *domain.WorkItem {
 // cuts the wall time of large syncs without approaching rate limits, and the
 // client already retries HTTP 429.
 const writeConcurrency = 4
+
+// The sync state file is written after every stateFlushItems baselines or
+// stateFlushInterval, whichever comes first, and at the end of the run.
+const (
+	stateFlushItems    = 50
+	stateFlushInterval = 2 * time.Second
+)
+
+// incrementalScanMinItems is the selection size from which apply reads the
+// group's feed of recent updates instead of a summary of every selected item
+// (summary reads hold up to 50 items per request).
+const incrementalScanMinItems = 50
 
 // itemOutcome is the result of one work item in an apply run.
 type itemOutcome struct {

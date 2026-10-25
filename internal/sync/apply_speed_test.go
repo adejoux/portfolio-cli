@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,10 @@ func TestApplySpeed(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		f.gitlab.labels[fmt.Sprintf("label-%02d", i)] = 100 + i
 	}
-	const linked, modified, created = 300, 30, 12
+	linked, modified, created := 300, 30, 12
+	if n, err := strconv.Atoi(os.Getenv("SYNC_BENCH_ITEMS")); err == nil && n > 0 {
+		linked, modified = n, n/10
+	}
 	var items []*domain.WorkItem
 	for i := 0; i < linked; i++ {
 		labels := []string{fmt.Sprintf("label-%02d", i%12)}
@@ -30,6 +34,16 @@ func TestApplySpeed(t *testing.T) {
 		items = append(items, f.issue(t, fmt.Sprintf("iss_%03d", i), "", rid))
 	}
 	f.baseline(t, items...)
+	// A recent plan has scanned GitLab, as in normal use.
+	snapshot, err := f.store.Load("gl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.RemoteScanAt = time.Now().UTC()
+	snapshot.RemoteFullScanAt = time.Now().UTC()
+	if err := f.store.Save(snapshot); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < modified; i++ {
 		item := items[i*7]
 		item.Title += " (edited)"
