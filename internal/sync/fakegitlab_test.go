@@ -314,7 +314,8 @@ func (f *fakeGitLab) serveLabels(w http.ResponseWriter, r *http.Request) {
 	}
 	var names []string
 	for name := range f.labels {
-		if strings.Contains(name, search) {
+		// GitLab's label search ignores case.
+		if strings.Contains(strings.ToLower(name), strings.ToLower(search)) {
 			names = append(names, name)
 		}
 	}

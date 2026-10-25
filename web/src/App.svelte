@@ -2529,7 +2529,7 @@
             <CompletionCombobox label="Milestone" placeholder="Search milestone…" emptyLabel="No milestone" options={completions.milestones} bind:value={editDraft.milestone} />
           </div>
 
-          <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={editDraft.labels} />
+          <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom caseSensitive bind:values={editDraft.labels} />
           <CompletionCombobox label="Assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={editDraft.assignees} />
           <CompletionCombobox label="Depends on" placeholder="Title, ID or slug…" options={completionWithout(completions.workItems, selected.id)} multi bind:values={editDraft.dependsOn} />
 
@@ -2641,7 +2641,7 @@
             <div class="llm-unavailable">Writing assistant unavailable: {llmStatus.reason}</div>
           {/if}
 
-          <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={createDraft.labels} />
+          <CompletionCombobox label="Labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom caseSensitive bind:values={createDraft.labels} />
           <CompletionCombobox label="Assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={createDraft.assignees} />
           <CompletionCombobox label="Depends on" placeholder="Title, ID or slug…" options={completions.workItems} multi bind:values={createDraft.dependsOn} />
 
@@ -2750,7 +2750,7 @@
               <label>Git ref <small>default branch when empty</small><input bind:value={projectDraft.authoringRef} placeholder="main"></label>
             </div>
           </fieldset>
-          <CompletionCombobox label="Default labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom bind:values={projectDraft.labels} />
+          <CompletionCombobox label="Default labels" placeholder="Search or add label…" options={completions.labels} multi allowCustom caseSensitive bind:values={projectDraft.labels} />
           <CompletionCombobox label="Default assignees" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={projectDraft.assignees} />
           <CompletionCombobox label="Owners" placeholder="Name or username…" options={completions.users} multi allowCustom bind:values={projectDraft.owners} />
 

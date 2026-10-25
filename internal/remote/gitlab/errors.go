@@ -42,13 +42,19 @@ type NotFoundError struct {
 	Kind  string // "label", "user", "status", "work item type", "namespace"
 	Name  string
 	Scope string // optional, e.g. `project "acme/api"`
+	// SimilarName is an existing name that differs only by case, if any.
+	SimilarName string
 }
 
 func (e *NotFoundError) Error() string {
+	msg := fmt.Sprintf("gitlab %s %q not found", e.Kind, e.Name)
 	if e.Scope != "" {
-		return fmt.Sprintf("gitlab %s %q not found in %s", e.Kind, e.Name, e.Scope)
+		msg += " in " + e.Scope
 	}
-	return fmt.Sprintf("gitlab %s %q not found", e.Kind, e.Name)
+	if e.SimilarName != "" {
+		msg += fmt.Sprintf(" (%q exists; %ss are case-sensitive)", e.SimilarName, e.Kind)
+	}
+	return msg
 }
 
 // IsUnauthorized reports whether GitLab rejected the credentials. Every

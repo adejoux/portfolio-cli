@@ -63,10 +63,13 @@ func normalizeCachePart(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+// labelCacheKey identifies a label lookup. Label names are case-sensitive in
+// GitLab ("Backend" and "backend" can be different labels), so the name keeps
+// its case; namespace paths do not.
 func labelCacheKey(scope, path, name string) string {
 	return normalizeCachePart(scope) + "\x00" +
 		normalizeCachePart(path) + "\x00" +
-		normalizeCachePart(name)
+		strings.TrimSpace(name)
 }
 
 func (c *resolverCache) ResolveLabels(ctx context.Context, scope, path string, names []string) ([]string, error) {

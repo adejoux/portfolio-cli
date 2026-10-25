@@ -1127,6 +1127,10 @@ func (c *Client) resolveLabel(ctx context.Context, targetScope, targetPath, name
 	// search matches substrings, so a short label such as "api" can sit past
 	// the first page among "api-gateway", "public-api" and so on.
 	base := fmt.Sprintf("/api/v4/%s/%s/labels?search=%s&per_page=100", apiScope, url.PathEscape(targetPath), url.QueryEscape(name))
+	// GitLab's search ignores case but label names do not: only an exact
+	// match is used. A match differing only by case is reported in the error,
+	// since it is almost always the label that was meant.
+	similar := ""
 	for page, pages := 1, 0; page > 0 && pages < maxLabelSearchPages; pages++ {
 		var labels []struct {
 			ID    int    `json:"id"`
@@ -1149,10 +1153,13 @@ func (c *Client) resolveLabel(ctx context.Context, targetScope, targetPath, name
 				}
 				return fmt.Sprintf("gid://gitlab/%s/%d", prefix, l.ID), nil
 			}
+			if similar == "" && strings.EqualFold(n, name) {
+				similar = n
+			}
 		}
 		page, _ = strconv.Atoi(strings.TrimSpace(header.Get("X-Next-Page")))
 	}
-	return "", &NotFoundError{Kind: "label", Name: name, Scope: fmt.Sprintf("%s %q", targetScope, targetPath)}
+	return "", &NotFoundError{Kind: "label", Name: name, Scope: fmt.Sprintf("%s %q", targetScope, targetPath), SimilarName: similar}
 }
 
 // maxLabelSearchPages bounds the label search to 1,000 candidates.
