@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
@@ -302,8 +303,9 @@ func (m *Model) beginSyncBatch(request syncBatchRequest) tea.Cmd {
 	m.err = nil
 	m.syncProgress = nil
 	m.status = fmt.Sprintf("Synchronizing %d ready item(s)…", request.readyCount())
+	m.syncRun = newSyncRun(m.remote, request.IncludeCollections, time.Now())
 	progress := make(chan portfoliosync.ProgressEvent, 16)
-	return tea.Batch(m.syncApplyBatchCmd(request, progress), waitSyncProgress(progress))
+	return tea.Batch(m.syncApplyBatchCmd(request, progress), waitSyncProgress(progress), syncTick())
 }
 
 func waitSyncProgress(updates <-chan portfoliosync.ProgressEvent) tea.Cmd {

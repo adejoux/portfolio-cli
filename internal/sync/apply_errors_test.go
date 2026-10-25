@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	gosync "sync"
 	"sync/atomic"
 	"testing"
 
@@ -362,5 +363,37 @@ func TestApplyClosedMilestoneIsNotDuplicatedWhenCloseFails(t *testing.T) {
 	}
 	if len(result.BlockedItems) != 0 || result.Failed != 0 {
 		t.Fatalf("retry result: %+v", result)
+	}
+}
+
+func TestApplyReportsEachItemOutcomeInProgress(t *testing.T) {
+	f := newApplyFixture(t)
+	remoteID := f.gitlab.addRemote("Issue", "Linked", "OPEN")
+	linked := f.issue(t, "iss_linked", "", remoteID)
+	f.baseline(t, linked)
+	linked.Title = "Linked (edited)"
+	if err := f.repo.Save(linked); err != nil {
+		t.Fatal(err)
+	}
+	created := f.issue(t, "iss_new", "New", "")
+	blocked := f.issue(t, "iss_bad", "Bad", "", func(i *domain.WorkItem) { i.Labels = []string{"typo"} })
+
+	var mu gosync.Mutex
+	outcomes := map[string]ItemOutcome{}
+	_, err := f.apply(t, []*domain.WorkItem{linked, created, blocked}, ApplyOptions{Progress: func(event ProgressEvent) {
+		if event.Outcome != "" {
+			mu.Lock()
+			outcomes[event.ItemID] = event.Outcome
+			mu.Unlock()
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]ItemOutcome{"iss_linked": OutcomeUpdated, "iss_new": OutcomeCreated, "iss_bad": OutcomeBlocked}
+	for id, outcome := range want {
+		if outcomes[id] != outcome {
+			t.Fatalf("outcomes = %v, want %v", outcomes, want)
+		}
 	}
 }

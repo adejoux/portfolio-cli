@@ -118,6 +118,7 @@ type Model struct {
 	syncErrAfterLoad      error
 	syncPlanGeneration    uint64
 	syncProgress          *portfoliosync.ProgressEvent
+	syncRun               *syncRun
 
 	theme            Theme
 	styles           Styles
@@ -559,7 +560,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		event := msg.event
 		m.syncProgress = &event
 		m.status = event.Message
+		if m.syncRun != nil {
+			m.syncRun.apply(event, time.Now())
+		}
 		return m, waitSyncProgress(msg.updates)
+	case syncTickMsg:
+		if m.syncRun == nil || m.syncRun.done() {
+			return m, nil
+		}
+		m.syncRun.Frame++
+		return m, syncTick()
 	case syncProgressClosedMsg:
 		return m, nil
 	case syncPlanMsg:
@@ -603,6 +613,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case syncApplyMsg:
 		m.busy = false
 		m.syncProgress = nil
+		if m.syncRun != nil {
+			if m.syncRun.Hidden {
+				// Running in the background: the status bar reports the result.
+				m.syncRun = nil
+			} else {
+				m.syncRun.finish(msg.result, msg.err, time.Now())
+			}
+		}
 		outcomes := syncOutcomeStates(msg.result)
 		if msg.err != nil {
 			// The run stopped early. Rows it synchronized leave the plan; rows it
@@ -1080,6 +1098,27 @@ func (m *Model) showIssuesForEpic(epicID string) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if r := m.syncRun; r != nil {
+		switch {
+		case !r.Hidden && r.done():
+			switch msg.String() {
+			case "enter", "esc", "q", "space":
+				m.syncRun = nil
+			}
+			return m, nil
+		case !r.Hidden:
+			if msg.String() == "esc" {
+				r.Hidden = true
+			}
+			if msg.String() == "ctrl+c" {
+				return m, tea.Quit
+			}
+			return m, nil
+		case msg.String() == "p":
+			r.Hidden = false
+			return m, nil
+		}
+	}
 	if m.shortcutHelp != nil {
 		return m.handleShortcutHelpKey(msg)
 	}
@@ -3044,6 +3083,9 @@ func (m Model) render() string {
 	} else {
 		body = m.styles.ActivePanel.Width(max(20, w-2)).Height(bodyH).Render(m.renderList(max(18, w-6), bodyH-2))
 	}
+	if m.syncRun != nil && !m.syncRun.Hidden {
+		body = overlay(body, m.renderSyncRun(w, bodyH, time.Now()), w, bodyH)
+	}
 	if m.shortcutHelp != nil {
 		// The shortcut dialog floats over the current screen.
 		body = overlay(body, m.renderShortcutHelp(w, bodyH), w, bodyH)
@@ -3777,6 +3819,9 @@ func (m Model) renderStatusBar(width int) string {
 		}
 		prefix = "✕ "
 		style = m.styles.Error
+	} else if m.busy && m.syncRun != nil {
+		message = m.syncRunStatus()
+		prefix = ""
 	} else if m.busy && m.syncProgress != nil {
 		message = syncProgressStatus(*m.syncProgress)
 		prefix = ""
@@ -3848,6 +3893,9 @@ func (m Model) renderFooter(width int) string {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"f", "filters"}, {"s", "plan"}, {"I", "direct import"}, {"h/l", "fold"}, {"o", "open web"}}
 	}
 
+	if m.syncRun != nil && m.syncRun.Hidden && !m.syncRun.done() {
+		pairs = append([][2]string{{"p", "show progress"}}, pairs...)
+	}
 	hints := make([]keyHint, 0, len(pairs))
 	for _, p := range pairs {
 		hints = append(hints, keyHint{Key: p[0], Desc: p[1]})
@@ -4274,6 +4322,7 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portf
 		var collectionResult portfolioimport.CollectionApplyResult
 		if request.IncludeCollections {
 			var err error
+			progress <- portfoliosync.ProgressEvent{Phase: portfoliosync.ProgressCollections, Message: "Discovering tracked collections", Indeterminate: true}
 			collectionPlan, err = portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
 			if err != nil {
 				return syncApplyMsg{request: request, err: fmt.Errorf("collection plan: %w", err)}
@@ -4282,6 +4331,8 @@ func (m Model) syncApplyBatchCmd(request syncBatchRequest, progress chan<- portf
 			if err != nil {
 				return syncApplyMsg{request: request, err: err}
 			}
+			imported := collectionResult.ImportedMembers
+			progress <- portfoliosync.ProgressEvent{Phase: portfoliosync.ProgressCollections, Current: imported, Total: imported, Message: fmt.Sprintf("%d imported", imported)}
 			epics, err := itemsRepo.List(domain.KindEpic)
 			if err != nil {
 				return syncApplyMsg{request: request, err: err}

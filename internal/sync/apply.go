@@ -706,17 +706,17 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	tracker := &failureTracker{}
 	outcomes := make(map[string]itemOutcome, selectedCount)
 	processed := 0
-	reportDone := func(item *domain.WorkItem) {
+	reportDone := func(item *domain.WorkItem, outcome ItemOutcome) {
 		processed++
-		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Message: fmt.Sprintf("Synchronized %s %s", item.Kind, item.Title)})
+		opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: processed, Total: selectedCount, ItemID: item.ID, ItemTitle: item.Title, Kind: item.Kind, Outcome: outcome, Message: fmt.Sprintf("Synchronized %s %s", item.Kind, item.Title)})
 	}
 	// record turns the error of one item into its outcome. It returns a
 	// non-nil error when the whole run must stop. Callers hold stateMu.
 	record := func(ctx context.Context, item *domain.WorkItem, change Change, err error) error {
-		defer reportDone(item)
 		if err == nil {
 			tracker.success()
 			outcomes[item.ID] = itemOutcome{synced: true}
+			reportDone(item, outcomeOf(change.Action))
 			return nil
 		}
 		var blockedErr *blockedError
@@ -724,12 +724,14 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			outcomes[item.ID] = itemOutcome{blocked: &BlockedItem{
 				ID: item.ID, Kind: item.Kind, Title: item.Title, Reason: blockedErr.reason, Hint: blockedErr.hint,
 			}}
+			reportDone(item, OutcomeBlocked)
 			return nil
 		}
 		keep, fatal := tracker.classify(ctx, err)
 		if keep {
 			failed := newFailedItem(item.ID, item.Kind, item.Title, change.Action, err)
 			outcomes[item.ID] = itemOutcome{failed: &failed}
+			reportDone(item, OutcomeFailed)
 		}
 		return fatal
 	}
@@ -748,7 +750,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			blockedItem.Kind = item.Kind
 			blockedItem.Title = item.Title
 			outcomes[item.ID] = itemOutcome{blocked: &blockedItem}
-			reportDone(item)
+			reportDone(item, OutcomeBlocked)
 			continue
 		}
 		change := changes[item.ID]
