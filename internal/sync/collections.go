@@ -395,12 +395,14 @@ func RemoteCollectionPlanWithCollections(
 
 	plan := CollectionPlan{Current: map[string]CollectionSnapshot{}}
 	var groupMilestonesByID map[string]gitlabremote.Milestone
+	var groupMilestonesErr error
 	loadGroupMilestones := func() error {
-		if groupMilestonesByID != nil {
-			return nil
+		if groupMilestonesByID != nil || groupMilestonesErr != nil {
+			return groupMilestonesErr
 		}
 		remoteMilestones, listErr := client.ListGroupMilestones(ctx, remoteCfg.GroupPath)
 		if listErr != nil {
+			groupMilestonesErr = listErr
 			return listErr
 		}
 		groupMilestonesByID = make(map[string]gitlabremote.Milestone, len(remoteMilestones))
@@ -408,6 +410,67 @@ func RemoteCollectionPlanWithCollections(
 			groupMilestonesByID[strconv.Itoa(milestone.ID)] = milestone
 		}
 		return nil
+	}
+
+	// Each collection's members are one independent GitLab read. Start them
+	// all now, a few at a time, and let the loop below consume the results in
+	// key order, so errors and the plan are the same as with sequential reads.
+	fetchCtx, stopFetches := context.WithCancel(ctx)
+	fetches := newCollectionFetcher(fetchCtx)
+	defer func() {
+		stopFetches()
+		fetches.wait()
+	}()
+	listProjectIssues := func(path string) func() (any, error) {
+		return func() (any, error) { return client.ListProjectIssues(fetchCtx, path, true) }
+	}
+	listMilestoneIssues := func(title string) func() (any, error) {
+		return func() (any, error) {
+			return client.ListGroupMilestoneIssues(fetchCtx, remoteCfg.GroupPath, title, true)
+		}
+	}
+	discoverEpic := func(remoteID string) func() (any, error) {
+		return func() (any, error) { return discoverEpicMembers(fetchCtx, client, remoteID) }
+	}
+	for _, key := range keys {
+		tracked := collections[key]
+		switch tracked.Kind {
+		case CollectionProject:
+			path := strings.TrimSpace(tracked.RemotePath)
+			if project := projectsByID[tracked.LocalID]; project != nil && strings.TrimSpace(project.GitLab.Path) != "" {
+				path = project.GitLab.Path
+			}
+			if path != "" {
+				fetches.start("project\x00"+path, listProjectIssues(path))
+			}
+		case CollectionMilestone:
+			milestone := milestonesByID[tracked.LocalID]
+			if milestone == nil {
+				continue
+			}
+			remoteID := strings.TrimSpace(tracked.RemoteID)
+			if ref, linked := milestone.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
+				remoteID = ref.ID
+			}
+			if remoteID == "" || loadGroupMilestones() != nil {
+				continue
+			}
+			if remoteMilestone, exists := groupMilestonesByID[remoteID]; exists {
+				fetches.start("milestone\x00"+remoteMilestone.Title, listMilestoneIssues(remoteMilestone.Title))
+			}
+		case CollectionEpic:
+			epic := findCollectionEpic(items, tracked.LocalID)
+			if epic == nil {
+				continue
+			}
+			remoteID := tracked.RemoteID
+			if ref, linked := epic.Remotes[remoteName]; linked && strings.TrimSpace(ref.ID) != "" {
+				remoteID = ref.ID
+			}
+			if strings.TrimSpace(remoteID) != "" {
+				fetches.start("epic\x00"+remoteID, discoverEpic(remoteID))
+			}
+		}
 	}
 	for _, key := range keys {
 		tracked := collections[key]
@@ -426,7 +489,7 @@ func RemoteCollectionPlanWithCollections(
 			if path == "" {
 				return CollectionPlan{}, fmt.Errorf("tracked project collection %s has no remote path", key)
 			}
-			summaries, err = client.ListProjectIssues(ctx, path, true)
+			summaries, err = fetchAs[[]gitlabremote.RecentIssueSummary](fetches, "project\x00"+path, listProjectIssues(path))
 			if err != nil {
 				return CollectionPlan{}, fmt.Errorf("list members of project %s: %w", path, err)
 			}
@@ -462,7 +525,7 @@ func RemoteCollectionPlanWithCollections(
 				plan.Current[key] = tracked
 				continue
 			}
-			summaries, err = client.ListGroupMilestoneIssues(ctx, remoteCfg.GroupPath, remoteMilestone.Title, true)
+			summaries, err = fetchAs[[]gitlabremote.RecentIssueSummary](fetches, "milestone\x00"+remoteMilestone.Title, listMilestoneIssues(remoteMilestone.Title))
 			if err != nil {
 				return CollectionPlan{}, fmt.Errorf("list members of milestone %s: %w", remoteMilestone.Title, err)
 			}
@@ -485,7 +548,7 @@ func RemoteCollectionPlanWithCollections(
 				return CollectionPlan{}, fmt.Errorf("tracked epic collection %s has no remote id", key)
 			}
 			tracked.Title = epic.Title
-			currentMembers, discoverErr := discoverEpicMembers(ctx, client, tracked.RemoteID)
+			currentMembers, discoverErr := fetchAs[[]CollectionMember](fetches, "epic\x00"+tracked.RemoteID, discoverEpic(tracked.RemoteID))
 			if discoverErr != nil {
 				if gitlabremote.IsMissingWorkItemError(discoverErr) {
 					// GitLab can report a deleted or inaccessible root/descendant
@@ -645,46 +708,75 @@ func findCollectionEpic(items []*domain.WorkItem, id string) *domain.WorkItem {
 	return nil
 }
 
-func discoverEpicMembers(ctx context.Context, client *gitlabremote.Client, rootRemoteID string) ([]CollectionMember, error) {
-	type pendingParent struct {
-		ID string
-	}
-	queue := []pendingParent{{ID: strings.TrimSpace(rootRemoteID)}}
-	visited := map[string]bool{}
+// collectionReader is the part of the GitLab client used by collection
+// discovery.
+type collectionReader interface {
+	Children(ctx context.Context, id string) ([]string, error)
+	GetManyMembers(ctx context.Context, ids []string) (map[string]gitlabremote.WorkItem, error)
+}
+
+// discoverEpicMembers walks the work item tree below an epic one level at a
+// time: each level is read with batched member queries, which also return
+// the next level's children, so the walk costs a few requests per level
+// instead of one request per work item. Children is called only for the root
+// and for the rare work item with more than one page of children.
+func discoverEpicMembers(ctx context.Context, client collectionReader, rootRemoteID string) ([]CollectionMember, error) {
+	root := strings.TrimSpace(rootRemoteID)
 	members := []CollectionMember{}
-	for len(queue) > 0 {
-		parent := queue[0]
-		queue = queue[1:]
-		if parent.ID == "" || visited[parent.ID] {
-			continue
+	if root == "" {
+		return members, nil
+	}
+	rootChildren, err := client.Children(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	visited := map[string]bool{root: true}
+	parentOf := map[string]string{}
+	var level []string
+	enqueue := func(parentID string, childIDs []string) {
+		for _, id := range childIDs {
+			if id == "" || visited[id] {
+				continue
+			}
+			visited[id] = true
+			parentOf[id] = parentID
+			level = append(level, id)
 		}
-		visited[parent.ID] = true
-		childIDs, err := client.Children(ctx, parent.ID)
+	}
+	enqueue(root, rootChildren)
+
+	for len(level) > 0 {
+		current := level
+		level = nil
+		details, err := client.GetManyMembers(ctx, current)
 		if err != nil {
 			return nil, err
 		}
-		details, err := client.GetManyDetails(ctx, childIDs)
-		if err != nil {
-			return nil, err
-		}
-		for _, childID := range childIDs {
+		for _, childID := range current {
 			child, ok := details[childID]
 			if !ok {
 				return nil, fmt.Errorf("GitLab child work item %s was not returned", childID)
 			}
 			member := CollectionMember{
 				Kind: child.Kind, RemoteID: child.ID, IID: child.IID,
-				ProjectPath: child.NamespacePath, ParentID: parent.ID,
+				ProjectPath: child.NamespacePath, ParentID: parentOf[childID],
 				Title: child.Title, State: strings.ToLower(strings.TrimSpace(child.State)),
 			}
 			if child.Kind == domain.KindEpic {
 				member.ProjectPath = ""
 			}
+			members = append(members, member)
+
 			// GitLab work-item hierarchy can contain issue -> issue relations.
 			// Traverse every supported child kind so descendants below an issue
 			// remain part of a tracked epic collection.
-			queue = append(queue, pendingParent{ID: child.ID})
-			members = append(members, member)
+			grandChildren := child.ChildrenIDs
+			if child.ChildrenHasMore {
+				if grandChildren, err = client.Children(ctx, child.ID); err != nil {
+					return nil, err
+				}
+			}
+			enqueue(child.ID, grandChildren)
 		}
 	}
 	return sortedCollectionMembers(members), nil

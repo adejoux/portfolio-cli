@@ -1,10 +1,12 @@
 package sync
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
@@ -240,36 +242,39 @@ func TestApplyPullFailureLeavesLocalItemUntouched(t *testing.T) {
 func TestApplyStopsOnAuthenticationFailure(t *testing.T) {
 	f := newApplyFixture(t)
 	f.gitlab.httpStatus["CreateWorkItem"] = http.StatusUnauthorized
-	a := f.issue(t, "iss_a", "A", "")
-	b := f.issue(t, "iss_b", "B", "")
+	var items []*domain.WorkItem
+	for i := 0; i < 3*writeConcurrency; i++ {
+		items = append(items, f.issue(t, fmt.Sprintf("iss_%02d", i), fmt.Sprintf("Item %02d", i), ""))
+	}
 
-	result, err := f.apply(t, []*domain.WorkItem{a, b}, ApplyOptions{})
+	_, err := f.apply(t, items, ApplyOptions{})
 	if err == nil {
 		t.Fatal("expected the sync to stop on 401")
 	}
-	if got := f.gitlab.count("CreateWorkItem"); got != 1 {
-		t.Fatalf("create attempts=%d, want 1", got)
+	// Writes already in flight finish; no new write starts after the 401.
+	if got := f.gitlab.count("CreateWorkItem"); got > writeConcurrency {
+		t.Fatalf("create attempts=%d, want at most %d", got, writeConcurrency)
 	}
-	_ = result
 }
 
 func TestApplyStopsWhenGitLabKeepsFailing(t *testing.T) {
 	f := newApplyFixture(t)
 	f.gitlab.httpStatus["CreateWorkItem"] = http.StatusBadGateway
 	var items []*domain.WorkItem
-	for _, id := range []string{"iss_a", "iss_b", "iss_c", "iss_d", "iss_e"} {
-		items = append(items, f.issue(t, id, strings.ToUpper(id), ""))
+	for i := 0; i < 5*writeConcurrency; i++ {
+		items = append(items, f.issue(t, fmt.Sprintf("iss_%02d", i), fmt.Sprintf("Item %02d", i), ""))
 	}
 
 	result, err := f.apply(t, items, ApplyOptions{})
 	if err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("expected the sync to stop after repeated GitLab errors, got %v", err)
 	}
-	if got := f.gitlab.count("CreateWorkItem"); got != maxConsecutiveTransientFailures {
-		t.Fatalf("create attempts=%d, want %d", got, maxConsecutiveTransientFailures)
+	attempts := f.gitlab.count("CreateWorkItem")
+	if attempts < maxConsecutiveTransientFailures || attempts >= maxConsecutiveTransientFailures+writeConcurrency {
+		t.Fatalf("create attempts=%d, want between %d and %d", attempts, maxConsecutiveTransientFailures, maxConsecutiveTransientFailures+writeConcurrency-1)
 	}
-	if result.Failed != maxConsecutiveTransientFailures {
-		t.Fatalf("failed=%d", result.Failed)
+	if result.Failed < maxConsecutiveTransientFailures || result.Failed > attempts {
+		t.Fatalf("failed=%d attempts=%d", result.Failed, attempts)
 	}
 	for _, failed := range result.FailedItems {
 		if !failed.Retryable {
@@ -283,15 +288,14 @@ func TestApplyReturnsPartialResultWithFatalError(t *testing.T) {
 	a := f.issue(t, "iss_a", "A", "")
 	b := f.issue(t, "iss_b", "B", "")
 	// Fail the second create with 401 after the first one succeeds.
-	calls := 0
+	var calls atomic.Int32
 	orig := f.gitlab.server.Config.Handler
 	f.gitlab.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/graphql" {
 			body, _ := io.ReadAll(r.Body)
 			_ = r.Body.Close()
 			if strings.Contains(string(body), "CreateWorkItem") {
-				calls++
-				if calls == 2 {
+				if calls.Add(1) == 2 {
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}

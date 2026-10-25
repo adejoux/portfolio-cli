@@ -204,3 +204,71 @@ func cloneWorkItem(item *domain.WorkItem) *domain.WorkItem {
 	}
 	return &clone
 }
+
+// writeConcurrency is how many GitLab writes an apply runs at once. GitLab
+// mutations take a few hundred milliseconds each; running a handful together
+// cuts the wall time of large syncs without approaching rate limits, and the
+// client already retries HTTP 429.
+const writeConcurrency = 4
+
+// itemOutcome is the result of one work item in an apply run.
+type itemOutcome struct {
+	synced  bool
+	blocked *BlockedItem
+	failed  *FailedItem
+}
+
+// assembleItemOutcomes adds the per-item outcomes to result in dependency
+// order, so the report does not depend on which concurrent write finished
+// first. Items without an outcome were not reached.
+func assembleItemOutcomes(result ApplyResult, order []*domain.WorkItem, outcomes map[string]itemOutcome) ApplyResult {
+	for _, item := range order {
+		outcome, ok := outcomes[item.ID]
+		if !ok {
+			continue
+		}
+		switch {
+		case outcome.synced:
+			result.SyncedIDs = append(result.SyncedIDs, item.ID)
+		case outcome.blocked != nil:
+			result.Blocked++
+			result.BlockedItems = append(result.BlockedItems, *outcome.blocked)
+		case outcome.failed != nil:
+			result.addFailure(*outcome.failed)
+		}
+	}
+	return result
+}
+
+// prefetchItemMetadata resolves, concurrently, the labels and assignees of
+// every item about to be written.
+func (a *Applier) prefetchItemMetadata(ctx context.Context, resolvers *resolverCache, index *PortfolioIndex, remoteName string, items []*domain.WorkItem, opts ApplyOptions, changes map[string]Change, blocked map[string]BlockedItem) {
+	var labels []labelLookup
+	var users []string
+	for _, item := range items {
+		if !opts.selected(item.ID) {
+			continue
+		}
+		if _, isBlocked := blocked[item.ID]; isBlocked {
+			continue
+		}
+		switch changes[item.ID].Action {
+		case ActionCreate, ActionUpdate, ActionClose:
+		default:
+			continue
+		}
+		var project *domain.Project
+		if item.Kind == domain.KindIssue {
+			project = index.Project(item.Project)
+		}
+		target, err := ResolveTarget(a.cfg, remoteName, item, project)
+		if err != nil {
+			continue
+		}
+		for _, name := range item.Labels {
+			labels = append(labels, labelLookup{scope: string(target.Scope), path: target.Path, name: name})
+		}
+		users = append(users, item.Assignees...)
+	}
+	resolvers.Prefetch(ctx, labels, users)
+}

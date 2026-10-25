@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/adejoux/portfolio-cli/internal/config"
@@ -64,6 +65,12 @@ func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *te
 		newID:    epicGraphQLItem(newID, "5", "New project issue", "Issue", "platform/new-api"),
 		nestedID: epicGraphQLItem(nestedID, "6", "Nested issue", "Issue", "platform/api"),
 	}
+	children := map[string][]string{
+		rootID:  {epicID, issueID},
+		epicID:  {badID, newID},
+		issueID: {nestedID},
+	}
+	var childrenCalls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Query     string         `json:"query"`
@@ -74,15 +81,8 @@ func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *te
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(request.Query, "WorkItemChildren") {
-			ids := []string{}
-			switch request.Variables["id"] {
-			case rootID:
-				ids = []string{epicID, issueID}
-			case epicID:
-				ids = []string{badID, newID}
-			case issueID:
-				ids = []string{nestedID}
-			}
+			childrenCalls.Add(1)
+			ids := children[request.Variables["id"].(string)]
 			nodes := make([]map[string]string, 0, len(ids))
 			for _, id := range ids {
 				nodes = append(nodes, map[string]string{"id": id})
@@ -97,7 +97,17 @@ func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *te
 			if !ok {
 				break
 			}
-			data["w"+suffix] = details[id.(string)]
+			item := map[string]any{}
+			for k, v := range details[id.(string)] {
+				item[k] = v
+			}
+			// Batched reads return the first page of children, as GitLab does.
+			nodes := []map[string]string{}
+			for _, child := range children[id.(string)] {
+				nodes = append(nodes, map[string]string{"id": child})
+			}
+			item["widgets"] = []any{map[string]any{"children": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false}}}}
+			data["w"+suffix] = item
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
@@ -141,6 +151,11 @@ func TestRemoteEpicCollectionPlanImportsGroupProjectsAndBlocksOutsideGroup(t *te
 	}
 	if !foundNewProject {
 		t.Fatal("issue in unmapped project of configured group should be importable")
+	}
+	// Only the root needs a Children call; deeper levels come from the
+	// batched member reads.
+	if got := childrenCalls.Load(); got != 1 {
+		t.Fatalf("Children calls = %d, want 1", got)
 	}
 }
 

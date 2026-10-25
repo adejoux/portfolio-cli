@@ -16,6 +16,7 @@ const (
 	OpStatusInputSchema     OperationName = "WorkItemStatusInputSchema"
 	OpWorkItemsBatchSummary OperationName = "WorkItemsBatchSummary"
 	OpWorkItemsBatchDetails OperationName = "WorkItemsBatchDetails"
+	OpWorkItemsBatchMembers OperationName = "WorkItemsBatchMembers"
 )
 
 // SchemaRequirement is also consumed by Doctor. Runtime and diagnostics
@@ -167,6 +168,15 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 				{Type: "Query", Field: "workItem", Arguments: []string{"id"}},
 			},
 		},
+		OpWorkItemsBatchMembers: {
+			Name: OpWorkItemsBatchMembers, ReadOnly: true,
+			Document: `query WorkItemsBatchMembers($id0: WorkItemID!) {
+			  w0: workItem(id: $id0) { ` + workItemMemberGraphQLFields + ` }
+			}`,
+			Requirements: []SchemaRequirement{
+				{Type: "Query", Field: "workItem", Arguments: []string{"id"}},
+			},
+		},
 		OpRecentGroupWorkItems: {
 			Name: OpRecentGroupWorkItems, ReadOnly: true,
 			Document: `query RecentGroupWorkItems($groupPath: ID!, $types: [IssueType!], $first: Int!, $after: String) {
@@ -211,7 +221,7 @@ func GraphQLOperationRegistry() []GraphQLOperation {
 	order := []OperationName{
 		OpWorkItemTypes, OpWorkItem, OpWorkItemByIID, OpWorkItemChildren,
 		OpCreateWorkItem, OpUpdateWorkItem, OpAllowedStatuses, OpRecentGroupWorkItems, OpUpdatedGroupWorkItems,
-		OpStatusInputSchema, OpWorkItemsBatchSummary, OpWorkItemsBatchDetails,
+		OpStatusInputSchema, OpWorkItemsBatchSummary, OpWorkItemsBatchDetails, OpWorkItemsBatchMembers,
 	}
 	out := make([]GraphQLOperation, 0, len(order))
 	for _, name := range order {
@@ -227,6 +237,9 @@ func operationDocument(name OperationName) string {
 func batchOperationName(fields string) OperationName {
 	if fields == workItemSummaryGraphQLFields {
 		return OpWorkItemsBatchSummary
+	}
+	if fields == workItemMemberGraphQLFields {
+		return OpWorkItemsBatchMembers
 	}
 	return OpWorkItemsBatchDetails
 }

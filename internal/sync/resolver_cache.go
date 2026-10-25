@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
@@ -21,6 +22,9 @@ type gitLabResolver interface {
 // repeated metadata lookups without carrying stale GitLab metadata between
 // synchronization runs.
 type resolverCache struct {
+	// mu serializes lookups: concurrent writes share the cache, and most
+	// lookups are already answered by the preflight before writes start.
+	mu     sync.Mutex
 	client gitLabResolver
 
 	labels map[string]string
@@ -66,6 +70,8 @@ func labelCacheKey(scope, path, name string) string {
 }
 
 func (c *resolverCache) ResolveLabels(ctx context.Context, scope, path string, names []string) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -116,6 +122,8 @@ func (c *resolverCache) ResolveLabels(ctx context.Context, scope, path string, n
 }
 
 func (c *resolverCache) ResolveUsers(ctx context.Context, usernames []string) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if len(usernames) == 0 {
 		return nil, nil
 	}
@@ -161,6 +169,8 @@ func (c *resolverCache) ResolveUsers(ctx context.Context, usernames []string) ([
 }
 
 func (c *resolverCache) ResolveStatus(ctx context.Context, name string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	key := normalizeCachePart(name)
 	if key == "" {
 		return "", nil
@@ -180,6 +190,8 @@ func (c *resolverCache) ResolveStatus(ctx context.Context, name string) (string,
 }
 
 func (c *resolverCache) WorkItemTypeID(ctx context.Context, namespacePath string, kind domain.Kind) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	key := normalizeCachePart(namespacePath) + "\x00" + normalizeCachePart(string(kind))
 	if id, ok := c.types[key]; ok {
 		return id, nil
@@ -193,3 +205,82 @@ func (c *resolverCache) WorkItemTypeID(ctx context.Context, namespacePath string
 }
 
 var _ gitLabResolver = (*gitlabremote.Client)(nil)
+
+// labelLookup is one label name to resolve in a GitLab namespace.
+type labelLookup struct {
+	scope, path, name string
+}
+
+// prefetchConcurrency bounds the metadata lookups run at once by Prefetch.
+const prefetchConcurrency = 4
+
+// Prefetch resolves labels and users that are not cached yet, several at a
+// time. Each label or user is still its own GitLab request, but they no
+// longer wait for one another. Results and not-found answers are cached;
+// other errors are left for the regular lookups, which report them against
+// the item that needs them.
+func (c *resolverCache) Prefetch(ctx context.Context, labels []labelLookup, users []string) {
+	type job func()
+	var jobs []job
+	seen := map[string]bool{}
+
+	c.mu.Lock()
+	for _, l := range labels {
+		key := labelCacheKey(l.scope, l.path, l.name)
+		if _, ok := c.labels[key]; ok || seen["label\x00"+key] || c.missing["label\x00"+key] != nil {
+			continue
+		}
+		seen["label\x00"+key] = true
+		jobs = append(jobs, func() {
+			ids, err := c.client.ResolveLabels(ctx, l.scope, l.path, []string{l.name})
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if err != nil {
+				c.remember("label\x00"+key, err)
+				return
+			}
+			if len(ids) == 1 {
+				c.labels[key] = ids[0]
+			}
+		})
+	}
+	for _, username := range users {
+		key := normalizeCachePart(username)
+		if key == "" || seen["user\x00"+key] || c.missing["user\x00"+key] != nil {
+			continue
+		}
+		if _, ok := c.users[key]; ok {
+			continue
+		}
+		seen["user\x00"+key] = true
+		jobs = append(jobs, func() {
+			ids, err := c.client.ResolveUsers(ctx, []string{username})
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if err != nil {
+				c.remember("user\x00"+key, err)
+				return
+			}
+			if len(ids) == 1 {
+				c.users[key] = ids[0]
+			}
+		})
+	}
+	c.mu.Unlock()
+
+	slots := make(chan struct{}, prefetchConcurrency)
+	var wg sync.WaitGroup
+	for _, run := range jobs {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			run()
+		}()
+	}
+	wg.Wait()
+}
