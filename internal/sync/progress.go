@@ -1,17 +1,24 @@
 package sync
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/adejoux/portfolio-cli/internal/domain"
+)
 
 type ProgressPhase string
 
 const (
-	ProgressPrepare    ProgressPhase = "prepare"
-	ProgressMilestones ProgressPhase = "milestones"
-	ProgressSummaries  ProgressPhase = "summaries"
-	ProgressDetails    ProgressPhase = "details"
-	ProgressItems      ProgressPhase = "items"
-	ProgressFinalize   ProgressPhase = "finalize"
-	ProgressPhaseCount               = 6
+	// ProgressCollections covers tracked collection discovery and member
+	// imports, which callers run before Apply. Apply itself does not emit it.
+	ProgressCollections ProgressPhase = "collections"
+	ProgressPrepare     ProgressPhase = "prepare"
+	ProgressMilestones  ProgressPhase = "milestones"
+	ProgressSummaries   ProgressPhase = "summaries"
+	ProgressDetails     ProgressPhase = "details"
+	ProgressItems       ProgressPhase = "items"
+	ProgressFinalize    ProgressPhase = "finalize"
+	ProgressPhaseCount                = 6
 )
 
 type ProgressEvent struct {
@@ -24,6 +31,38 @@ type ProgressEvent struct {
 	ItemTitle     string        `json:"itemTitle,omitempty"`
 	Message       string        `json:"message"`
 	Indeterminate bool          `json:"indeterminate,omitempty"`
+	// Kind and Outcome are set when a work item has just been processed in
+	// the items phase, so progress views can tally results as they happen.
+	Kind    domain.Kind `json:"kind,omitempty"`
+	Outcome ItemOutcome `json:"outcome,omitempty"`
+}
+
+// ItemOutcome is what happened to one work item during apply.
+type ItemOutcome string
+
+const (
+	OutcomeCreated   ItemOutcome = "created"
+	OutcomeUpdated   ItemOutcome = "updated"
+	OutcomeClosed    ItemOutcome = "closed"
+	OutcomePulled    ItemOutcome = "pulled"
+	OutcomeUnchanged ItemOutcome = "unchanged"
+	OutcomeBlocked   ItemOutcome = "blocked"
+	OutcomeFailed    ItemOutcome = "failed"
+)
+
+func outcomeOf(action Action) ItemOutcome {
+	switch action {
+	case ActionCreate:
+		return OutcomeCreated
+	case ActionUpdate:
+		return OutcomeUpdated
+	case ActionClose:
+		return OutcomeClosed
+	case ActionPull:
+		return OutcomePulled
+	default:
+		return OutcomeUnchanged
+	}
 }
 
 type ProgressFunc func(ProgressEvent)

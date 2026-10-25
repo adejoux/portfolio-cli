@@ -65,6 +65,7 @@ func shortcuts() []shortcutEntry {
 	add("space / A / x", "selection", "Toggle, select all, or clear sync selection", "Sync", "list", PageSync)
 	add("l / r", "force source", "Prefer local or remote on selected sync changes", "Sync", "list", PageSync)
 	add("a", "apply", "Apply selected sync changes", "Sync", "list", PageSync)
+	add("p", "show progress", "Show the progress of a sync running in the background", "Sync", "list", PageSync)
 	add("d / D", "diff / detach", "View diff or detach blocked dependency", "Sync", "list", PageSync)
 	add("tab", "board kind", "Toggle issue/epic board", "Board", "list", PageBoard)
 	add("H / L / m", "move status", "Move selected board item between statuses", "Board", "list", PageBoard)
