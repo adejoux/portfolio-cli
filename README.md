@@ -1088,6 +1088,23 @@ response is written directly into the sync snapshot, removing the previous
 post-mutation `Get()` refresh. Initial remote snapshot creation also uses the
 batched detail reader instead of one `Get()` per item.
 
+`sync apply` uses the same incremental discovery as `sync plan` when more than
+50 linked items are selected: it reads the group's feed of work items updated
+since the last scan instead of a summary of every item, unless the periodic
+full verification is due. Items changed locally are always read in detail, so
+a local edit to an item deleted in GitLab is still reported as blocked.
+
+GitLab writes run up to 4 at a time (an item waits for its parent when both
+are written), and tracked collections are discovered concurrently, one batch
+per level of an epic tree.
+
+The `.portfolio/sync/<remote>.json` baselines are written every 50 items or
+2 seconds and at the end of a run, rather than after each item. Markdown
+files are still written immediately. If a run stops before its last baselines
+are written, nothing is lost: an item whose local and GitLab states already
+match is recorded as synchronized on the next plan or apply, without a
+conflict and without writing to GitLab.
+
 
 ### Consistent import command hierarchy
 

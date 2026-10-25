@@ -43,6 +43,34 @@ func milestoneStates(localMilestone *domain.Milestone, remote gitlabremote.Miles
 	return local, remoteState
 }
 
+// inSync reports whether a linked work item and its GitLab counterpart
+// already hold the same synchronized data. Besides the compared fields, the
+// parent must be the same GitLab item: parents are compared by title in
+// diffs, and two epics can share a title.
+func inSync(item *domain.WorkItem, remote gitlabremote.WorkItem, index *PortfolioIndex, remoteName string) bool {
+	local, remoteState := workItemStates(item, remote, index)
+	if len(DiffStates(local, remoteState, item.Kind)) > 0 {
+		return false
+	}
+	localParentID := ""
+	if parent := index.Item(item.Parent); parent != nil {
+		localParentID = strings.TrimSpace(parent.Remotes[remoteName].ID)
+	} else if strings.TrimSpace(item.Parent) != "" {
+		return false
+	}
+	return localParentID == strings.TrimSpace(remote.ParentID)
+}
+
+// adoptedBaseline is the baseline recording item and remote as synchronized.
+func adoptedBaseline(remoteName string, item *domain.WorkItem, remote gitlabremote.WorkItem) SnapshotItem {
+	ref := item.Remotes[remoteName]
+	return SnapshotItem{
+		ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State,
+		Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference,
+		RemoteUpdatedAt: remote.UpdatedAt, RemoteChecksum: RemoteWorkItemChecksum(remote),
+	}
+}
+
 func DiffStates(local, remote ItemState, kind domain.Kind) []FieldDiff {
 	var diffs []FieldDiff
 	add := func(field, l, r string) {
@@ -231,6 +259,51 @@ func remoteFullVerificationDue(snapshot Snapshot, now time.Time, forced bool) bo
 	return forced || snapshot.RemoteScanAt.IsZero() || snapshot.RemoteFullScanAt.IsZero() || now.Sub(snapshot.RemoteFullScanAt) >= fullVerificationInterval
 }
 
+// remoteScan is what a cheap scan learned about linked GitLab work items.
+type remoteScan struct {
+	// full reports that every linked item was read, so an item missing from
+	// summaries is gone or inaccessible. Otherwise summaries holds only the
+	// items updated since the last scan.
+	full      bool
+	summaries map[string]gitlabremote.WorkItem
+}
+
+// scanRemoteChanges finds which linked work items may have changed in GitLab.
+// A full scan reads a summary of every item; an incremental one reads the
+// group's updatedAt-ordered feed since the last scan, falling back to a full
+// scan on GitLab versions without that feed.
+func scanRemoteChanges(ctx context.Context, client *gitlabremote.Client, groupPath string, remoteIDs []string, snapshot Snapshot, full bool) (remoteScan, error) {
+	if !full {
+		cutoff := snapshot.RemoteScanAt.Add(-remoteScanOverlap)
+		updated, err := client.UpdatedGroupWorkItemsSince(ctx, groupPath, cutoff)
+		if err == nil {
+			linked := make(map[string]bool, len(remoteIDs))
+			for _, id := range remoteIDs {
+				linked[id] = true
+			}
+			scan := remoteScan{summaries: map[string]gitlabremote.WorkItem{}}
+			for _, recent := range updated {
+				if linked[recent.ID] {
+					scan.summaries[recent.ID] = workItemSummaryFromRecent(recent)
+				}
+			}
+			return scan, nil
+		}
+		// Compatibility fallback for GitLab installations whose schema does
+		// not expose UPDATED_DESC yet. Correctness wins over performance.
+		summaries, fullErr := client.GetManySummary(ctx, remoteIDs)
+		if fullErr != nil {
+			return remoteScan{}, fmt.Errorf("incremental discovery: %v; summary fallback: %w", err, fullErr)
+		}
+		return remoteScan{full: true, summaries: summaries}, nil
+	}
+	summaries, err := client.GetManySummary(ctx, remoteIDs)
+	if err != nil {
+		return remoteScan{}, fmt.Errorf("summary batch: %w", err)
+	}
+	return remoteScan{full: true, summaries: summaries}, nil
+}
+
 func workItemSummaryFromRecent(item gitlabremote.RecentWorkItem) gitlabremote.WorkItem {
 	kind := domain.KindIssue
 	if strings.EqualFold(strings.TrimSpace(item.Type), "epic") {
@@ -291,62 +364,24 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		}
 	}
 
-	summaries := map[string]gitlabremote.WorkItem{}
+	scan, err := scanRemoteChanges(ctx, client, remoteCfg.GroupPath, remoteIDs, snapshot, fullVerification)
+	if err != nil {
+		return Plan{}, err
+	}
+	localPlan.FullVerification = scan.full
 	remoteCandidates := map[string]bool{}
 	missingRemote := make(map[string]bool)
-	if fullVerification {
-		// The periodic safety pass catches deletions, moves and timestamp gaps.
-		summaries, err = client.GetManySummary(ctx, remoteIDs)
-		if err != nil {
-			return Plan{}, fmt.Errorf("summary batch: %w", err)
-		}
-		for remoteID, localID := range localIDByRemoteID {
-			summary, ok := summaries[remoteID]
-			if !ok {
+	for remoteID, localID := range localIDByRemoteID {
+		summary, seen := scan.summaries[remoteID]
+		if !seen {
+			if scan.full {
 				missingRemote[localID] = true
-				continue
 			}
-			previous, known := snapshot.Items[localID]
-			if !known || remoteSummaryMayHaveChanged(previous, summary) {
-				remoteCandidates[localID] = true
-			}
+			continue
 		}
-	} else {
-		cutoff := snapshot.RemoteScanAt.Add(-remoteScanOverlap)
-		updated, updatedErr := client.UpdatedGroupWorkItemsSince(ctx, remoteCfg.GroupPath, cutoff)
-		if updatedErr != nil {
-			// Compatibility fallback for GitLab installations whose schema does
-			// not expose UPDATED_DESC yet. Correctness wins over performance.
-			fullVerification = true
-			localPlan.FullVerification = true
-			summaries, err = client.GetManySummary(ctx, remoteIDs)
-			if err != nil {
-				return Plan{}, fmt.Errorf("incremental discovery: %v; summary fallback: %w", updatedErr, err)
-			}
-			for remoteID, localID := range localIDByRemoteID {
-				summary, ok := summaries[remoteID]
-				if !ok {
-					missingRemote[localID] = true
-					continue
-				}
-				previous, known := snapshot.Items[localID]
-				if !known || remoteSummaryMayHaveChanged(previous, summary) {
-					remoteCandidates[localID] = true
-				}
-			}
-		} else {
-			for _, recent := range updated {
-				localID, linked := localIDByRemoteID[recent.ID]
-				if !linked {
-					continue
-				}
-				summary := workItemSummaryFromRecent(recent)
-				summaries[recent.ID] = summary
-				previous, known := snapshot.Items[localID]
-				if !known || remoteSummaryMayHaveChanged(previous, summary) {
-					remoteCandidates[localID] = true
-				}
-			}
+		previous, known := snapshot.Items[localID]
+		if !known || remoteSummaryMayHaveChanged(previous, summary) {
+			remoteCandidates[localID] = true
 		}
 	}
 	for remoteID := range snapshot.PendingRemoteChanges {
@@ -454,14 +489,18 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		c.Local = &localState
 		c.RemoteState = &remoteState
 		c.Diffs = DiffStates(localState, remoteState, item.Kind)
-		if !known && len(c.Diffs) == 0 {
-			// A linked item can legitimately have no baseline yet, for example
-			// after recursive GitLab import. If both current states are identical,
-			// there is no conflict: treat the current state as an adoptable baseline.
+		if inSync(item, remoteItem, index, remoteName) {
+			// Both sides already match: no conflict and nothing to do, even
+			// without a baseline (after a recursive import) or with a stale one
+			// (a baseline that was not saved before an interrupted sync).
 			c.Action = ActionNoop
-		} else {
-			c.Action = reconcileAction(item, prev, known, remoteItem)
+			c.Fields = nil
+			c.Diffs = nil
+			snapshot.Items[item.ID] = adoptedBaseline(remoteName, item, remoteItem)
+			delete(snapshot.PendingRemoteChanges, ref.ID)
+			continue
 		}
+		c.Action = reconcileAction(item, prev, known, remoteItem)
 		switch c.Action {
 		case ActionPull, ActionConflict, ActionUpdate, ActionClose:
 			c.Fields = diffFieldNames(c.Diffs)

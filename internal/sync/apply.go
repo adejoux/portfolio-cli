@@ -225,12 +225,18 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		}
 	}
 
-	// Phase 1: low-complexity summary read for every linked selected item.
+	// Phase 1: find which linked items may have changed in GitLab. Small
+	// selections read a summary of each item. Large ones read the group's
+	// feed of items updated since the last scan, as the plan does, unless a
+	// full verification is due; items changed locally get details either way.
 	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: 0, Total: len(selectedRemoteIDs), Message: "Reading GitLab summaries", Indeterminate: len(selectedRemoteIDs) == 0})
-	summaries, err := client.GetManySummary(ctx, selectedRemoteIDs)
+	fullScan := len(selectedRemoteIDs) <= incrementalScanMinItems ||
+		remoteFullVerificationDue(snapshot, time.Now().UTC(), false)
+	scan, err := scanRemoteChanges(ctx, client, remoteCfg.GroupPath, selectedRemoteIDs, snapshot, fullScan)
 	if err != nil {
-		return milestoneResult, fmt.Errorf("summary batch: %w", err)
+		return milestoneResult, err
 	}
+	summaries := scan.summaries
 	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: len(selectedRemoteIDs), Total: len(selectedRemoteIDs), Message: "GitLab summaries loaded"})
 
 	needsDetails := make(map[string]bool)
@@ -252,14 +258,15 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			}
 			continue
 		}
-		summary, ok := summaries[ref.ID]
-		if !ok {
+		summary, seen := summaries[ref.ID]
+		if !seen && scan.full {
 			missingRemote[item.ID] = true
 			continue
 		}
 		prev, known := snapshot.Items[item.ID]
 		localChanged := !known || prev.Checksum != Checksum(item)
-		remoteMayHaveChanged := !known || remoteSummaryMayHaveChanged(prev, summary)
+		_, pendingRemote := snapshot.PendingRemoteChanges[ref.ID]
+		remoteMayHaveChanged := !known || pendingRemote || (seen && remoteSummaryMayHaveChanged(prev, summary))
 		if localChanged || remoteMayHaveChanged || opts.sourceFor(item.ID) != SourceAuto {
 			needsDetails[item.ID] = true
 			detailIDs = append(detailIDs, ref.ID)
@@ -319,16 +326,19 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		remoteItems[item.ID] = remoteItem
 
 		prev, known := snapshot.Items[item.ID]
-		localState, remoteState := workItemStates(item, remoteItem, index)
-		diffs := DiffStates(localState, remoteState, item.Kind)
-		action := ActionNoop
-		if !known && len(diffs) == 0 {
-			// No baseline exists, but local and remote are already identical.
-			// Record the current remote state as the initial baseline during apply.
+		if inSync(item, remoteItem, index, remoteName) {
+			// Local and GitLab already match: there is nothing to send or pull,
+			// whatever the baseline says. Record the current state as the
+			// baseline. This covers linked items without a baseline (after a
+			// recursive import) and a baseline lost before it was saved.
 			adoptBaseline[item.ID] = remoteItem
-		} else {
-			action = reconcileAction(item, prev, known, remoteItem)
+			c := changes[item.ID]
+			c.Action = ActionNoop
+			c.Fields = nil
+			changes[item.ID] = c
+			continue
 		}
+		action := reconcileAction(item, prev, known, remoteItem)
 		switch opts.sourceFor(item.ID) {
 		case SourceGitLab:
 			action = ActionPull
@@ -475,11 +485,47 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		defer stateMu.Unlock()
 		update(&result)
 	}
+	// Baselines are recorded in memory and written to disk in batches: the
+	// state file holds every item, so rewriting it after each one made large
+	// syncs write megabytes. A baseline lost in a crash is harmless: local
+	// files are saved at once, and an item whose sides match is adopted as
+	// synchronized on the next run (see inSync).
+	pendingState := 0
+	lastStateFlush := time.Now()
+	flushState := func() error { // callers hold stateMu
+		if pendingState == 0 {
+			return nil
+		}
+		pendingState = 0
+		lastStateFlush = time.Now()
+		return a.store.Save(snapshot)
+	}
 	saveState := func(item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
 		stateMu.Lock()
 		defer stateMu.Unlock()
-		return saveProgressWithRemote(a.store, remoteName, &snapshot, item, remoteItem)
+		recordProgress(remoteName, &snapshot, item, remoteItem)
+		pendingState++
+		if pendingState >= stateFlushItems || time.Since(lastStateFlush) >= stateFlushInterval {
+			return flushState()
+		}
+		return nil
 	}
+	// saveStateNow records a baseline that must survive a crash: one that
+	// differs from the local item, which inSync cannot recover.
+	saveStateNow := func(item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		recordProgress(remoteName, &snapshot, item, remoteItem)
+		pendingState++
+		return flushState()
+	}
+	defer func() {
+		// Best effort on early returns; the normal path flushes explicitly
+		// and reports a failure.
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		_ = flushState()
+	}()
 
 	// applyOne applies a single work item change. Failures are returned to the
 	// loop below, which records them against the item and carries on, except
@@ -605,7 +651,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 					asCreated := cloneWorkItem(item)
 					asCreated.State = strings.ToLower(remoteItem.State)
 					asCreated.Status = remoteItem.Status
-					if saveErr := saveState(asCreated, remoteItem); saveErr != nil {
+					if saveErr := saveStateNow(asCreated, remoteItem); saveErr != nil {
 						return localWrite(saveErr)
 					}
 					return &itemError{
@@ -825,11 +871,15 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	opts.reportProgress(ProgressEvent{Phase: ProgressItems, PhaseIndex: 5, Current: selectedCount, Total: selectedCount, Message: "Work items synchronized"})
 
 	opts.reportProgress(ProgressEvent{Phase: ProgressFinalize, PhaseIndex: 6, Current: 0, Total: 1, Message: "Saving synchronization state"})
+	stateMu.Lock()
 	if plan.HasChanges() {
 		snapshot.RefreshedAt = time.Now().UTC()
-		if err := a.store.Save(snapshot); err != nil {
-			return result, localWrite(err)
-		}
+		pendingState++
+	}
+	err = flushState()
+	stateMu.Unlock()
+	if err != nil {
+		return result, localWrite(err)
 	}
 	opts.reportProgress(ProgressEvent{Phase: ProgressFinalize, PhaseIndex: 6, Current: 1, Total: 1, Message: "Synchronization completed"})
 	return result, nil
@@ -904,20 +954,17 @@ func (a *Applier) applyDependencyResolutions(items []*domain.WorkItem, opts Appl
 	return nil
 }
 
-func saveProgressWithRemote(store *Store, remote string, snapshot *Snapshot, item *domain.WorkItem, remoteItem gitlabremote.WorkItem) error {
+// recordProgress records item and remoteItem as synchronized in snapshot,
+// in memory.
+func recordProgress(remote string, snapshot *Snapshot, item *domain.WorkItem, remoteItem gitlabremote.WorkItem) {
 	if snapshot.Items == nil {
 		snapshot.Items = map[string]SnapshotItem{}
 	}
 	ref := item.Remotes[remote]
 	snapshot.Remote = remote
 	snapshot.RefreshedAt = time.Now().UTC()
-	snapshot.Items[item.ID] = SnapshotItem{
-		ID: item.ID, Kind: item.Kind, Title: item.Title, State: item.State,
-		Checksum: Checksum(item), RemoteID: ref.ID, Reference: ref.Reference,
-		RemoteUpdatedAt: remoteItem.UpdatedAt, RemoteChecksum: RemoteWorkItemChecksum(remoteItem),
-	}
+	snapshot.Items[item.ID] = adoptedBaseline(remote, item, remoteItem)
 	delete(snapshot.PendingRemoteChanges, ref.ID)
-	return store.Save(*snapshot)
 }
 
 func pullWorkItem(item *domain.WorkItem, remoteItem gitlabremote.WorkItem, remoteName string, index *PortfolioIndex, milestoneByRef map[string]*domain.Milestone) error {
