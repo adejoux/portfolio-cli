@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,10 +40,16 @@ type ContextDocument struct {
 type ContextResult struct {
 	Documents []ContextDocument `json:"documents"`
 	Warnings  []string          `json:"warnings,omitempty"`
+	// Disabled reports that the configuration turns AGENTS.md context off.
+	Disabled bool `json:"disabled,omitempty"`
 }
+
+// DisabledWarning explains why no AGENTS.md context is sent.
+const DisabledWarning = "AGENTS.md context is turned off in the configuration (authoring.agents_context.enabled: false)"
 
 type repositoryFileReader interface {
 	RepositoryFile(context.Context, string, string, string, int64) ([]byte, string, error)
+	RepositoryTree(context.Context, string, string, string) ([]gitlabremote.RepositoryEntry, error)
 }
 
 type ContextResolver struct {
@@ -60,7 +68,7 @@ func NewContextResolver(cfg config.Config) *ContextResolver {
 func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) ContextResult {
 	opts := r.cfg.Authoring.AgentsContext
 	if !opts.Enabled {
-		return ContextResult{}
+		return ContextResult{Disabled: true, Warnings: []string{DisabledWarning}}
 	}
 	maxFile, maxTotal := opts.MaxFileBytes, opts.MaxTotalBytes
 	if maxFile <= 0 {
@@ -118,7 +126,11 @@ func (r *ContextResolver) Resolve(ctx context.Context, projectRef string) Contex
 		return result
 	}
 
-	if workspace := strings.TrimSpace(project.Authoring.Workspace); workspace != "" {
+	workspace := strings.TrimSpace(project.Authoring.Workspace)
+	if workspace == "" && strings.TrimSpace(project.GitLab.Path) == "" {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("project %s has neither an authoring workspace nor a GitLab path; no project AGENTS.md can be read", project.ID))
+	}
+	if workspace != "" {
 		if !filepath.IsAbs(workspace) {
 			workspace = filepath.Join(r.cfg.Storage.Root, workspace)
 		}
@@ -170,7 +182,18 @@ func (r *ContextResolver) readRemote(ctx context.Context, project *domain.Projec
 		return ContextDocument{}, err
 	}
 	raw, revision, err := client.RepositoryFile(ctx, project.GitLab.Path, file, project.Authoring.Ref, int64(max))
+	if isNotFound(err) {
+		// Repository paths are case-sensitive: find Agents.md or agents.md
+		// when AGENTS.md is configured.
+		if actual, ok := remoteCaseInsensitiveMatch(ctx, client, project, file); ok {
+			file = actual
+			raw, revision, err = client.RepositoryFile(ctx, project.GitLab.Path, file, project.Authoring.Ref, int64(max))
+		}
+	}
 	if err != nil {
+		if isNotFound(err) {
+			return ContextDocument{}, fmt.Errorf("%s not found in %s", file, project.GitLab.Path)
+		}
 		return ContextDocument{}, err
 	}
 	doc := documentFromBytes(raw, file, "gitlab", project.ID)
@@ -184,14 +207,57 @@ func (r *ContextResolver) readRemote(ctx context.Context, project *domain.Projec
 	return doc, nil
 }
 
-func readContextFile(path, displayPath, source, project string) (ContextDocument, error) {
-	raw, err := os.ReadFile(path)
+func isNotFound(err error) bool {
+	var apiErr *gitlabremote.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
+func remoteCaseInsensitiveMatch(ctx context.Context, client repositoryFileReader, project *domain.Project, file string) (string, bool) {
+	dir, name := path.Split(file)
+	entries, err := client.RepositoryTree(ctx, project.GitLab.Path, dir, project.Authoring.Ref)
+	if err != nil {
+		return "", false
+	}
+	for _, entry := range entries {
+		if entry.Type == "blob" && entry.Name != name && strings.EqualFold(entry.Name, name) {
+			return entry.Path, true
+		}
+	}
+	return "", false
+}
+
+// readContextFile reads a context file. When the exact name does not exist
+// it accepts a file whose name differs only by case, so AGENTS.md also finds
+// Agents.md on case-sensitive file systems.
+func readContextFile(filePath, displayPath, source, project string) (ContextDocument, error) {
+	raw, err := os.ReadFile(filePath)
+	if errors.Is(err, os.ErrNotExist) {
+		if actual, ok := localCaseInsensitiveMatch(filePath); ok {
+			filePath = actual
+			displayPath = path.Join(path.Dir(filepath.ToSlash(displayPath)), filepath.Base(actual))
+			raw, err = os.ReadFile(filePath)
+		}
+	}
 	if err != nil {
 		return ContextDocument{}, err
 	}
 	doc := documentFromBytes(raw, filepath.ToSlash(displayPath), source, project)
 	doc.Revision = contentRevision(raw)
 	return doc, nil
+}
+
+func localCaseInsensitiveMatch(filePath string) (string, bool) {
+	dir, name := filepath.Split(filePath)
+	entries, err := os.ReadDir(filepath.Clean(dir))
+	if err != nil {
+		return "", false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && entry.Name() != name && strings.EqualFold(entry.Name(), name) {
+			return filepath.Join(dir, entry.Name()), true
+		}
+	}
+	return "", false
 }
 
 func documentFromBytes(raw []byte, path, source, project string) ContextDocument {

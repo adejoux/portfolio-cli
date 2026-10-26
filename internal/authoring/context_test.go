@@ -11,6 +11,7 @@ import (
 	"github.com/adejoux/portfolio-cli/internal/config"
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/adejoux/portfolio-cli/internal/markdown"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 type fakeRepositoryFile struct {
@@ -18,6 +19,11 @@ type fakeRepositoryFile struct {
 	revision string
 	err      error
 	calls    int
+	tree     []gitlabremote.RepositoryEntry
+}
+
+func (f *fakeRepositoryFile) RepositoryTree(context.Context, string, string, string) ([]gitlabremote.RepositoryEntry, error) {
+	return f.tree, nil
 }
 
 func (f *fakeRepositoryFile) RepositoryFile(context.Context, string, string, string, int64) ([]byte, string, error) {

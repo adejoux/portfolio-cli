@@ -13,13 +13,17 @@ import (
 )
 
 type llmAssistantState struct {
-	Prompt          textinput.Model
-	Mode            int
-	Busy            bool
-	Proposal        *authoring.Proposal
-	Error           string
-	UseContext      bool
-	Context         authoring.ContextResult
+	Prompt     textinput.Model
+	Mode       int
+	Busy       bool
+	Proposal   *authoring.Proposal
+	Error      string
+	UseContext bool
+	Context    authoring.ContextResult
+	// ContextChecked reports that Context holds the sources for
+	// ContextProject, resolved when the assistant opened or the project
+	// changed, so they are visible before generating.
+	ContextChecked  bool
 	ShowContext     bool
 	ContextMetadata []authoring.ContextMetadata
 	Warnings        []string
@@ -48,7 +52,11 @@ type llmDraftMsg struct {
 }
 
 type llmContextMsg struct {
-	result authoring.ContextResult
+	project string
+	result  authoring.ContextResult
+	// preview opens the full context (Ctrl+V); otherwise only the sources
+	// line of the assistant is refreshed.
+	preview bool
 }
 
 var llmModes = []authoring.Mode{
@@ -69,6 +77,8 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+p":
 		if a.Proposal == nil && !a.Busy {
 			a.ContextProject = m.nextAuthoringProject(a.ContextProject)
+			a.ContextChecked = false
+			return m, m.llmContextCmd(a.ContextProject, false)
 		}
 		return m, nil
 	case "ctrl+t":
@@ -80,7 +90,7 @@ func (m Model) handleLLMAssistantKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if a.Proposal == nil && !a.Busy {
 			a.Busy = true
 			m.status = "Loading AGENTS.md context…"
-			return m, m.llmContextCmd(a.ContextProject)
+			return m, m.llmContextCmd(a.ContextProject, true)
 		}
 		return m, nil
 	case "esc":
@@ -211,8 +221,36 @@ func (m Model) nextAuthoringProject(current string) string {
 	return values[0]
 }
 
-func (m Model) llmContextCmd(project string) tea.Cmd {
-	return func() tea.Msg { return llmContextMsg{result: m.authoring.Context(context.Background(), project)} }
+func (m Model) llmContextCmd(project string, preview bool) tea.Cmd {
+	return func() tea.Msg {
+		return llmContextMsg{project: project, preview: preview, result: m.authoring.Context(context.Background(), project)}
+	}
+}
+
+// llmContextSummary is the assistant's context line: which AGENTS.md files
+// will be sent, or why none will.
+func (m Model) llmContextSummary(a *llmAssistantState) (string, []string) {
+	const keys = "  [Ctrl+T toggle, Ctrl+V preview]"
+	switch {
+	case !a.UseContext:
+		return "Context disabled" + keys, nil
+	case !a.ContextChecked:
+		return "Context checking AGENTS.md…" + keys, nil
+	case a.Context.Disabled:
+		return "Context off in configuration" + keys, []string{authoring.DisabledWarning}
+	}
+	sources := make([]string, 0, len(a.Context.Documents))
+	for _, doc := range a.Context.Documents {
+		source := doc.Scope + " " + doc.Path + " (" + doc.Source + ")"
+		if doc.Truncated {
+			source += " truncated"
+		}
+		sources = append(sources, source)
+	}
+	if len(sources) == 0 {
+		return "Context no AGENTS.md found" + keys, a.Context.Warnings
+	}
+	return "Context " + strings.Join(sources, " · ") + keys, a.Context.Warnings
 }
 
 func (m *Model) applyLLMProposal(title, description, labels bool) {
@@ -309,12 +347,18 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			lines = append(lines, m.styles.Muted.Render("Epic synthesis: local issues and projects; title and labels preserved."))
 		}
 		a.Prompt.SetWidth(max(20, contentW-14))
+		contextLine, contextWarnings := m.llmContextSummary(a)
 		lines = append(lines,
 			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
-			fmt.Sprintf("Context %s  [Ctrl+T toggle, Ctrl+V preview]", map[bool]string{true: "AGENTS.md enabled", false: "disabled"}[a.UseContext]),
 			fmt.Sprintf("Project %s  [Ctrl+P change]", map[bool]string{true: "global only", false: a.ContextProject}[a.ContextProject == ""]),
-			"Prompt  "+a.Prompt.View(), "",
+			truncate(contextLine, contentW),
 		)
+		if a.UseContext {
+			for _, warning := range contextWarnings {
+				lines = append(lines, m.styles.Error.Render("        "+wrapIndented(warning, contentW-8, "        ")))
+			}
+		}
+		lines = append(lines, "Prompt  "+a.Prompt.View(), "")
 		if a.Busy {
 			elapsed := time.Since(a.Started).Round(time.Second)
 			lines = append(lines, fmt.Sprintf("LLM: %s · %s · %d answer bytes · %d reasoning bytes", a.Stage, elapsed, a.Bytes, a.ReasoningBytes))

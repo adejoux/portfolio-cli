@@ -1977,3 +1977,32 @@ func (c *Client) GetGroupMilestone(ctx context.Context, groupPath, milestoneID s
 	}
 	return out, nil
 }
+
+// RepositoryEntry is one file or directory of a repository tree.
+type RepositoryEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Type string `json:"type"` // "blob" or "tree"
+}
+
+// RepositoryTree lists the entries of one directory of a repository ("" is
+// the root). It reads at most the first 100 entries, which is enough to find
+// a documentation file next to a project's sources.
+func (c *Client) RepositoryTree(ctx context.Context, projectPath, dir, ref string) ([]RepositoryEntry, error) {
+	projectPath = strings.TrimSpace(projectPath)
+	if projectPath == "" {
+		return nil, fmt.Errorf("GitLab project path is required")
+	}
+	if strings.TrimSpace(ref) == "" {
+		ref = "HEAD"
+	}
+	path := "/api/v4/projects/" + url.PathEscape(projectPath) + "/repository/tree?per_page=100&ref=" + url.QueryEscape(ref)
+	if dir = strings.Trim(strings.TrimSpace(dir), "/"); dir != "" {
+		path += "&path=" + url.QueryEscape(dir)
+	}
+	var entries []RepositoryEntry
+	if err := c.restJSON(ctx, http.MethodGet, path, nil, &entries); err != nil {
+		return nil, fmt.Errorf("gitlab repository tree: %w", err)
+	}
+	return entries, nil
+}

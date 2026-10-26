@@ -395,7 +395,7 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		f.Assistant = &llmAssistantState{Prompt: prompt, UseContext: true, ContextProject: f.fieldValue("project")}
 		m.err = nil
 		m.status = "Writing assistant"
-		return m, f.Assistant.Prompt.Focus()
+		return m, tea.Batch(f.Assistant.Prompt.Focus(), m.llmContextCmd(f.Assistant.ContextProject, false))
 	}
 
 	if field.Kind == createText || field.Kind == createCompletion {
