@@ -184,6 +184,9 @@ func (m Model) renderFooter(width int) string {
 		pairs = [][2]string{{"e", "edit description"}, {"enter", "select"}, {"esc", "close"}}
 	} else if m.detailView {
 		pairs = [][2]string{{"esc", "list"}, {"e", "edit fields"}, {"E", "description"}, {"ctrl+d/u", "scroll"}, {"o", "open web"}}
+		if m.page == PageMilestones || m.page == PageProjects {
+			pairs = append(pairs, [2]string{"N", "new issue"})
+		}
 	} else if m.page == PageSync && m.diffView {
 		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"space", "select"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}}
 	} else if m.page == PageSync {
@@ -191,7 +194,7 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageBoard {
 		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"H/L", "move"}, {"enter", "details"}, {"tab", "issues/epics"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"f", "filters"}, {"o", "open web"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {
-		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"u", "refresh issues"}, {"e", "edit"}, {"/", "search"}, {"f", "filters"}, {"s", "plan"}, {"h/l", "fold"}, {"o", "open web"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"N", "new issue"}, {"i", "browse import"}, {"u", "refresh issues"}, {"e", "edit"}, {"/", "search"}, {"f", "filters"}, {"s", "plan"}, {"h/l", "fold"}, {"o", "open web"}}
 	} else if m.page == PageEpics {
 		pairs = [][2]string{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"v", "issues"}, {"e", "edit"}, {"E", "description"}, {"/", "search"}, {"f", "filters"}, {"u", "refresh descendants"}, {"s", "plan"}, {"h/l", "fold"}, {"o", "open web"}}
 	} else {
