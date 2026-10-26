@@ -467,7 +467,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		}
 		if missingRemote[item.ID] {
 			c.Action = ActionBlocked
-			c.Fields = []string{"remote missing"}
+			c.Fields = []string{FieldRemoteMissing}
 			c.BlockedReason = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
 			c.BlockedHint = "Check access to the item and its GitLab ID. If it was deleted, remove the stale remote mapping; if it moved, re-import it from the new project."
 			continue

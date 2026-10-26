@@ -297,7 +297,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		if missingRemote[item.ID] {
 			c := changes[item.ID]
 			c.Action = ActionBlocked
-			c.Fields = []string{"remote missing"}
+			c.Fields = []string{FieldRemoteMissing}
 			c.BlockedReason = "GitLab work item is no longer returned; it may have been deleted, moved, or become inaccessible"
 			c.BlockedHint = "Check access to the item and its GitLab ID. If it was deleted, remove the stale remote mapping; if it moved, re-import it from the new project."
 			changes[item.ID] = c
@@ -319,7 +319,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			missingRemote[item.ID] = true
 			c := changes[item.ID]
 			c.Action = ActionBlocked
-			c.Fields = []string{"remote missing"}
+			c.Fields = []string{FieldRemoteMissing}
 			changes[item.ID] = c
 			continue
 		}

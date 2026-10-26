@@ -98,6 +98,7 @@ type Model struct {
 	syncSelected          map[string]bool
 	syncExecution         map[string]syncExecutionState
 	syncConfirm           *syncBatchRequest
+	deleteDialog          *deleteDialog
 	syncReplanAfterLoad   bool
 	syncAppliedAfterLoad  []string
 	syncResultStatus      string
@@ -787,6 +788,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = nil
 		m.importResultStatus = m.status
 		return m, m.loadCmd()
+	case deleteResultMsg:
+		return m.handleDeleteResult(msg)
 	case editorFinishedMsg:
 		if msg.err != nil {
 			m.err = msg.err

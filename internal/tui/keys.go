@@ -93,6 +93,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.syncConfirm != nil {
 		return m.handleSyncConfirmKey(msg)
 	}
+	if m.deleteDialog != nil {
+		return m.handleDeleteDialogKey(msg)
+	}
 	if m.projectImport != nil {
 		return m.handleProjectImportKey(msg)
 	}
@@ -378,6 +381,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if !m.detachSelectedSyncDependency() {
 				m.status = "Select a blocked parent or milestone dependency first"
 			}
+		}
+		if m.page == PageIssues || m.page == PageEpics || m.page == PagePortfolio {
+			return m.openDeleteDialog()
+		}
+	case "X", "shift+x":
+		if m.page == PageSync {
+			if m.busy {
+				m.status = "Wait for the current sync operation to finish"
+				return m, nil
+			}
+			return m.openMissingItemDialog()
 		}
 	case " ", "space":
 		if m.page == PageSync {
