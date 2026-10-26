@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/adejoux/portfolio-cli/internal/domain"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
@@ -561,5 +562,100 @@ func (m Model) syncPlanBadge(r row) string {
 		return m.styles.Conflict.Render("⚠ BLOCKED")
 	default:
 		return ""
+	}
+}
+
+func (m Model) syncRows() []row {
+	if len(m.syncChanges) == 0 && len(m.collectionChanges) == 0 {
+		return nil
+	}
+	changes := append([]portfoliosync.Change(nil), m.syncChanges...)
+	var out []row
+	for _, c := range changes {
+		if c.Action == portfoliosync.ActionNoop {
+			continue
+		}
+		r := row{ID: c.ID, Kind: c.Kind, Title: c.Title, Action: c.Action, Fields: c.Fields, Diffs: c.Diffs, Local: c.Local, RemoteState: c.RemoteState, BlockedReason: c.BlockedReason, BlockedHint: c.BlockedHint, BlockedDependency: c.BlockedDependency, BlockedReference: c.BlockedReference}
+		if item := m.findWorkItem(c.ID); item != nil {
+			base := m.workItemRow(item, 0, false, false)
+			r.Path, r.Description, r.State, r.Status, r.Weight = base.Path, base.Description, base.State, base.Status, base.Weight
+			r.Project, r.Parent, r.Milestone, r.Template = base.Project, base.Parent, base.Milestone, base.Template
+			r.Labels, r.Assignees, r.DependsOn = base.Labels, base.Assignees, base.DependsOn
+			r.CreatedAt, r.UpdatedAt = base.CreatedAt, base.UpdatedAt
+			r.RemoteRef, r.RemoteURL = base.RemoteRef, base.RemoteURL
+		} else if milestone := m.findMilestone(c.ID); milestone != nil {
+			base := milestoneRow(milestone, 0, false, false, m.remote)
+			r.Path, r.Description, r.State, r.RemoteRef, r.RemoteURL = base.Path, base.Description, base.State, base.RemoteRef, base.RemoteURL
+		}
+		out = append(out, r)
+	}
+	for _, c := range m.collectionChanges {
+		title := c.Member.Title
+		if strings.TrimSpace(c.CollectionTitle) != "" {
+			title = fmt.Sprintf("%s · %s", c.CollectionTitle, c.Member.Title)
+		}
+		action := portfoliosync.ActionPull
+		if c.Action == portfoliosync.CollectionBlocked {
+			action = portfoliosync.ActionBlocked
+		}
+		remoteRef := "#" + c.Member.IID
+		if c.Member.Kind == domain.KindEpic {
+			remoteRef = "&" + c.Member.IID
+		}
+		out = append(out, row{ID: c.ID, Kind: c.Member.Kind, Title: title, Action: action, Fields: []string{"collection", string(c.CollectionKind), string(c.Action)}, Project: c.Member.ProjectPath, Parent: c.Member.ParentID, RemoteRef: remoteRef, Description: c.Reason, BlockedReason: c.Reason, BlockedHint: c.BlockedHint, Synthetic: true, CollectionAction: c.Action, CollectionKind: c.CollectionKind, CollectionID: c.CollectionID})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := syncRank(out[i].Action), syncRank(out[j].Action)
+		if ri != rj {
+			return ri < rj
+		}
+		return rowUpdatedBefore(out[i], out[j])
+	})
+	return out
+}
+
+func countNonNoop(changes []portfoliosync.Change) int {
+	n := 0
+	for _, c := range changes {
+		if c.Action != portfoliosync.ActionNoop {
+			n++
+		}
+	}
+	return n
+}
+
+func syncRank(a portfoliosync.Action) int {
+	switch a {
+	case portfoliosync.ActionBlocked:
+		return 0
+	case portfoliosync.ActionConflict:
+		return 1
+	case portfoliosync.ActionPull:
+		return 1
+	case portfoliosync.ActionCreate:
+		return 2
+	case portfoliosync.ActionUpdate, portfoliosync.ActionClose:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func syncBadge(s Styles, a portfoliosync.Action) string {
+	switch a {
+	case portfoliosync.ActionConflict:
+		return s.Conflict.Render("! CONFLICT")
+	case portfoliosync.ActionBlocked:
+		return s.Conflict.Render("⚠ BLOCKED")
+	case portfoliosync.ActionPull:
+		return s.Pull.Render("↓ PULL")
+	case portfoliosync.ActionCreate:
+		return s.Push.Render("↑ CREATE")
+	case portfoliosync.ActionUpdate:
+		return s.Push.Render("↑ UPDATE")
+	case portfoliosync.ActionClose:
+		return s.Push.Render("↑ CLOSE")
+	default:
+		return s.Muted.Render("= SYNCED")
 	}
 }
