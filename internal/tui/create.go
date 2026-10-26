@@ -405,6 +405,9 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if field.Kind == createCompletion {
 			refreshCompletion(field)
 		}
+		if f.Project {
+			return m, tea.Batch(cmd, m.scheduleProjectSearch())
+		}
 		return m, cmd
 	}
 	return m, nil

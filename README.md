@@ -1504,13 +1504,21 @@ GraphQL complexity problems encountered by synchronization batches.
 
 ### GitLab project cache, import picker and path completion
 
-Project discovery is cached for the TUI session. The first Project create/edit
-form or Project import opens a lazy GitLab group-project load. GitLab's group
-projects endpoint is paginated with `include_subgroups=true`, so projects in
-descendant subgroups are included without recursively issuing one request per
-subgroup.
+The list of the group's GitLab projects is saved in
+`.portfolio/cache/gitlab-projects/<remote>.json` and reused by later sessions.
+Project forms (`n`, `e`, direct import `I`) open at once: when the list is
+older than 24 hours or missing, it reloads in the background and the path
+completion updates when it arrives. GitLab's group projects endpoint is
+paginated with `include_subgroups=true`, so projects in descendant subgroups
+are included without recursively issuing one request per subgroup.
 
-`i` in **Projects** opens a searchable browser of cached GitLab projects:
+While a GitLab path is typed, a last segment of at least three characters that
+matches nothing in the list is searched in GitLab after a short pause, so a
+project created since the list was saved still completes. `r` in the import
+browser reloads the whole list.
+
+`i` in **Projects** opens a searchable browser of the saved GitLab projects;
+it waits for GitLab only when no list was ever saved:
 
 ```text
 Import GitLab project
@@ -1531,9 +1539,9 @@ GitLab paths plus useful namespace prefixes such as `platform/` and
 `platform/backend/`. Accepting a prefix leaves the field focused so a new path
 can be completed manually.
 
-If GitLab project discovery is unavailable, create/edit still opens and falls
-back to local project/group-path candidates. Import requires the remote list and
-reports the GitLab error instead.
+If GitLab project discovery is unavailable, forms still work with the saved
+list and local project/group-path candidates; a full path can always be typed.
+The import browser reports the GitLab error only when no list was ever saved.
 
 
 ### Doctor

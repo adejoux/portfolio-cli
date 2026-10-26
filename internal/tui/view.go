@@ -154,7 +154,7 @@ func (m Model) renderFooter(width int) string {
 	if m.syncConfirm != nil {
 		pairs = [][2]string{{"enter", "confirm"}, {"esc", "cancel"}}
 	} else if m.projectImport != nil {
-		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"esc", "cancel"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"r", "reload list"}, {"esc", "cancel"}}
 	} else if m.workItemImport != nil {
 		if m.workItemImport.Kind == domain.KindEpic {
 			pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"c", "children"}, {"esc", "cancel"}}

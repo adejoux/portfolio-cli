@@ -123,9 +123,14 @@ type Model struct {
 	workItemImport  *workItemImportModel
 	projectImport   *projectImportModel
 
-	gitlabProjects     []gitlabremote.Project
-	projectCacheLoaded bool
-	pendingProjectForm string
+	gitlabProjects []gitlabremote.Project
+	// projectCacheSavedAt is when gitlabProjects was read from GitLab, here
+	// or by an earlier session; zero when there is no list.
+	projectCacheSavedAt time.Time
+	projectListLoading  bool
+	projectSearchSeq    int
+	projectSearched     map[string]bool
+	pendingProjectForm  string
 
 	boardKind     domain.Kind
 	boardColumn   int
@@ -199,6 +204,7 @@ func Run(opts Options) error {
 		debug:                 opts.Debug,
 	}
 	m.styles = stylesFor(m.theme)
+	m.loadProjectCacheFromDisk()
 	_, err = tea.NewProgram(m).Run()
 	if err != nil {
 		logger.Error("TUI terminated with error", err)
@@ -542,85 +548,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = fmt.Sprintf("Updated %s %s", msg.Kind, msg.Title)
 		return m, m.loadCmd()
 	case projectCacheMsg:
-		m.busy = false
+		m.projectListLoading = false
 		action := m.pendingProjectForm
 		m.pendingProjectForm = ""
+		if action == "import" {
+			m.busy = false
+		}
 		if msg.err != nil {
-			if action == "new" {
-				form := m.newProjectForm()
-				m.createForm = form
-				_ = prepareCreateForm(form)
-				m.err = nil
-				m.status = "GitLab project cache unavailable; using local path completion"
-				return m, nil
+			m.logError("GitLab project list failed", msg.err)
+			if action == "import" || len(m.gitlabProjects) == 0 {
+				m.err = msg.err
+				m.status = "Could not load GitLab projects"
+			} else {
+				m.status = "Could not refresh GitLab projects; using the saved list"
 			}
-			if action == "edit" {
-				form, err := m.newContextualEditForm()
-				if err != nil {
-					m.err = err
-					m.status = "Cannot edit project"
-					return m, nil
-				}
-				m.createForm = form
-				_ = prepareCreateForm(form)
-				m.err = nil
-				m.status = "GitLab project cache unavailable; using local path completion"
-				return m, nil
-			}
-			if action == "direct-import" {
-				form, err := m.newContextualImportForm()
-				if err != nil {
-					m.err = err
-					m.status = "Cannot import project"
-					return m, nil
-				}
-				m.createForm = form
-				_ = prepareCreateForm(form)
-				m.err = nil
-				m.status = "GitLab project cache unavailable; using local path completion"
-				return m, nil
-			}
-			m.err = msg.err
-			m.status = "Could not load GitLab projects"
 			return m, nil
 		}
-		m.gitlabProjects = msg.projects
-		m.projectCacheLoaded = true
-		m.err = nil
-
-		switch action {
-		case "import":
+		m.applyProjectList(msg.projects, msg.savedAt)
+		if action == "import" {
+			m.err = nil
 			m.openProjectImportBrowser()
 			m.status = fmt.Sprintf("Loaded %d GitLab projects", len(msg.projects))
-		case "new":
-			form := m.newProjectForm()
-			m.createForm = form
-			_ = prepareCreateForm(form)
-			m.status = form.Title
-		case "edit":
-			form, err := m.newContextualEditForm()
-			if err != nil {
-				m.err = err
-				m.status = "Cannot edit project"
-				return m, nil
-			}
-			m.createForm = form
-			_ = prepareCreateForm(form)
-			m.status = form.Title
-		case "direct-import":
-			form, err := m.newContextualImportForm()
-			if err != nil {
-				m.err = err
-				m.status = "Cannot import project"
-				return m, nil
-			}
-			m.createForm = form
-			_ = prepareCreateForm(form)
-			m.status = form.Title
-		default:
-			m.status = fmt.Sprintf("Cached %d GitLab projects", len(msg.projects))
+		} else if m.createForm == nil && m.projectImport != nil {
+			m.status = fmt.Sprintf("Refreshed %d GitLab projects", len(msg.projects))
 		}
 		return m, nil
+	case projectSearchTickMsg:
+		return m.handleProjectSearchTick(msg)
+	case projectSearchMsg:
+		return m.handleProjectSearch(msg)
 	case projectImportedMsg:
 		m.busy = false
 		if msg.err != nil {

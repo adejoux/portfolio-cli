@@ -41,6 +41,7 @@ func (m Model) loadGitLabProjectsCmd() tea.Cmd {
 		if !ok {
 			return projectCacheMsg{err: fmt.Errorf("remote %q is not configured", remoteName)}
 		}
+		now := time.Now()
 		if strings.TrimSpace(remoteCfg.GroupPath) == "" {
 			return projectCacheMsg{err: fmt.Errorf("remote %q has no group_path configured", remoteName)}
 		}
@@ -52,7 +53,9 @@ func (m Model) loadGitLabProjectsCmd() tea.Cmd {
 		if err != nil {
 			return projectCacheMsg{err: err}
 		}
-		return projectCacheMsg{projects: projects}
+		// The list stays usable even when it cannot be saved.
+		_ = saveProjectCache(cfg.Storage.Root, remoteName, remoteCfg.GroupPath, projects, now)
+		return projectCacheMsg{projects: projects, savedAt: now}
 	}
 }
 
@@ -201,6 +204,12 @@ func (m Model) handleProjectImportKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.status = "Edit import filters"
 	case "n":
 		return m, m.toggleUnimportedImport(importFilterProjects)
+	case "r":
+		if cmd := m.refreshProjectListCmd(true); cmd != nil {
+			m.status = "Refreshing GitLab projects…"
+			return m, cmd
+		}
+		m.status = "GitLab projects are already being refreshed"
 	case "F", "shift+f":
 		im.Facets.Filters = FilterSet{}
 		im.Cursor = 0

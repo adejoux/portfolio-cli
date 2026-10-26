@@ -2006,3 +2006,24 @@ func (c *Client) RepositoryTree(ctx context.Context, projectPath, dir, ref strin
 	}
 	return entries, nil
 }
+
+// SearchGroupProjects returns up to limit projects below a group, including
+// subgroups, whose name or path matches query, most recently active first.
+func (c *Client) SearchGroupProjects(ctx context.Context, groupPath, query string, limit int) ([]Project, error) {
+	groupPath, query = strings.TrimSpace(groupPath), strings.TrimSpace(query)
+	if groupPath == "" {
+		return nil, fmt.Errorf("GitLab group path is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	path := fmt.Sprintf(
+		"/api/v4/groups/%s/projects?include_subgroups=true&with_shared=false&order_by=last_activity_at&sort=desc&per_page=%d&search=%s",
+		url.PathEscape(groupPath), limit, url.QueryEscape(query),
+	)
+	var projects []Project
+	if err := c.restJSON(ctx, http.MethodGet, path, nil, &projects); err != nil {
+		return nil, err
+	}
+	return projects, nil
+}
