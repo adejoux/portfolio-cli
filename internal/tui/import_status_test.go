@@ -63,3 +63,20 @@ func TestBlockedImportsCannotBeSelected(t *testing.T) {
 		t.Fatalf("blocked item was selected: %#v", model.Selected)
 	}
 }
+
+// The issue import list reads GitLab REST, whose timestamps have
+// milliseconds; the baseline recorded by an import comes from GraphQL, in
+// whole seconds. A freshly imported issue must not look updated.
+func TestImportStateIgnoresSubSecondTimestampDifferences(t *testing.T) {
+	graphQL := time.Date(2026, 10, 26, 10, 15, 42, 0, time.UTC)
+	rest := graphQL.Add(517 * time.Millisecond)
+	local := &domain.WorkItem{Title: "Payment retries", State: "open"}
+	baseline := portfoliosync.SnapshotItem{RemoteUpdatedAt: graphQL}
+
+	if state, diffs := workItemTUIImportState(local, baseline, "Payment retries", "opened", rest); state != importItemUpToDate {
+		t.Fatalf("state=%s diffs=%v", state, diffs)
+	}
+	if state, _ := workItemTUIImportState(local, baseline, "Payment retries", "opened", graphQL.Add(time.Second)); state != importItemUpdateAvailable {
+		t.Fatalf("a later update must still be reported, got %s", state)
+	}
+}

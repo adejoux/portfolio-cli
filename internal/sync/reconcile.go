@@ -235,7 +235,7 @@ func remoteSummaryMayHaveChanged(previous SnapshotItem, summary gitlabremote.Wor
 	if previous.RemoteUpdatedAt.IsZero() || summary.UpdatedAt.IsZero() {
 		return true
 	}
-	return summary.UpdatedAt.After(previous.RemoteUpdatedAt)
+	return RemoteUpdatedAfter(summary.UpdatedAt, previous.RemoteUpdatedAt)
 }
 
 const (

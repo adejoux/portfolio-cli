@@ -2,6 +2,7 @@ package sync
 
 import (
 	"testing"
+	"time"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 )
@@ -58,5 +59,22 @@ func TestPlannerDetectsUpdate(t *testing.T) {
 	}
 	if len(plan.Changes) != 1 || plan.Changes[0].Action != ActionUpdate {
 		t.Fatalf("expected update action, got %#v", plan.Changes)
+	}
+}
+
+func TestRemoteUpdatedAfterUsesWholeSeconds(t *testing.T) {
+	base := time.Date(2026, 10, 26, 10, 15, 42, 0, time.UTC)
+	for _, tc := range []struct {
+		remote time.Time
+		want   bool
+	}{
+		{base.Add(999 * time.Millisecond), false},
+		{base, false},
+		{base.Add(time.Second), true},
+		{base.Add(-time.Second), false},
+	} {
+		if got := RemoteUpdatedAfter(tc.remote, base); got != tc.want {
+			t.Fatalf("RemoteUpdatedAfter(%s) = %v, want %v", tc.remote.Format(time.RFC3339Nano), got, tc.want)
+		}
 	}
 }

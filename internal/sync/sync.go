@@ -408,3 +408,11 @@ func PlanMilestones(remote string, milestones []*domain.Milestone, snapshot Snap
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Title < changes[j].Title })
 	return changes
 }
+
+// RemoteUpdatedAfter reports whether a GitLab updatedAt is later than the
+// baseline's. GitLab's REST API reports timestamps to the millisecond while
+// GraphQL, which records baselines, reports whole seconds: the same update
+// read through REST would otherwise always look newer than its baseline.
+func RemoteUpdatedAfter(remote, baseline time.Time) bool {
+	return remote.Truncate(time.Second).After(baseline.Truncate(time.Second))
+}
