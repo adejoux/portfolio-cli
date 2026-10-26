@@ -68,6 +68,8 @@ func shortcuts() []shortcutEntry {
 	add("a", "apply", "Apply selected sync changes", "Sync", "list", PageSync)
 	add("p", "show progress", "Show the progress of a sync running in the background", "Sync", "list", PageSync)
 	add("d / D", "diff / detach", "View diff or detach blocked dependency", "Sync", "list", PageSync)
+	add("X", "missing item", "Delete or unlink an item that GitLab no longer returns", "Sync", "list", PageSync)
+	add("D", "delete", "Move the selected issue or epic to the trash (GitLab is unchanged)", "Actions", "list", PageIssues, PageEpics, PagePortfolio)
 	add("tab", "board kind", "Toggle issue/epic board", "Board", "list", PageBoard)
 	add("H / L / m", "move status", "Move selected board item between statuses", "Board", "list", PageBoard)
 	add("esc", "back", "Close current dialog or detail", "General", "")

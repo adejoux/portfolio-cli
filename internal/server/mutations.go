@@ -339,6 +339,42 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 	writeJSONRevision(w, http.StatusOK, snapshot.Revision, projectDTO(s.cfg, snapshot.Remote, project))
 }
 
+func (s *Server) handleDeleteIssue(w http.ResponseWriter, r *http.Request) {
+	s.handleDeleteWorkItem(w, r, domain.KindIssue)
+}
+
+func (s *Server) handleDeleteEpic(w http.ResponseWriter, r *http.Request) {
+	s.handleDeleteWorkItem(w, r, domain.KindEpic)
+}
+
+// handleDeleteWorkItem moves a work item to the trash. GitLab is unchanged.
+func (s *Server) handleDeleteWorkItem(w http.ResponseWriter, r *http.Request, kind domain.Kind) {
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	if !s.checkIfMatch(w, r) {
+		return
+	}
+	result, err := s.service.DeleteWorkItem(kind, r.PathValue("id"))
+	if err != nil {
+		writeMutationError(w, err)
+		return
+	}
+	snapshot, err := s.reloadAndPublish(r, string(kind)+".deleted", map[string]any{"id": result.Item.ID})
+	if err != nil {
+		writeProblem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSONRevision(w, http.StatusOK, snapshot.Revision, map[string]any{
+		"deleted":             true,
+		"id":                  result.Item.ID,
+		"detachedChildren":    len(result.Children),
+		"removedDependencies": len(result.Dependents),
+	})
+}
+
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	if !s.checkIfMatch(w, r) {
 		return

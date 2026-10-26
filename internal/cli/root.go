@@ -223,7 +223,7 @@ func newProjectDeleteCmd() *cobra.Command {
 
 func newKindCmd(kind domain.Kind) *cobra.Command {
 	cmd := &cobra.Command{Use: string(kind), Short: "Manage " + string(kind) + "s locally"}
-	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind), newRenameCmd(kind))
+	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind), newRenameCmd(kind), newDeleteCmd(kind), newUnlinkCmd(kind))
 	if kind == domain.KindEpic {
 		cmd.AddCommand(newEpicIssuesCmd(), newEpicRefreshCmd())
 	}
@@ -403,6 +403,72 @@ func newCloseCmd(kind domain.Kind) *cobra.Command {
 		fmt.Printf("Closed %s %s\n", kind, i.Title)
 		return nil
 	}}
+}
+
+func newDeleteCmd(kind domain.Kind) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "delete <id|slug>",
+		Short: fmt.Sprintf("Move a local %s to the trash; GitLab is not changed", kind),
+		Long:  fmt.Sprintf("Move a local %s file to %s, detach its children and remove it from other items' dependencies. The GitLab item, if any, is kept. Without --yes, only the effects are listed.", kind, service.TrashDir),
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, _, _, err := app()
+			if err != nil {
+				return err
+			}
+			impact, err := svc.WorkItemDeletionImpact(kind, args[0])
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if !yes {
+				fmt.Fprintf(out, "Would delete %s %s (%s)\n", kind, impact.Item.ID, impact.Item.Title)
+				for _, child := range impact.Children {
+					fmt.Fprintf(out, "  %s %s loses its parent\n", child.Kind, child.ID)
+				}
+				for _, dependent := range impact.Dependents {
+					fmt.Fprintf(out, "  %s %s loses a dependency\n", dependent.Kind, dependent.ID)
+				}
+				fmt.Fprintln(out, "Run again with --yes to delete.")
+				return nil
+			}
+			result, err := svc.DeleteWorkItem(kind, args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Deleted %s %s; file moved to %s\n", kind, result.Item.ID, result.TrashPath)
+			if n := len(result.Children); n > 0 {
+				fmt.Fprintf(out, "Detached %d child item(s)\n", n)
+			}
+			if n := len(result.Dependents); n > 0 {
+				fmt.Fprintf(out, "Removed from the dependencies of %d item(s)\n", n)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "delete instead of listing the effects")
+	return cmd
+}
+
+func newUnlinkCmd(kind domain.Kind) *cobra.Command {
+	return &cobra.Command{
+		Use:   "unlink <id|slug> <remote>",
+		Short: fmt.Sprintf("Remove the GitLab mapping of a local %s; the next sync creates it again", kind),
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, _, _, err := app()
+			if err != nil {
+				return err
+			}
+			item, err := svc.UnlinkWorkItem(kind, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Unlinked %s %s from %s\n", kind, item.ID, args[1])
+			return nil
+		},
+	}
 }
 
 func newRenameCmd(kind domain.Kind) *cobra.Command {

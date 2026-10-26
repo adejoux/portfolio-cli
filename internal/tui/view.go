@@ -61,6 +61,9 @@ func (m Model) render() string {
 	if m.syncRun != nil && !m.syncRun.Hidden {
 		body = overlay(body, m.renderSyncRun(w, bodyH, time.Now()), w, bodyH)
 	}
+	if m.deleteDialog != nil {
+		body = overlay(body, m.renderDeleteDialog(w, bodyH), w, bodyH)
+	}
 	if m.shortcutHelp != nil {
 		// The shortcut dialog floats over the current screen.
 		body = overlay(body, m.renderShortcutHelp(w, bodyH), w, bodyH)
@@ -153,6 +156,11 @@ func (m Model) renderFooter(width int) string {
 	var pairs [][2]string
 	if m.syncConfirm != nil {
 		pairs = [][2]string{{"enter", "confirm"}, {"esc", "cancel"}}
+	} else if m.deleteDialog != nil {
+		pairs = [][2]string{{"d", "delete"}, {"esc", "cancel"}}
+		if m.deleteDialog.Missing {
+			pairs = [][2]string{{"d", "delete"}, {"u", "unlink"}, {"o", "open web"}, {"esc", "cancel"}}
+		}
 	} else if m.projectImport != nil {
 		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"esc", "cancel"}}
 	} else if m.workItemImport != nil {
@@ -190,7 +198,7 @@ func (m Model) renderFooter(width int) string {
 	} else if m.page == PageSync && m.diffView {
 		pairs = [][2]string{{"esc", "back"}, {"l", "local"}, {"r", "GitLab"}, {"space", "select"}, {"a", "apply selection"}, {"ctrl+d/u", "scroll"}}
 	} else if m.page == PageSync {
-		pairs = [][2]string{{"j/k", "navigate"}, {"space", "select"}, {"a", "apply selection"}, {"S", "apply ready"}, {"enter/d", "diff"}, {"l/r", "force source"}, {"D", "detach blocked"}, {"A", "visible"}, {"x", "clear"}, {"o", "open web"}}
+		pairs = [][2]string{{"j/k", "navigate"}, {"space", "select"}, {"a", "apply selection"}, {"S", "apply ready"}, {"enter/d", "diff"}, {"l/r", "force source"}, {"D", "detach blocked"}, {"X", "missing item"}, {"A", "visible"}, {"x", "clear"}, {"o", "open web"}}
 	} else if m.page == PageBoard {
 		pairs = [][2]string{{"h/l", "column"}, {"j/k", "item"}, {"H/L", "move"}, {"enter", "details"}, {"tab", "issues/epics"}, {"n", "new"}, {"e", "edit"}, {"/", "search"}, {"f", "filters"}, {"o", "open web"}}
 	} else if m.page == PageProjects || m.page == PageMilestones {

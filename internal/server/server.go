@@ -272,6 +272,8 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("POST /api/v1/issues", s.handleCreateIssue)
 	mux.HandleFunc("PATCH /api/v1/issues/{id}", s.handlePatchIssue)
+	mux.HandleFunc("DELETE /api/v1/issues/{id}", s.handleDeleteIssue)
+	mux.HandleFunc("DELETE /api/v1/epics/{id}", s.handleDeleteEpic)
 	mux.HandleFunc("POST /api/v1/epics", s.handleCreateEpic)
 	mux.HandleFunc("PATCH /api/v1/epics/{id}", s.handlePatchEpic)
 	mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)

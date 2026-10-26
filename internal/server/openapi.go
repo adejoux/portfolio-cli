@@ -35,16 +35,18 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 				"post": map[string]any{"summary": "Create a local issue"},
 			},
 			"/api/v1/issues/{id}": map[string]any{
-				"get":   map[string]any{"summary": "Get one local issue"},
-				"patch": map[string]any{"summary": "Update one local issue"},
+				"get":    map[string]any{"summary": "Get one local issue"},
+				"patch":  map[string]any{"summary": "Update one local issue"},
+				"delete": map[string]any{"summary": "Move one local issue to the trash; GitLab is unchanged"},
 			},
 			"/api/v1/epics": map[string]any{
 				"get":  map[string]any{"summary": "List local epics"},
 				"post": map[string]any{"summary": "Create a local epic"},
 			},
 			"/api/v1/epics/{id}": map[string]any{
-				"get":   map[string]any{"summary": "Get one local epic"},
-				"patch": map[string]any{"summary": "Update one local epic"},
+				"get":    map[string]any{"summary": "Get one local epic"},
+				"patch":  map[string]any{"summary": "Update one local epic"},
+				"delete": map[string]any{"summary": "Move one local epic to the trash; GitLab is unchanged"},
 			},
 			"/api/v1/projects": map[string]any{
 				"get":  map[string]any{"summary": "List local projects"},

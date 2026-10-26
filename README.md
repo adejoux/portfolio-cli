@@ -756,6 +756,30 @@ a       apply the selection (or the current item)
 S       review and apply every ready item
 ```
 
+A row marked `remote missing` is an item that GitLab no longer returns: it was
+deleted, moved, or became inaccessible to the token. Press `X` on it to choose:
+
+```text
+d       delete locally: move the file to .portfolio/trash
+u       unlink: keep the file; the next sync creates the item again in GitLab
+o       open the item in GitLab to check before deciding
+a       act on every missing item of the plan instead of the selected one
+```
+
+Deleting detaches the item's children and removes it from other items'
+`depends_on`; the dialog lists those effects first. On the Issues, Epics and
+Portfolio pages, `D` deletes the selected item the same way; the GitLab item,
+if any, is kept. From the command line:
+
+```bash
+portfolio issue delete iss_1a2b          # list the effects
+portfolio issue delete iss_1a2b --yes    # delete
+portfolio issue unlink iss_1a2b gitlab-main
+```
+
+The web API offers `DELETE /api/v1/issues/{id}` and `DELETE /api/v1/epics/{id}`.
+To restore a deleted item, move its file back from `.portfolio/trash`.
+
 The confirmation screen summarizes local-to-GitLab and GitLab-to-local operations. Unresolved conflicts and blocked items are explicitly skipped by the global action. Rows immediately display `SYNCING`, then `SYNCED` or `FAILED`, while the refreshed plan is computed. The TUI uses the same `internal/sync` engine as the CLI; it does not implement a separate synchronization path.
 
 ## Interactive TUI
