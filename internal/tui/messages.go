@@ -89,6 +89,8 @@ type syncApplyMsg struct {
 }
 
 type syncProgressMsg struct {
+	// run is the progress dialog the events belong to.
+	run     *syncRun
 	event   portfoliosync.ProgressEvent
 	updates <-chan portfoliosync.ProgressEvent
 }

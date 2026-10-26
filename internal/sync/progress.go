@@ -1,9 +1,11 @@
 package sync
 
 import (
+	"context"
 	"strings"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 )
 
 type ProgressPhase string
@@ -78,4 +80,22 @@ func (o ApplyOptions) reportProgress(event ProgressEvent) {
 		event.Message = string(event.Phase)
 	}
 	o.Progress(event)
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
+}
+
+// batchProgressContext reports the progress of batched GitLab reads made
+// under the returned context as apply events of the given phase.
+func (o ApplyOptions) batchProgressContext(ctx context.Context, phase ProgressPhase, phaseIndex int, message string) context.Context {
+	if o.Progress == nil {
+		return ctx
+	}
+	return gitlabremote.WithBatchProgress(ctx, func(done, total int) {
+		o.reportProgress(ProgressEvent{Phase: phase, PhaseIndex: phaseIndex, Current: done, Total: total, Message: message})
+	})
 }

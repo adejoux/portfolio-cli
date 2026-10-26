@@ -312,16 +312,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		event := msg.event
 		m.syncProgress = &event
 		m.status = event.Message
-		if m.syncRun != nil {
-			m.syncRun.apply(event, time.Now())
+		if msg.run != nil {
+			msg.run.apply(event, time.Now())
 		}
-		return m, waitSyncProgress(msg.updates)
+		return m, waitSyncProgress(msg.run, msg.updates)
 	case syncTickMsg:
-		if m.syncRun == nil || m.syncRun.done() {
+		if msg.run == nil || msg.run != m.syncRun || msg.run.done() {
 			return m, nil
 		}
-		m.syncRun.Frame++
-		return m, syncTick()
+		msg.run.Frame++
+		return m, syncTick(msg.run)
 	case syncProgressClosedMsg:
 		return m, nil
 	case syncPlanMsg:
@@ -330,11 +330,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.busy = false
+		m.syncProgress = nil
 		if msg.err != nil {
 			m.err = msg.err
 			m.logError("sync plan failed", msg.err)
 			m.status = "Sync plan failed"
+			if r := m.syncRun; r != nil && r.Kind == runPlan {
+				if r.Hidden {
+					m.syncRun = nil
+				} else {
+					// Keep the dialog open on the step that failed.
+					r.finish(portfoliosync.ApplyResult{}, msg.err, time.Now())
+				}
+			}
 			return m, nil
+		}
+		if m.syncRun != nil && m.syncRun.Kind == runPlan {
+			// The plan itself is the result: show it.
+			m.syncRun = nil
 		}
 		m.syncChanges = msg.changes
 		m.collectionChanges = msg.collections

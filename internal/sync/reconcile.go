@@ -246,6 +246,40 @@ const (
 type RemotePlanOptions struct {
 	Full bool
 	Now  func() time.Time
+	// Progress, when set, receives the plan's steps: ProgressPrepare (local
+	// comparison), ProgressSummaries (GitLab scan) and ProgressDetails
+	// (changed item reads).
+	Progress ProgressFunc
+}
+
+// Plan steps reported through RemotePlanOptions.Progress.
+const planProgressPhaseCount = 3
+
+func (o RemotePlanOptions) report(event ProgressEvent) {
+	if o.Progress == nil {
+		return
+	}
+	event.PhaseCount = planProgressPhaseCount
+	switch event.Phase {
+	case ProgressPrepare:
+		event.PhaseIndex = 1
+	case ProgressSummaries:
+		event.PhaseIndex = 2
+	case ProgressDetails:
+		event.PhaseIndex = 3
+	}
+	o.Progress(event)
+}
+
+// batchProgressContext reports the progress of batched GitLab reads made
+// under the returned context as events of phase.
+func (o RemotePlanOptions) batchProgressContext(ctx context.Context, phase ProgressPhase, message string) context.Context {
+	if o.Progress == nil {
+		return ctx
+	}
+	return gitlabremote.WithBatchProgress(ctx, func(done, total int) {
+		o.report(ProgressEvent{Phase: phase, Current: done, Total: total, Message: message})
+	})
 }
 
 func (o RemotePlanOptions) now() time.Time {
@@ -327,6 +361,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 // successful scan; full summary verification is reserved for the first run,
 // an explicit request, or the periodic safety interval.
 func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName string, items []*domain.WorkItem, store *Store, debug bool, debugOut io.Writer, opts RemotePlanOptions) (Plan, error) {
+	opts.report(ProgressEvent{Phase: ProgressPrepare, Total: len(items), Message: "Comparing local files with the last sync"})
 	localPlan, err := NewPlanner(store).Plan(remoteName, items)
 	if err != nil {
 		return Plan{}, err
@@ -364,7 +399,20 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		}
 	}
 
-	scan, err := scanRemoteChanges(ctx, client, remoteCfg.GroupPath, remoteIDs, snapshot, fullVerification)
+	localChanges := 0
+	for _, change := range localPlan.Changes {
+		if change.Action != ActionNoop {
+			localChanges++
+		}
+	}
+	opts.report(ProgressEvent{Phase: ProgressPrepare, Current: len(items), Total: len(items), Message: fmt.Sprintf("%d %s, %d changed locally", len(items), plural(len(items), "item"), localChanges)})
+
+	scanMessage := "Reading GitLab updates since the last scan"
+	if fullVerification {
+		scanMessage = "Verifying every linked GitLab item"
+	}
+	opts.report(ProgressEvent{Phase: ProgressSummaries, Total: len(remoteIDs), Message: scanMessage, Indeterminate: !fullVerification})
+	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, scanMessage), client, remoteCfg.GroupPath, remoteIDs, snapshot, fullVerification)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -390,6 +438,11 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		}
 	}
 	localPlan.RemoteCandidates = len(remoteCandidates)
+	scanDone := fmt.Sprintf("%d changed in GitLab", len(remoteCandidates))
+	if scan.full {
+		scanDone = fmt.Sprintf("%d linked, %d changed in GitLab", len(remoteIDs), len(remoteCandidates))
+	}
+	opts.report(ProgressEvent{Phase: ProgressSummaries, Current: len(remoteIDs), Total: len(remoteIDs), Message: scanDone})
 
 	needsDetails := make(map[string]bool)
 	detailIDs := make([]string, 0)
@@ -414,10 +467,13 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 	}
 
 	// Phase 2: expensive widgets only for candidate changes/conflicts.
-	details, err := client.GetManyDetails(ctx, detailIDs)
+	const detailMessage = "Reading changed items"
+	opts.report(ProgressEvent{Phase: ProgressDetails, Total: len(detailIDs), Message: detailMessage})
+	details, err := client.GetManyDetails(opts.batchProgressContext(ctx, ProgressDetails, detailMessage), detailIDs)
 	if err != nil {
 		return Plan{}, fmt.Errorf("detail batch: %w", err)
 	}
+	opts.report(ProgressEvent{Phase: ProgressDetails, Current: len(detailIDs), Total: len(detailIDs), Message: fmt.Sprintf("%d %s read", len(detailIDs), plural(len(detailIDs), "item"))})
 	if err := cacheRemoteUsers(store.root, remoteName, details); err != nil {
 		return Plan{}, fmt.Errorf("cache GitLab assignees: %w", err)
 	}
