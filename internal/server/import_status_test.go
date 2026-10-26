@@ -59,3 +59,12 @@ func TestProjectAndMilestoneImportStates(t *testing.T) {
 		t.Fatalf("milestone status=%q diffs=%v", milestoneStatus, milestoneDiffs)
 	}
 }
+
+func TestWorkItemImportStateIgnoresSubSecondTimestamps(t *testing.T) {
+	graphQL := time.Date(2026, 10, 26, 10, 15, 42, 0, time.UTC)
+	local := &domain.WorkItem{Title: "OAuth", State: "open"}
+	state, diffs := workItemImportState(local, portfoliosync.SnapshotItem{RemoteUpdatedAt: graphQL}, "OAuth", "opened", graphQL.Add(517*time.Millisecond))
+	if state != importStatusUpToDate {
+		t.Fatalf("state=%s diffs=%v", state, diffs)
+	}
+}

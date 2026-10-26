@@ -45,7 +45,7 @@ func workItemImportState(
 	if comparableImportState(local.State) != comparableImportState(remoteState) {
 		diffs = append(diffs, importFieldDiff("state", local.State, remoteState))
 	}
-	if !baseline.RemoteUpdatedAt.IsZero() && !remoteUpdatedAt.IsZero() && remoteUpdatedAt.After(baseline.RemoteUpdatedAt) {
+	if !baseline.RemoteUpdatedAt.IsZero() && !remoteUpdatedAt.IsZero() && portfoliosync.RemoteUpdatedAfter(remoteUpdatedAt, baseline.RemoteUpdatedAt) {
 		diffs = append(diffs, importFieldDiff(
 			"updatedAt",
 			baseline.RemoteUpdatedAt.Format(time.RFC3339),

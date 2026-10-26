@@ -43,7 +43,7 @@ func workItemTUIImportState(local *domain.WorkItem, baseline portfoliosync.Snaps
 	if comparableTUIImportState(local.State) != comparableTUIImportState(remoteState) {
 		diffs = append(diffs, importFieldDiff{Field: "state", Local: local.State, Remote: remoteState})
 	}
-	if !baseline.RemoteUpdatedAt.IsZero() && !remoteUpdatedAt.IsZero() && remoteUpdatedAt.After(baseline.RemoteUpdatedAt) {
+	if !baseline.RemoteUpdatedAt.IsZero() && !remoteUpdatedAt.IsZero() && portfoliosync.RemoteUpdatedAfter(remoteUpdatedAt, baseline.RemoteUpdatedAt) {
 		diffs = append(diffs, importFieldDiff{
 			Field: "updatedAt", Local: baseline.RemoteUpdatedAt.Format(time.RFC3339), Remote: remoteUpdatedAt.Format(time.RFC3339),
 		})
