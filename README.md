@@ -792,6 +792,7 @@ Navigation and actions:
 - `j` / `k`, arrows: move selection
 - `h` / `l`: collapse / expand hierarchy
 - `n`: create contextually (epic/issue in Portfolio, milestone in Milestones, project in Projects)
+- `N`: in Milestones or Projects, create an issue in the selected milestone or project (also from its detail view)
 - `Enter`: open the detail pane in narrow terminals
 - `Esc`: return to the list in narrow terminals
 - `/`: filter/search
@@ -818,6 +819,7 @@ Creation is intentionally contextual and does not nest forms:
 - On a Portfolio synthetic/root row, `n` creates a root epic.
 - In **Milestones**, `n` creates a global milestone.
 - In **Projects**, `n` creates a project definition.
+- In **Milestones** and **Projects**, `N` creates an issue with the selected milestone or project preselected. On an item listed below a milestone or project, the new issue uses that item's milestone or project.
 - Creation is disabled from the **Sync** view.
 
 Issue forms select from existing projects, epics and milestones. They do not create missing related objects inline. Epic forms select from existing parent epics and milestones. Template selectors are populated from the local template directories.

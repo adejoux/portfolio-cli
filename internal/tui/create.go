@@ -170,6 +170,33 @@ func (m Model) newContextualCreateForm() (*createForm, error) {
 	}
 }
 
+// newIssueFromSelectionForm creates an issue for the selected milestone or
+// project (N on those pages). On a work item listed below one, the item's
+// own milestone or project is used, so the new issue lands next to it.
+func (m Model) newIssueFromSelectionForm() (*createForm, error) {
+	r, ok := m.selected()
+	if !ok {
+		return nil, fmt.Errorf("select a milestone or project first")
+	}
+	switch m.page {
+	case PageMilestones:
+		milestone := r.ID
+		if r.Kind != domain.KindMilestone {
+			milestone = milestoneIDForRef(m.milestones, r.Milestone)
+		}
+		if milestone == "" {
+			return nil, fmt.Errorf("select a milestone first")
+		}
+		return m.newIssueForm("", "", milestone), nil
+	case PageProjects:
+		if r.Project == "" {
+			return nil, fmt.Errorf("select a project first")
+		}
+		return m.newIssueForm(r.Project, "", ""), nil
+	}
+	return nil, fmt.Errorf("N creates an issue from the Milestones or Projects page")
+}
+
 func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm {
 	projects := projectOptions(m.projects, m.remote, false)
 	parents := append([]createOption{{Label: "— none —", Value: ""}}, epicOptions(m.epics)...)

@@ -58,6 +58,21 @@ func (m *Model) showIssuesForEpic(epicID string) {
 	}
 }
 
+func (m Model) openNewIssueFromSelection() (tea.Model, tea.Cmd) {
+	form, err := m.newIssueFromSelectionForm()
+	if err != nil {
+		m.err = err
+		m.status = "Cannot create an issue here"
+		return m, nil
+	}
+	m.err = nil
+	m.detailView = false
+	m.createForm = form
+	_ = prepareCreateForm(form)
+	m.status = form.Title
+	return m, nil
+}
+
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if r := m.syncRun; r != nil {
 		switch {
@@ -143,6 +158,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "E", "shift+e":
 			if r, ok := m.selected(); ok && r.Path != "" {
 				return m, editorCmd(r.Path)
+			}
+		case "N", "shift+n":
+			if m.page == PageMilestones || m.page == PageProjects {
+				return m.openNewIssueFromSelection()
 			}
 		case "o":
 			return m, m.openSelectedInBrowser()
@@ -532,6 +551,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.createForm = form
 		_ = prepareCreateForm(form)
 		m.status = form.Title
+	case "N", "shift+n":
+		if m.page == PageMilestones || m.page == PageProjects {
+			return m.openNewIssueFromSelection()
+		}
 	case "ctrl+y":
 		return m.synthesizeSelectedEpic()
 	case "e":

@@ -56,6 +56,7 @@ func shortcuts() []shortcutEntry {
 	add("/", "search", "Filter visible rows by text", "Filtering", "list")
 	add("f / F", "filters", "Edit filters / clear filters", "Filtering", "list")
 	add("n", "new", "Create item in current panel", "Actions", "list")
+	add("N", "new issue", "Create an issue in the selected milestone or project", "Actions", "list", PageMilestones, PageProjects)
 	add("e / E", "edit", "Edit item / open external editor", "Actions", "list")
 	add("ctrl+y", "synthesize epic", "Generate missing epic description from linked issues", "Actions", "list", PageEpics, PagePortfolio, PageBoard)
 	add("o", "open browser", "Open selected item in GitLab", "Actions", "list")
