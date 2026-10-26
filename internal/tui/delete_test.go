@@ -82,7 +82,7 @@ func TestMissingItemDialogOffersDeleteUnlinkAndAll(t *testing.T) {
 		t.Fatalf("dependents=%+v", d.Dependents)
 	}
 	screen := ansi.Strip(m.renderDeleteDialog(100, 30))
-	for _, want := range []string{"GitLab item missing", "Gone issue", "(#1)", "Delete locally", "Unlink", "Open in GitLab", "All 2 missing", "1 item lose a dependency"} {
+	for _, want := range []string{"GitLab item missing", "Gone issue", "(#1)", "Delete locally", "Unlink", "Open in GitLab", "All 2 missing", "1 item loses a dependency"} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("missing %q:\n%s", want, screen)
 		}

@@ -257,10 +257,10 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 		lines = append(lines, m.styles.Conflict.Render(wrapIndented("Linked to GitLab: only the local file is deleted, the GitLab item is kept.", inner-2, "")))
 	}
 	if n := len(d.Children); n > 0 {
-		lines = append(lines, fmt.Sprintf("%d %s lose their parent%s.", n, pluralWord(n, "item"), linkedNote(d.Children, m.remote)))
+		lines = append(lines, fmt.Sprintf("%d %s %s%s.", n, pluralWord(n, "item"), verbFor(n, "loses its parent", "lose their parent"), linkedNote(d.Children, m.remote)))
 	}
 	if n := len(d.Dependents); n > 0 {
-		lines = append(lines, fmt.Sprintf("%d %s lose a dependency.", n, pluralWord(n, "item")))
+		lines = append(lines, fmt.Sprintf("%d %s %s.", n, pluralWord(n, "item"), verbFor(n, "loses a dependency", "lose a dependency")))
 	}
 	lines = append(lines, "")
 
@@ -284,6 +284,13 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 		lines[i] = truncateANSI(line, inner)
 	}
 	return frame.Width(dialogWidth).Render(cropLinesFrom(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+}
+
+func verbFor(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
 }
 
 func linkedNote(items []*domain.WorkItem, remote string) string {
