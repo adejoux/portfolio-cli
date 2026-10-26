@@ -14,7 +14,9 @@ import (
 	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
-func (m Model) syncPlanCmd(generation uint64, full bool) tea.Cmd {
+// syncPlanCmd builds the sync plan, reporting each step on progress, which
+// it closes when the plan is ready.
+func (m Model) syncPlanCmd(generation uint64, full bool, progress chan<- portfoliosync.ProgressEvent) tea.Cmd {
 	cfg, remote, store := m.cfg, m.remote, m.store
 	items := append(append([]*domain.WorkItem{}, m.epics...), m.issues...)
 	projects := append([]*domain.Project{}, m.projects...)
@@ -25,21 +27,29 @@ func (m Model) syncPlanCmd(generation uint64, full bool) tea.Cmd {
 		debugOut = m.logger.Writer()
 	}
 	return func() tea.Msg {
+		defer close(progress)
+		report := func(event portfoliosync.ProgressEvent) { progress <- event }
 		ctx := context.Background()
-		plan, err := portfoliosync.RemotePlanWithOptions(ctx, cfg, remote, items, store, debug, debugOut, portfoliosync.RemotePlanOptions{Full: full})
+		plan, err := portfoliosync.RemotePlanWithOptions(ctx, cfg, remote, items, store, debug, debugOut, portfoliosync.RemotePlanOptions{Full: full, Progress: report})
 		if err != nil {
 			return syncPlanMsg{generation: generation, err: err}
 		}
+		report(portfoliosync.ProgressEvent{Phase: portfoliosync.ProgressMilestones, Message: "Comparing milestones with GitLab", Indeterminate: true})
 		mchanges, err := portfoliosync.RemoteMilestonePlanWithOptions(ctx, cfg, remote, milestones, store, debug, debugOut, plan.FullVerification)
 		if err != nil {
 			return syncPlanMsg{generation: generation, err: err}
 		}
+		report(portfoliosync.ProgressEvent{Phase: portfoliosync.ProgressMilestones, Current: len(milestones), Total: len(milestones), Message: fmt.Sprintf("%d %s, %d to sync", len(milestones), pluralWord(len(milestones), "milestone"), countNonNoop(mchanges))})
 		var collectionPlan portfoliosync.CollectionPlan
-		if plan.FullVerification {
+		if !plan.FullVerification {
+			report(skippedStep(portfoliosync.ProgressCollections, "checked by full plans (S)"))
+		} else {
+			report(portfoliosync.ProgressEvent{Phase: portfoliosync.ProgressCollections, Message: "Checking tracked collections for new members", Indeterminate: true})
 			collectionPlan, err = portfoliosync.RemoteCollectionPlan(ctx, cfg, remote, items, projects, milestones, store)
 			if err != nil {
 				return syncPlanMsg{generation: generation, err: err}
 			}
+			report(portfoliosync.ProgressEvent{Phase: portfoliosync.ProgressCollections, Current: 1, Total: 1, Message: fmt.Sprintf("%d %s", len(collectionPlan.Changes), pluralWord(len(collectionPlan.Changes), "change"))})
 			if err := store.MarkRemoteFullScan(remote, plan.ScanStartedAt); err != nil {
 				return syncPlanMsg{generation: generation, err: err}
 			}

@@ -232,7 +232,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: 0, Total: len(selectedRemoteIDs), Message: "Reading GitLab summaries", Indeterminate: len(selectedRemoteIDs) == 0})
 	fullScan := len(selectedRemoteIDs) <= incrementalScanMinItems ||
 		remoteFullVerificationDue(snapshot, time.Now().UTC(), false)
-	scan, err := scanRemoteChanges(ctx, client, remoteCfg.GroupPath, selectedRemoteIDs, snapshot, fullScan)
+	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, 3, "Reading GitLab summaries"), client, remoteCfg.GroupPath, selectedRemoteIDs, snapshot, fullScan)
 	if err != nil {
 		return milestoneResult, err
 	}
@@ -275,7 +275,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 
 	// Phase 2: full widgets only for actual candidates.
 	opts.reportProgress(ProgressEvent{Phase: ProgressDetails, PhaseIndex: 4, Current: 0, Total: len(detailIDs), Message: "Loading changed item details", Indeterminate: len(detailIDs) == 0})
-	detailedRemote, err := client.GetManyDetails(ctx, detailIDs)
+	detailedRemote, err := client.GetManyDetails(opts.batchProgressContext(ctx, ProgressDetails, 4, "Loading changed item details"), detailIDs)
 	if err != nil {
 		return milestoneResult, fmt.Errorf("detail batch: %w", err)
 	}

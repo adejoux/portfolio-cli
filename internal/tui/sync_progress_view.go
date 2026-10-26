@@ -12,11 +12,13 @@ import (
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
-// syncRun is the visual state of one synchronization: the ordered steps, a
-// live tally of item outcomes and the most recent items. It is drawn as a
-// dialog over the sync view while the run is in progress and as a summary
-// when it ends.
+// syncRun is the visual state of one synchronization or sync plan: the
+// ordered steps and, for a synchronization, a live tally of item outcomes and
+// the most recent items. It is drawn as a dialog over the current view while
+// the run is in progress. A synchronization stays on screen as a summary when
+// it ends; a plan closes on success and shows the sync view.
 type syncRun struct {
+	Kind     syncRunKind
 	Remote   string
 	Steps    []syncStep
 	Started  time.Time
@@ -29,6 +31,13 @@ type syncRun struct {
 	Frame    int
 }
 
+type syncRunKind int
+
+const (
+	runApply syncRunKind = iota
+	runPlan
+)
+
 type syncStepState int
 
 const (
@@ -36,6 +45,7 @@ const (
 	stepRunning
 	stepDone
 	stepFailed
+	stepSkipped
 )
 
 type syncStep struct {
@@ -71,6 +81,34 @@ var syncStepLabels = []struct {
 	{portfoliosync.ProgressFinalize, "Save state"},
 }
 
+// syncPlanStepLabels names the steps of a sync plan in the order they run.
+// Tracked collections are only verified by a full plan; an incremental plan
+// reports that step as skipped.
+var syncPlanStepLabels = []struct {
+	Phase portfoliosync.ProgressPhase
+	Label string
+}{
+	{portfoliosync.ProgressPrepare, "Local changes"},
+	{portfoliosync.ProgressSummaries, "Scan GitLab"},
+	{portfoliosync.ProgressDetails, "Read changes"},
+	{portfoliosync.ProgressMilestones, "Milestones"},
+	{portfoliosync.ProgressCollections, "Tracked collections"},
+}
+
+func newSyncPlanRun(remote string, now time.Time) *syncRun {
+	run := &syncRun{Kind: runPlan, Remote: remote, Started: now, Tally: map[portfoliosync.ItemOutcome]int{}}
+	for _, s := range syncPlanStepLabels {
+		run.Steps = append(run.Steps, syncStep{Phase: s.Phase, Label: s.Label})
+	}
+	return run
+}
+
+// skippedStep is a progress event for a step the run does not need, such as
+// the collection check of an incremental plan. A negative Total marks it.
+func skippedStep(phase portfoliosync.ProgressPhase, reason string) portfoliosync.ProgressEvent {
+	return portfoliosync.ProgressEvent{Phase: phase, Total: -1, Message: reason}
+}
+
 func newSyncRun(remote string, withCollections bool, now time.Time) *syncRun {
 	run := &syncRun{Remote: remote, Started: now, Tally: map[portfoliosync.ItemOutcome]int{}}
 	for _, s := range syncStepLabels {
@@ -101,6 +139,11 @@ func (r *syncRun) apply(event portfoliosync.ProgressEvent, now time.Time) {
 		r.Steps[i].complete(now)
 	}
 	step := &r.Steps[index]
+	if event.Total < 0 {
+		step.State, step.Message = stepSkipped, event.Message
+		step.Started, step.Finished = now, now
+		return
+	}
 	if step.State == stepPending {
 		step.State = stepRunning
 		step.Started = now
@@ -121,7 +164,7 @@ func (r *syncRun) apply(event portfoliosync.ProgressEvent, now time.Time) {
 }
 
 func (s *syncStep) complete(now time.Time) {
-	if s.State == stepDone || s.State == stepFailed {
+	if s.State == stepDone || s.State == stepFailed || s.State == stepSkipped {
 		return
 	}
 	if s.Started.IsZero() {
@@ -167,12 +210,14 @@ func (r *syncRun) current() (syncStep, int, bool) {
 	return syncStep{}, 0, false
 }
 
-type syncTickMsg struct{}
+// syncTickMsg animates run's dialog. Ticks of a run that is no longer shown
+// stop, so two runs never animate at once.
+type syncTickMsg struct{ run *syncRun }
 
 const syncTickInterval = 100 * time.Millisecond
 
-func syncTick() tea.Cmd {
-	return tea.Tick(syncTickInterval, func(time.Time) tea.Msg { return syncTickMsg{} })
+func syncTick(run *syncRun) tea.Cmd {
+	return tea.Tick(syncTickInterval, func(time.Time) tea.Msg { return syncTickMsg{run: run} })
 }
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -256,6 +301,12 @@ func (m Model) renderSyncRun(screenWidth, screenHeight int, now time.Time) strin
 	}
 	title := "Synchronizing"
 	switch {
+	case r.Kind == runPlan && r.done() && r.Err != nil:
+		title = "Sync plan failed"
+	case r.Kind == runPlan && r.done():
+		title = "Sync plan ready"
+	case r.Kind == runPlan:
+		title = "Building sync plan"
 	case r.done() && r.Err != nil:
 		title = "Sync stopped"
 	case r.done():
@@ -275,7 +326,38 @@ func (m Model) renderSyncRun(screenWidth, screenHeight int, now time.Time) strin
 		lines = append(lines, m.renderSyncStep(r, s, labelWidth, inner, end))
 	}
 
-	// Live tally of item outcomes.
+	if r.Kind == runPlan {
+		lines = append(lines, m.renderSyncPlanResult(r, inner)...)
+	} else {
+		lines = append(lines, m.renderSyncApplyResult(r, inner)...)
+	}
+
+	var footer string
+	if r.done() {
+		footer = m.renderKeyHints([]keyHint{{Key: "enter", Desc: "close"}}, nil, inner)
+	} else {
+		footer = m.renderKeyHints([]keyHint{{Key: "esc", Desc: "run in background"}}, nil, inner)
+	}
+	lines = append(lines, "", footer)
+	for i, line := range lines {
+		lines[i] = truncateANSI(line, inner)
+	}
+	return frame.Width(dialogWidth).Render(cropLinesFrom(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+}
+
+// renderSyncPlanResult shows why a plan stopped. A plan that succeeds closes
+// its dialog, so there is nothing else to report.
+func (m Model) renderSyncPlanResult(r *syncRun, inner int) []string {
+	if r.done() && r.Err != nil {
+		return []string{"", m.styles.Error.Render("  ✕ ") + wrapIndented(r.Err.Error(), inner-4, "    ")}
+	}
+	return nil
+}
+
+// renderSyncApplyResult shows the live tally of item outcomes, then the most
+// recent items or, once the run ends, how it ended.
+func (m Model) renderSyncApplyResult(r *syncRun, inner int) []string {
+	var lines []string
 	var tally []string
 	for _, outcome := range []portfoliosync.ItemOutcome{
 		portfoliosync.OutcomeCreated, portfoliosync.OutcomeUpdated, portfoliosync.OutcomeClosed,
@@ -312,18 +394,7 @@ func (m Model) renderSyncRun(screenWidth, screenHeight int, now time.Time) strin
 			lines = append(lines, "  "+style.Render(glyph)+" "+m.styles.HelpDesc.Render(padRight(label, 9))+" "+truncate(item.Title, max(8, inner-16)))
 		}
 	}
-
-	var footer string
-	if r.done() {
-		footer = m.renderKeyHints([]keyHint{{Key: "enter", Desc: "close"}}, nil, inner)
-	} else {
-		footer = m.renderKeyHints([]keyHint{{Key: "esc", Desc: "run in background"}}, nil, inner)
-	}
-	lines = append(lines, "", footer)
-	for i, line := range lines {
-		lines[i] = truncateANSI(line, inner)
-	}
-	return frame.Width(dialogWidth).Render(cropLinesFrom(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+	return lines
 }
 
 func (m Model) renderSyncStep(r *syncRun, s syncStep, labelWidth, width int, now time.Time) string {
@@ -334,6 +405,9 @@ func (m Model) renderSyncStep(r *syncRun, s syncStep, labelWidth, width int, now
 		icon = m.styles.Open.Render("✓")
 	case stepFailed:
 		icon = m.styles.Error.Render("✕")
+	case stepSkipped:
+		icon = m.styles.Muted.Render("–")
+		labelStyle = m.styles.Muted
 	case stepRunning:
 		icon = m.styles.DialogTitle.Render(r.spinner())
 		labelStyle = m.styles.DialogTitle
@@ -375,13 +449,17 @@ func (m Model) renderSyncStep(r *syncRun, s syncStep, labelWidth, width int, now
 		}
 		middle += m.styles.HelpDesc.Render(count)
 	case stepDone:
-		if s.Total > 0 && !s.Indeterminate {
+		if r.Kind == runPlan {
+			middle = m.styles.HelpDesc.Render(s.Message)
+		} else if s.Total > 0 && !s.Indeterminate {
 			middle = m.styles.HelpDesc.Render(stepSummary(s))
 		}
 	case stepFailed:
 		if s.Total > 0 && !s.Indeterminate {
 			middle = m.styles.HelpDesc.Render(fmt.Sprintf("stopped at %d/%d", s.Current, s.Total))
 		}
+	case stepSkipped:
+		middle = m.styles.Muted.Render(s.Message)
 	}
 	middle = truncateANSI(middle, room)
 	pad := max(1, width-lipgloss.Width(line)-lipgloss.Width(middle)-lipgloss.Width(duration))
@@ -453,6 +531,9 @@ func (m Model) syncRunStatus() string {
 	r := m.syncRun
 	step, index, ok := r.current()
 	if !ok {
+		if r.Kind == runPlan {
+			return r.spinner() + " Building sync plan…"
+		}
 		return r.spinner() + " Synchronizing…"
 	}
 	count := ""
