@@ -194,7 +194,7 @@ func (m Model) newIssueFromSelectionForm() (*createForm, error) {
 		}
 		return m.newIssueForm(r.Project, "", ""), nil
 	}
-	return nil, fmt.Errorf("N creates an issue from the Milestones or Projects page")
+	return nil, fmt.Errorf("new issue (N) is available from the Milestones and Projects pages")
 }
 
 func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm {
