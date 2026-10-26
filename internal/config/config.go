@@ -76,6 +76,9 @@ func Default() Config {
 	c.Templates.EpicsDir = "templates/epics"
 	c.Templates.IssueDefault = "feature"
 	c.Templates.EpicDefault = "product"
+	// AGENTS.md context only reaches the LLM when one is configured; it can
+	// be turned off with authoring.agents_context.enabled: false.
+	c.Authoring.AgentsContext.Enabled = true
 	c.Authoring.AgentsContext.GlobalFile = "AGENTS.md"
 	c.Authoring.AgentsContext.RemoteFallback = true
 	c.Authoring.AgentsContext.Cache = true

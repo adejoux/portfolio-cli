@@ -124,12 +124,19 @@ issue or epic form, press `Ctrl+G`, choose a mode, generate, then apply the
 title, description, labels or the complete proposal. No LLM response writes a
 work item automatically.
 
-When AGENTS context is enabled, Portfolio first includes the global file below
-the storage root, then resolves the selected project's file. A configured local
-workspace takes priority; otherwise the file is read from the mapped GitLab
-project and stored in `.portfolio/authoring` for offline fallback. Cache files
-use private permissions. Missing context produces a warning and does not block
-drafting.
+AGENTS context is enabled by default once `llm` is configured; set
+`authoring.agents_context.enabled: false` to never send it. Portfolio first
+includes the global file below the storage root, then resolves the selected
+project's file. A configured local workspace takes priority; otherwise the file
+is read from the mapped GitLab project and stored in `.portfolio/authoring` for
+offline fallback. File names match regardless of case, so `AGENTS.md` also finds
+`Agents.md`. Cache files use private permissions. Missing context produces a
+warning and does not block drafting; the TUI assistant lists the files it will
+send, or why there are none, as soon as it opens.
+
+Each draft also carries the item's project (name, description, GitLab path),
+parent epic (title, state, labels, description) and milestone (title, dates),
+so the model can place the item in its context.
 
 Project authoring settings are optional:
 

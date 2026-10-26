@@ -506,14 +506,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "Review the writing proposal"
 		return m, nil
 	case llmContextMsg:
-		m.busy = false
 		if m.createForm == nil || m.createForm.Assistant == nil {
+			if msg.preview {
+				m.busy = false
+			}
 			return m, nil
 		}
-		m.createForm.Assistant.Busy = false
-		m.createForm.Assistant.Context = msg.result
-		m.createForm.Assistant.ShowContext = true
-		m.status = "AGENTS.md context preview"
+		a := m.createForm.Assistant
+		if msg.project == a.ContextProject {
+			a.Context, a.ContextChecked = msg.result, true
+		}
+		if msg.preview {
+			m.busy = false
+			a.Busy = false
+			a.Context = msg.result
+			a.ShowContext = true
+			m.status = "AGENTS.md context preview"
+		}
 		return m, nil
 	case editResultMsg:
 		m.busy = false
