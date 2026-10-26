@@ -141,13 +141,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+y":
 			return m.synthesizeSelectedEpic()
 		case "e":
-			if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
-				m.pendingProjectForm = "edit"
-				m.busy = true
-				m.err = nil
-				m.status = "Loading GitLab projects for path completion…"
-				return m, m.loadGitLabProjectsCmd()
-			}
 			form, err := m.newContextualEditForm()
 			if err != nil {
 				m.err = err
@@ -158,6 +151,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.createForm = form
 			_ = prepareCreateForm(form)
 			m.status = form.Title
+			if m.page == PageProjects {
+				return m, m.refreshProjectListCmd(false)
+			}
 		case "E", "shift+e":
 			if r, ok := m.selected(); ok && r.Path != "" {
 				return m, editorCmd(r.Path)
@@ -510,15 +506,23 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = "Loading GitLab milestones…"
 			return m, m.listImportableMilestonesCmd()
 		case PageProjects:
-			if !m.projectCacheLoaded {
+			if len(m.gitlabProjects) == 0 {
+				// Nothing to browse yet: wait for the list.
+				if m.projectListLoading {
+					m.pendingProjectForm = "import"
+					m.busy = true
+					m.status = "Loading GitLab projects…"
+					return m, nil
+				}
 				m.pendingProjectForm = "import"
 				m.busy = true
 				m.err = nil
 				m.status = "Loading GitLab projects…"
-				return m, m.loadGitLabProjectsCmd()
+				return m, m.refreshProjectListCmd(true)
 			}
 			m.openProjectImportBrowser()
-			m.status = fmt.Sprintf("Loaded %d GitLab projects", len(m.gitlabProjects))
+			m.status = fmt.Sprintf("%d GitLab projects (saved %s; r refreshes)", len(m.gitlabProjects), formatProjectListAge(m.projectCacheSavedAt))
+			return m, m.refreshProjectListCmd(false)
 		default:
 			m.err = fmt.Errorf("import is available from Issues, Epics, Milestones and Projects")
 			m.status = "Cannot import here"
@@ -528,13 +532,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.err = fmt.Errorf("no remote configured")
 			m.status = "Cannot import"
 			return m, nil
-		}
-		if m.page == PageProjects && !m.projectCacheLoaded {
-			m.pendingProjectForm = "direct-import"
-			m.busy = true
-			m.err = nil
-			m.status = "Loading GitLab projects for path completion…"
-			return m, m.loadGitLabProjectsCmd()
 		}
 		form, err := m.newContextualImportForm()
 		if err != nil {
@@ -547,14 +544,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		_ = prepareCreateForm(form)
 		m.logInfo("direct import form opened", "page", int(m.page), "kind", form.Kind, "project", form.Project)
 		m.status = form.Title
-	case "n":
-		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
-			m.pendingProjectForm = "new"
-			m.busy = true
-			m.err = nil
-			m.status = "Loading GitLab projects for path completion…"
-			return m, m.loadGitLabProjectsCmd()
+		if m.page == PageProjects {
+			// The form opens at once; the GitLab list only improves completion.
+			return m, m.refreshProjectListCmd(false)
 		}
+	case "n":
 		form, err := m.newContextualCreateForm()
 		if err != nil {
 			m.err = err
@@ -565,6 +559,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.createForm = form
 		_ = prepareCreateForm(form)
 		m.status = form.Title
+		if m.page == PageProjects {
+			return m, m.refreshProjectListCmd(false)
+		}
 	case "ctrl+y":
 		return m.synthesizeSelectedEpic()
 	case "N", "shift+n":
@@ -572,13 +569,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.openNewIssueFromSelection()
 		}
 	case "e":
-		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
-			m.pendingProjectForm = "edit"
-			m.busy = true
-			m.err = nil
-			m.status = "Loading GitLab projects for path completion…"
-			return m, m.loadGitLabProjectsCmd()
-		}
 		form, err := m.newContextualEditForm()
 		if err != nil {
 			m.err = err
@@ -589,6 +579,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.createForm = form
 		_ = prepareCreateForm(form)
 		m.status = form.Title
+		if m.page == PageProjects {
+			return m, m.refreshProjectListCmd(false)
+		}
 	case "E", "shift+e":
 		if r, ok := m.selected(); ok && r.Path != "" {
 			return m, editorCmd(r.Path)

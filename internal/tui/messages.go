@@ -4,6 +4,7 @@ import (
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"time"
 )
 
 type milestoneImportListMsg struct {
@@ -50,6 +51,7 @@ type workItemsImportedMsg struct {
 
 type projectCacheMsg struct {
 	projects []gitlabremote.Project
+	savedAt  time.Time
 	err      error
 }
 
