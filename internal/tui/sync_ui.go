@@ -306,16 +306,16 @@ func (m *Model) beginSyncBatch(request syncBatchRequest) tea.Cmd {
 	m.status = fmt.Sprintf("Synchronizing %d ready item(s)…", request.readyCount())
 	m.syncRun = newSyncRun(m.remote, request.IncludeCollections, time.Now())
 	progress := make(chan portfoliosync.ProgressEvent, 16)
-	return tea.Batch(m.syncApplyBatchCmd(request, progress), waitSyncProgress(progress), syncTick())
+	return tea.Batch(m.syncApplyBatchCmd(request, progress), waitSyncProgress(m.syncRun, progress), syncTick(m.syncRun))
 }
 
-func waitSyncProgress(updates <-chan portfoliosync.ProgressEvent) tea.Cmd {
+func waitSyncProgress(run *syncRun, updates <-chan portfoliosync.ProgressEvent) tea.Cmd {
 	return func() tea.Msg {
 		event, ok := <-updates
 		if !ok {
 			return syncProgressClosedMsg{}
 		}
-		return syncProgressMsg{event: event, updates: updates}
+		return syncProgressMsg{run: run, event: event, updates: updates}
 	}
 }
 
@@ -342,14 +342,23 @@ func syncProgressStatus(event portfoliosync.ProgressEvent) string {
 	return fmt.Sprintf("%s %d/%d · %s%s%s", bar, event.PhaseIndex, event.PhaseCount, event.Message, count, item)
 }
 
-func (m *Model) beginSyncPlan() tea.Cmd {
-	m.syncPlanGeneration++
-	return m.syncPlanCmd(m.syncPlanGeneration, false)
-}
+func (m *Model) beginSyncPlan() tea.Cmd { return m.startSyncPlan(false) }
 
-func (m *Model) beginFullSyncPlan() tea.Cmd {
+func (m *Model) beginFullSyncPlan() tea.Cmd { return m.startSyncPlan(true) }
+
+// startSyncPlan builds a plan and shows its steps in the progress dialog.
+// The summary of a synchronization that is still on screen is kept: the
+// plan then reports its steps in the status bar only.
+func (m *Model) startSyncPlan(full bool) tea.Cmd {
 	m.syncPlanGeneration++
-	return m.syncPlanCmd(m.syncPlanGeneration, true)
+	run := newSyncPlanRun(m.remote, time.Now())
+	if m.syncRun != nil && m.syncRun.Kind == runApply && !m.syncRun.Hidden {
+		run.Hidden = true
+	} else {
+		m.syncRun = run
+	}
+	progress := make(chan portfoliosync.ProgressEvent, 16)
+	return tea.Batch(m.syncPlanCmd(m.syncPlanGeneration, full, progress), waitSyncProgress(run, progress), syncTick(run))
 }
 
 func (m *Model) removeAppliedSyncRows(ids []string) {

@@ -124,7 +124,7 @@ func (m Model) renderStatusBar(width int) string {
 		}
 		prefix = "✕ "
 		style = m.styles.Error
-	} else if m.busy && m.syncRun != nil {
+	} else if m.busy && m.syncRun != nil && !m.syncRun.done() {
 		message = m.syncRunStatus()
 		prefix = ""
 	} else if m.busy && m.syncProgress != nil {

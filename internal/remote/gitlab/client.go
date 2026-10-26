@@ -571,6 +571,7 @@ func (c *Client) getManyWithFields(ctx context.Context, ids []string, fields str
 	chunks := workItemBatchChunks(unique, fields, maxItems)
 	type chunkResult struct {
 		items map[string]WorkItem
+		size  int
 		err   error
 	}
 	jobs := make(chan []string)
@@ -586,7 +587,7 @@ func (c *Client) getManyWithFields(ctx context.Context, ids []string, fields str
 			defer wg.Done()
 			for chunk := range jobs {
 				items, err := fetch(chunk)
-				results <- chunkResult{items: items, err: err}
+				results <- chunkResult{items: items, size: len(chunk), err: err}
 			}
 		}()
 	}
@@ -599,12 +600,18 @@ func (c *Client) getManyWithFields(ctx context.Context, ids []string, fields str
 		close(results)
 	}()
 
+	progress := batchProgress(ctx)
+	done := 0
 	for r := range results {
 		if r.err != nil {
 			return nil, r.err
 		}
 		for id, item := range r.items {
 			result[id] = item
+		}
+		done += r.size
+		if progress != nil {
+			progress(done, len(unique))
 		}
 	}
 	return result, nil
