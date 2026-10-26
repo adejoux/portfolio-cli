@@ -551,12 +551,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.createForm = form
 		_ = prepareCreateForm(form)
 		m.status = form.Title
+	case "ctrl+y":
+		return m.synthesizeSelectedEpic()
 	case "N", "shift+n":
 		if m.page == PageMilestones || m.page == PageProjects {
 			return m.openNewIssueFromSelection()
 		}
-	case "ctrl+y":
-		return m.synthesizeSelectedEpic()
 	case "e":
 		if m.page == PageProjects && m.remote != "" && !m.projectCacheLoaded {
 			m.pendingProjectForm = "edit"
