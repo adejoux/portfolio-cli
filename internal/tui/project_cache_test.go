@@ -58,7 +58,7 @@ func TestProjectGitLabPathIsWholeValueCompletion(t *testing.T) {
 	if pathField == nil {
 		t.Fatal("gitlab_path field missing")
 	}
-	if pathField.Kind != createCompletion || !pathField.CompletionWhole {
+	if pathField.Kind != createCompletion || !pathField.Whole {
 		t.Fatalf("gitlab path should be whole-value completion: %#v", pathField)
 	}
 }

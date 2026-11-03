@@ -16,10 +16,12 @@ import (
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 	"github.com/adejoux/portfolio-cli/internal/service"
 	"github.com/adejoux/tuikit/editor"
+	tuiform "github.com/adejoux/tuikit/form"
 )
 
+// createForm is a tuikit form plus what portfolio needs to submit it.
 type createForm struct {
-	Title         string
+	tuiform.Form
 	Kind          domain.Kind
 	Project       bool
 	Import        bool
@@ -27,11 +29,7 @@ type createForm struct {
 	OriginalID    string
 	OriginalTitle string
 	OriginalPath  string
-	Fields        []createField
-	Cursor        int
-	Context       string
 	Submitting    bool
-	Picker        *pickerState
 	Description   string
 	Assistant     *llmAssistantState
 }
@@ -62,44 +60,28 @@ func (m Model) newContextualImportForm() (*createForm, error) {
 		if len(projects) == 0 {
 			return nil, fmt.Errorf("no local project mapped to remote %q; import a project first", m.remote)
 		}
-		return &createForm{
-			Title: "Import issue", Kind: domain.KindIssue, Import: true,
-			Fields: []createField{
-				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "for example 123 for #123"},
-				pickerField("project", "Project", projects, projects[0].Value, true),
-				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
-			},
-			Context: "Imports the GitLab issue into the selected local project.",
-		}, nil
+		return &createForm{Form: tuiform.Form{Title: "Import issue", Fields: []createField{
+			{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "for example 123 for #123"},
+			pickerField("project", "Project", projects, projects[0].Value, true),
+			selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
+		}, Context: "Imports the GitLab issue into the selected local project."}, Kind: domain.KindIssue, Import: true}, nil
 	case PageEpics:
-		return &createForm{
-			Title: "Import epic", Kind: domain.KindEpic, Import: true,
-			Fields: []createField{
-				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "epic/work-item IID"},
-				selectField("children", "Children", yesNoOptions("No", "Recursive"), "true", true),
-				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
-			},
-			Context: "Imports a group-level epic. Recursive mode also imports mapped descendants.",
-		}, nil
+		return &createForm{Form: tuiform.Form{Title: "Import epic", Fields: []createField{
+			{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "epic/work-item IID"},
+			selectField("children", "Children", yesNoOptions("No", "Recursive"), "true", true),
+			selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
+		}, Context: "Imports a group-level epic. Recursive mode also imports mapped descendants."}, Kind: domain.KindEpic, Import: true}, nil
 	case PageMilestones:
-		return &createForm{
-			Title: "Import milestone", Kind: domain.KindMilestone, Import: true,
-			Fields: []createField{
-				{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "group milestone IID"},
-				selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
-			},
-			Context: "Imports a global milestone from the configured GitLab group.",
-		}, nil
+		return &createForm{Form: tuiform.Form{Title: "Import milestone", Fields: []createField{
+			{Key: "iid", Label: "GitLab IID", Kind: createText, Required: true, Hint: "group milestone IID"},
+			selectField("update", "Existing item", yesNoOptions("Skip", "Update"), "false", true),
+		}, Context: "Imports a global milestone from the configured GitLab group."}, Kind: domain.KindMilestone, Import: true}, nil
 	case PageProjects:
-		return &createForm{
-			Title: "Import project", Project: true, Import: true,
-			Fields: []createField{
-				pathCompletionField("path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
-				{Key: "id", Label: "Local ID", Kind: createText, Hint: "optional; defaults to project-name slug"},
-				selectField("update", "Existing project", yesNoOptions("Fail", "Update"), "false", true),
-			},
-			Context: "Imports GitLab project metadata and stores its path/remote mapping locally.",
-		}, nil
+		return &createForm{Form: tuiform.Form{Title: "Import project", Fields: []createField{
+			pathCompletionField("path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
+			{Key: "id", Label: "Local ID", Kind: createText, Hint: "optional; defaults to project-name slug"},
+			selectField("update", "Existing project", yesNoOptions("Fail", "Update"), "false", true),
+		}, Context: "Imports GitLab project metadata and stores its path/remote mapping locally."}, Project: true, Import: true}, nil
 	default:
 		return nil, fmt.Errorf("import is available from Issues, Epics, Milestones and Projects views")
 	}
@@ -215,7 +197,7 @@ func (m Model) newIssueForm(projectID, parentID, milestoneID string) *createForm
 		completionField("labels", "Labels", "comma-separated", m.localLabelCandidates()),
 		completionOptionsField("assignees", "Assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
 	}
-	return &createForm{Title: "New issue", Kind: domain.KindIssue, Fields: fields, Context: "Select existing project / epic / milestone. Description is edited after creation."}
+	return &createForm{Form: tuiform.Form{Title: "New issue", Fields: fields, Context: "Select existing project / epic / milestone. Description is edited after creation."}, Kind: domain.KindIssue}
 }
 
 func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
@@ -231,20 +213,15 @@ func (m Model) newEpicForm(parentID, milestoneID string) *createForm {
 		completionField("labels", "Labels", "comma-separated", m.localLabelCandidates()),
 		completionOptionsField("assignees", "Assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
 	}
-	return &createForm{Title: "New epic", Kind: domain.KindEpic, Fields: fields, Context: "Epics are global. Description is edited after creation."}
+	return &createForm{Form: tuiform.Form{Title: "New epic", Fields: fields, Context: "Epics are global. Description is edited after creation."}, Kind: domain.KindEpic}
 }
 
 func (m Model) newMilestoneForm() *createForm {
-	return &createForm{
-		Title: "New milestone",
-		Kind:  domain.KindMilestone,
-		Fields: []createField{
-			{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Milestone title"},
-			{Key: "start_date", Label: "Start date", Kind: createText, Hint: "YYYY-MM-DD (optional)"},
-			{Key: "due_date", Label: "Due date", Kind: createText, Hint: "YYYY-MM-DD (optional)"},
-		},
-		Context: "Global milestone at the GitLab group level. Description is edited after creation.",
-	}
+	return &createForm{Form: tuiform.Form{Title: "New milestone", Fields: []createField{
+		{Key: "title", Label: "Title", Kind: createText, Required: true, Hint: "Milestone title"},
+		{Key: "start_date", Label: "Start date", Kind: createText, Hint: "YYYY-MM-DD (optional)"},
+		{Key: "due_date", Label: "Due date", Kind: createText, Hint: "YYYY-MM-DD (optional)"},
+	}, Context: "Global milestone at the GitLab group level. Description is edited after creation."}, Kind: domain.KindMilestone}
 }
 
 func (m Model) newProjectForm() *createForm {
@@ -258,45 +235,28 @@ func (m Model) newProjectForm() *createForm {
 		remotes = append(remotes, createOption{Label: name, Value: name})
 	}
 	templates := append([]createOption{{Label: "— global/default —", Value: ""}}, templateOptions(m.cfg.Storage.Root, m.cfg.Templates.IssuesDir)...)
-	return &createForm{
-		Title:   "New project",
-		Project: true,
-		Fields: []createField{
-			{Key: "name", Label: "Name", Kind: createText, Required: true, Hint: "Project display name"},
-			{Key: "id", Label: "ID", Kind: createText, Hint: "optional; generated from name"},
-			selectField("remote", "GitLab remote", remotes, m.remote, false),
-			pathCompletionField("gitlab_path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
-			selectField("issue_template", "Issue template", templates, "", false),
-			{Key: "workspace", Label: "Workspace", Kind: createText, Hint: "optional local checkout path"},
-			{Key: "agents_file", Label: "AGENTS file", Kind: createText, Hint: "defaults to AGENTS.md"},
-			{Key: "authoring_ref", Label: "Authoring ref", Kind: createText, Hint: "defaults to GitLab default branch"},
-			completionField("labels", "Default labels", "comma-separated", m.localLabelCandidates()),
-			completionOptionsField("assignees", "Default assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
-			completionOptionsField("owners", "Owners", "name or username; stores username", m.localAssigneeCandidates(), false),
-		},
-		Context: "Create the project here; issue forms only select existing projects.",
-	}
+	return &createForm{Form: tuiform.Form{Title: "New project", Fields: []createField{
+		{Key: "name", Label: "Name", Kind: createText, Required: true, Hint: "Project display name"},
+		{Key: "id", Label: "ID", Kind: createText, Hint: "optional; generated from name"},
+		selectField("remote", "GitLab remote", remotes, m.remote, false),
+		pathCompletionField("gitlab_path", "GitLab path", "group/subgroup/project", m.projectPathCandidates()),
+		selectField("issue_template", "Issue template", templates, "", false),
+		{Key: "workspace", Label: "Workspace", Kind: createText, Hint: "optional local checkout path"},
+		{Key: "agents_file", Label: "AGENTS file", Kind: createText, Hint: "defaults to AGENTS.md"},
+		{Key: "authoring_ref", Label: "Authoring ref", Kind: createText, Hint: "defaults to GitLab default branch"},
+		completionField("labels", "Default labels", "comma-separated", m.localLabelCandidates()),
+		completionOptionsField("assignees", "Default assignees", "name or username; stores username", m.localAssigneeCandidates(), false),
+		completionOptionsField("owners", "Owners", "name or username; stores username", m.localAssigneeCandidates(), false),
+	}, Context: "Create the project here; issue forms only select existing projects."}, Project: true}
 }
 
 func (f *createForm) fieldValue(key string) string {
-	for _, field := range f.Fields {
-		if field.Key != key {
-			continue
-		}
-		if field.Kind == createSelect || field.Kind == createPicker {
-			if len(field.Options) == 0 || field.Selected < 0 || field.Selected >= len(field.Options) {
-				return ""
-			}
-			return field.Options[field.Selected].Value
-		}
-		return strings.TrimSpace(field.Input.Value())
-	}
-	return ""
+	return f.Value(key)
 }
 
 func (f *createForm) validate() error {
 	for _, field := range f.Fields {
-		if field.Required && strings.TrimSpace(f.valueFor(field)) == "" {
+		if field.Required && field.CurrentValue() == "" {
 			return fmt.Errorf("%s is required", field.Label)
 		}
 	}
@@ -316,16 +276,6 @@ func (f *createForm) validate() error {
 	return nil
 }
 
-func (f *createForm) valueFor(field createField) string {
-	if field.Kind == createSelect || field.Kind == createPicker {
-		if len(field.Options) == 0 || field.Selected < 0 || field.Selected >= len(field.Options) {
-			return ""
-		}
-		return field.Options[field.Selected].Value
-	}
-	return field.Input.Value()
-}
-
 func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.createForm == nil {
 		return m, nil
@@ -335,146 +285,57 @@ func (m Model) handleCreateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleLLMAssistantKey(msg)
 	}
 
-	if f.Picker != nil {
-		return m.handlePickerKey(msg)
-	}
-	if msg.String() == "ctrl+y" && f.Editing && f.Kind == domain.KindEpic {
-		return m.startEpicSynthesis()
+	if f.Picker == nil {
+		switch msg.String() {
+		case "ctrl+y":
+			if f.Editing && f.Kind == domain.KindEpic {
+				return m.startEpicSynthesis()
+			}
+		case "ctrl+g":
+			return m.openLLMAssistant()
+		}
 	}
 
-	key := msg.String()
-	field := &f.Fields[f.Cursor]
-
-	switch key {
-	case "esc":
+	before := ""
+	if f.Picker == nil && len(f.Fields) > 0 {
+		before = f.Fields[f.Cursor].Input.Value()
+	}
+	result, cmd := f.Update(msg)
+	switch result {
+	case tuiform.Cancelled:
 		m.createForm = nil
 		m.status = "Form cancelled"
 		return m, nil
-	case "tab":
-		if field.Kind == createCompletion && acceptCompletion(field) {
-			return m, nil
-		}
-		return m, moveCreateCursor(f, 1)
-	case "shift+tab":
-		return m, moveCreateCursor(f, -1)
-	case "up":
-		if field.Kind == createCompletion && len(field.Suggestions) > 0 {
-			field.SuggestPos = (field.SuggestPos - 1 + len(field.Suggestions)) % len(field.Suggestions)
-			return m, nil
-		}
-		if field.Kind != createText && field.Kind != createCompletion {
-			return m, moveCreateCursor(f, -1)
-		}
-	case "down":
-		if field.Kind == createCompletion && len(field.Suggestions) > 0 {
-			field.SuggestPos = (field.SuggestPos + 1) % len(field.Suggestions)
-			return m, nil
-		}
-		if field.Kind != createText && field.Kind != createCompletion {
-			return m, moveCreateCursor(f, 1)
-		}
-	case "left":
-		if field.Kind == createSelect && len(field.Options) > 0 {
-			field.Selected = (field.Selected - 1 + len(field.Options)) % len(field.Options)
-			return m, nil
-		}
-	case "right":
-		if field.Kind == createSelect && len(field.Options) > 0 {
-			field.Selected = (field.Selected + 1) % len(field.Options)
-			return m, nil
-		}
-	case "space":
-		if field.Kind == createSelect && len(field.Options) > 0 {
-			field.Selected = (field.Selected + 1) % len(field.Options)
-			return m, nil
-		}
-	case "enter":
-		if field.Kind == createCompletion && acceptCompletion(field) {
-			return m, nil
-		}
-		if field.Kind == createPicker {
-			return m, openFieldPicker(f)
-		}
-		if f.Cursor < len(f.Fields)-1 {
-			return m, moveCreateCursor(f, 1)
-		}
+	case tuiform.Submitted:
 		return m.submitCreateForm()
-	case "ctrl+s":
-		return m.submitCreateForm()
-	case "ctrl+g":
-		if f.Import || f.Project || (f.Kind != domain.KindIssue && f.Kind != domain.KindEpic) {
-			return m, nil
-		}
-		if !m.llmStatus.Available {
-			m.err = fmt.Errorf("writing assistant unavailable: %s", m.llmStatus.Reason)
-			m.status = "Writing assistant unavailable"
-			return m, nil
-		}
-		for i := range f.Fields {
-			if f.Fields[i].Kind == createText || f.Fields[i].Kind == createCompletion {
-				f.Fields[i].Input.Blur()
-			}
-		}
-		prompt := textinput.New()
-		prompt.Prompt = ""
-		prompt.Placeholder = "What should this item achieve?"
-		prompt.CharLimit = 0
-		prompt.SetWidth(60)
-		f.Assistant = &llmAssistantState{Prompt: prompt, UseContext: true, ContextProject: f.fieldValue("project")}
-		m.err = nil
-		m.status = "Writing assistant"
-		return m, tea.Batch(f.Assistant.Prompt.Focus(), m.llmContextCmd(f.Assistant.ContextProject, false))
 	}
-
-	if field.Kind == createText || field.Kind == createCompletion {
-		var cmd tea.Cmd
-		field.Input, cmd = field.Input.Update(msg)
-		field.Value = field.Input.Value()
-		if field.Kind == createCompletion {
-			refreshCompletion(field)
-		}
-		if f.Project {
-			return m, tea.Batch(cmd, m.scheduleProjectSearch())
-		}
-		return m, cmd
+	if f.Project && f.Picker == nil && len(f.Fields) > 0 && f.Fields[f.Cursor].IsText() && f.Fields[f.Cursor].Input.Value() != before {
+		return m, tea.Batch(cmd, m.scheduleProjectSearch())
 	}
-	return m, nil
+	return m, cmd
 }
 
-func (m Model) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+// openLLMAssistant opens the writing assistant over an issue or epic form.
+func (m Model) openLLMAssistant() (tea.Model, tea.Cmd) {
 	f := m.createForm
-	if f == nil || f.Picker == nil {
+	if f.Import || f.Project || (f.Kind != domain.KindIssue && f.Kind != domain.KindEpic) {
 		return m, nil
 	}
-	ps := f.Picker
-	field := &f.Fields[ps.FieldIndex]
-
-	switch msg.String() {
-	case "esc":
-		f.Picker = nil
-		return m, focusCreateField(f)
-	case "up", "ctrl+p":
-		if len(ps.Filtered) > 0 {
-			ps.Cursor = (ps.Cursor - 1 + len(ps.Filtered)) % len(ps.Filtered)
-		}
+	if !m.llmStatus.Available {
+		m.err = fmt.Errorf("writing assistant unavailable: %s", m.llmStatus.Reason)
+		m.status = "Writing assistant unavailable"
 		return m, nil
-	case "down", "ctrl+n":
-		if len(ps.Filtered) > 0 {
-			ps.Cursor = (ps.Cursor + 1) % len(ps.Filtered)
-		}
-		return m, nil
-	case "enter":
-		if len(ps.Filtered) > 0 {
-			field.Selected = ps.Filtered[ps.Cursor]
-		}
-		f.Picker = nil
-		return m, focusCreateField(f)
 	}
-
-	var cmd tea.Cmd
-	ps.Query, cmd = ps.Query.Update(msg)
-	filterPicker(f)
-	return m, cmd
+	f.Blur()
+	prompt := textinput.New()
+	prompt.Prompt = ""
+	prompt.Placeholder = "What should this item achieve?"
+	prompt.CharLimit = 0
+	prompt.SetWidth(60)
+	f.Assistant = &llmAssistantState{Prompt: prompt, UseContext: true, ContextProject: f.fieldValue("project")}
+	m.err = nil
+	m.status = "Writing assistant"
+	return m, tea.Batch(f.Assistant.Prompt.Focus(), m.llmContextCmd(f.Assistant.ContextProject, false))
 }
 
 func (m Model) submitCreateForm() (tea.Model, tea.Cmd) {

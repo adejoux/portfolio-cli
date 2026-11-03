@@ -5,6 +5,7 @@ import (
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/adejoux/portfolio-cli/internal/usercache"
+	tuiform "github.com/adejoux/tuikit/form"
 )
 
 func TestLocalCompletionCandidatesAreDeduplicated(t *testing.T) {
@@ -31,9 +32,9 @@ func TestCompletionUsesCurrentCommaSeparatedToken(t *testing.T) {
 	field := completionField("labels", "Labels", "", []string{
 		"backend", "security", "security-review", "frontend",
 	})
-	_ = prepareCreateForm(&createForm{Fields: []createField{field}})
+	_ = prepareCreateForm(&createForm{Form: tuiform.Form{Fields: []createField{field}}})
 	// Work with initialized field directly.
-	form := &createForm{Fields: []createField{field}}
+	form := &createForm{Form: tuiform.Form{Fields: []createField{field}}}
 	_ = prepareCreateForm(form)
 	f := &form.Fields[0]
 	f.Input.SetValue("backend, sec")
@@ -53,9 +54,9 @@ func TestCompletionUsesCurrentCommaSeparatedToken(t *testing.T) {
 }
 
 func TestCompletionDoesNotSuggestAlreadyEnteredValue(t *testing.T) {
-	form := &createForm{Fields: []createField{
+	form := &createForm{Form: tuiform.Form{Fields: []createField{
 		completionField("labels", "Labels", "", []string{"backend", "security"}),
-	}}
+	}}}
 	_ = prepareCreateForm(form)
 	f := &form.Fields[0]
 	f.Input.SetValue("backend, back")
@@ -79,9 +80,9 @@ func TestAssigneeCompletionMatchesDisplayNameAndStoresUsername(t *testing.T) {
 	m.cfg.Storage.Root = root
 	m.issues = []*domain.WorkItem{{Assignees: []string{"jsmith"}}}
 
-	form := &createForm{Fields: []createField{
+	form := &createForm{Form: tuiform.Form{Fields: []createField{
 		completionOptionsField("assignees", "Assignees", "", m.localAssigneeCandidates(), false),
-	}}
+	}}}
 	_ = prepareCreateForm(form)
 	f := &form.Fields[0]
 	f.Input.SetValue("John")
@@ -113,9 +114,9 @@ func TestAssigneeCompletionStillMatchesUsername(t *testing.T) {
 	m := Model{remote: "gitlab-main"}
 	m.cfg.Storage.Root = root
 
-	form := &createForm{Fields: []createField{
+	form := &createForm{Form: tuiform.Form{Fields: []createField{
 		completionOptionsField("assignees", "Assignees", "", m.localAssigneeCandidates(), false),
-	}}
+	}}}
 	_ = prepareCreateForm(form)
 	f := &form.Fields[0]
 	f.Input.SetValue("jsm")
@@ -126,9 +127,9 @@ func TestAssigneeCompletionStillMatchesUsername(t *testing.T) {
 }
 
 func TestCompletionKeepsTheCaseOfAFullyTypedValue(t *testing.T) {
-	form := &createForm{Fields: []createField{
+	form := &createForm{Form: tuiform.Form{Fields: []createField{
 		completionField("labels", "Labels", "", []string{"api", "Backend"}),
-	}}
+	}}}
 	_ = prepareCreateForm(form)
 	f := &form.Fields[0]
 

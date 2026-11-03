@@ -1,10 +1,14 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	tuiform "github.com/adejoux/tuikit/form"
 	"github.com/adejoux/tuikit/fuzzy"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestIssueFormUsesPickersForLargeCollections(t *testing.T) {
@@ -43,14 +47,12 @@ func TestFuzzyContainsSupportsSubsequence(t *testing.T) {
 }
 
 func TestPickerFilterSearchesIDAndTitle(t *testing.T) {
-	form := &createForm{
-		Fields: []createField{
-			pickerField("parent", "Parent epic", []createOption{
-				{Label: "Authentication", Value: "epc_auth", SearchText: "epc_auth authentication"},
-				{Label: "Billing", Value: "epc_bill", SearchText: "epc_bill billing"},
-			}, "", false),
-		},
-	}
+	form := &createForm{Form: tuiform.Form{Fields: []createField{
+		pickerField("parent", "Parent epic", []createOption{
+			{Label: "Authentication", Value: "epc_auth", SearchText: "epc_auth authentication"},
+			{Label: "Billing", Value: "epc_bill", SearchText: "epc_bill billing"},
+		}, "", false),
+	}}}
 	form.Cursor = 0
 	_ = prepareCreateForm(form)
 	_ = openFieldPicker(form)
@@ -62,9 +64,7 @@ func TestPickerFilterSearchesIDAndTitle(t *testing.T) {
 }
 
 func TestTextFieldsUseBubblesTextInput(t *testing.T) {
-	form := &createForm{
-		Fields: []createField{{Key: "title", Label: "Title", Kind: createText, Value: "hello"}},
-	}
+	form := &createForm{Form: tuiform.Form{Fields: []createField{{Key: "title", Label: "Title", Kind: createText, Value: "hello"}}}}
 	_ = prepareCreateForm(form)
 	if got := form.Fields[0].Input.Value(); got != "hello" {
 		t.Fatalf("text input value=%q", got)
@@ -100,5 +100,48 @@ func TestParseWeight(t *testing.T) {
 	}
 	if _, err := parseWeight("-1"); err == nil {
 		t.Fatal("negative weight should fail")
+	}
+}
+
+func TestCreateFormKeysGoThroughTuikitForm(t *testing.T) {
+	m := Model{
+		projects: []*domain.Project{{ID: "api", Name: "API"}, {ID: "web", Name: "Web"}},
+		styles:   stylesFor(themeByName("dark")),
+	}
+	m.createForm = m.newIssueForm("api", "", "")
+	_ = prepareCreateForm(m.createForm)
+	if m.createForm.SubmitLabel != "create" {
+		t.Fatalf("submit label = %q", m.createForm.SubmitLabel)
+	}
+	press := func(msg tea.KeyPressMsg) {
+		next, _ := m.handleCreateKey(msg)
+		m = next.(Model)
+	}
+	for _, r := range "Login" {
+		press(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if got := m.createForm.fieldValue("title"); got != "Login" {
+		t.Fatalf("title = %q", got)
+	}
+	// title → weight → project, then open the project picker and choose Web.
+	press(tea.KeyPressMsg{Code: tea.KeyTab})
+	press(tea.KeyPressMsg{Code: tea.KeyTab})
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.createForm.Picker == nil || m.helpContext() != "picker" {
+		t.Fatal("enter on the project field must open its picker")
+	}
+	for _, r := range "web" {
+		press(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.createForm.Picker != nil || m.createForm.fieldValue("project") != "web" {
+		t.Fatalf("project = %q", m.createForm.fieldValue("project"))
+	}
+	if !strings.Contains(ansi.Strip(m.renderCreateForm(100, 30)), "ctrl+g assist") {
+		t.Fatal("issue forms must show the assistant hint")
+	}
+	press(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.createForm != nil || m.status != "Form cancelled" {
+		t.Fatal("esc must cancel the form")
 	}
 }

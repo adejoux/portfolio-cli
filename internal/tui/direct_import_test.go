@@ -71,7 +71,7 @@ func TestDirectProjectImportUsesGitLabPathCompletion(t *testing.T) {
 			path = &form.Fields[i]
 		}
 	}
-	if path == nil || path.Kind != createCompletion || !path.CompletionWhole {
+	if path == nil || path.Kind != createCompletion || !path.Whole {
 		t.Fatalf("project path should use whole-path completion: %#v", path)
 	}
 }

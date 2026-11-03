@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	tuiform "github.com/adejoux/tuikit/form"
 	"github.com/adejoux/tuikit/fuzzy"
 )
 
@@ -19,7 +20,7 @@ func TestCompletionAndPickerRankByFuzzyScore(t *testing.T) {
 		t.Fatalf("completion suggestions = %#v", field.Suggestions)
 	}
 
-	form := &createForm{Fields: []createField{pickerField("project", "Project", options, "", false)}}
+	form := &createForm{Form: tuiform.Form{Fields: []createField{pickerField("project", "Project", options, "", false)}}}
 	form.Cursor = 0
 	_ = prepareCreateForm(form)
 	_ = openFieldPicker(form)
