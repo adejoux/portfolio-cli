@@ -10,6 +10,7 @@ import (
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/adejoux/portfolio-cli/internal/service"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 // deleteDialog confirms the deletion of local work items. Opened with X on
@@ -248,7 +249,7 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 		if ref != "" {
 			line += m.styles.Muted.Render(" (" + ref + ")")
 		}
-		lines = append(lines, truncateANSI(line, inner))
+		lines = append(lines, textutil.TruncateANSI(line, inner))
 	}
 	lines = append(lines, "")
 	if d.Missing {
@@ -265,7 +266,7 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 	lines = append(lines, "")
 
 	option := func(key, label, desc string) string {
-		return "  " + m.styles.HelpAction.Render(padRight(key, 4)) + m.styles.HelpDesc.Render(padRight(label, 16)) + m.styles.Muted.Render(desc)
+		return "  " + m.styles.HelpAction.Render(textutil.PadRight(key, 4)) + m.styles.HelpDesc.Render(textutil.PadRight(label, 16)) + m.styles.Muted.Render(desc)
 	}
 	lines = append(lines, option("d", "Delete locally", "moves the files to "+service.TrashDir))
 	if d.Missing {
@@ -281,9 +282,9 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 	}
 	lines = append(lines, option("esc", "Cancel", "keep everything as it is"))
 	for i, line := range lines {
-		lines[i] = truncateANSI(line, inner)
+		lines[i] = textutil.TruncateANSI(line, inner)
 	}
-	return frame.Width(dialogWidth).Render(cropLinesFrom(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+	return frame.Width(dialogWidth).Render(textutil.CropLines(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
 }
 
 func verbFor(n int, singular, plural string) string {

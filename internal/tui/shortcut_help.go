@@ -1,24 +1,20 @@
 package tui
 
 import (
-	"fmt"
-	"strings"
-	"unicode/utf8"
+	"strconv"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
+	"github.com/adejoux/tuikit/help"
 )
 
-type shortcutHelp struct {
-	Query  string
-	All    bool
-	Offset int
+// newShortcutHelp opens the shortcut dialog over every portfolio shortcut.
+func newShortcutHelp() *help.Dialog {
+	return help.New(shortcuts(), contextLabels)
 }
 
-type shortcutEntry struct {
-	Keys, Action, Description, Group string
-	Pages                            []Page
-	Context                          string
+// pageScope is the help scope of a page.
+func pageScope(p Page) string {
+	return strconv.Itoa(int(p))
 }
 
 func (m Model) helpContext() string {
@@ -42,10 +38,14 @@ func (m Model) helpContext() string {
 	}
 }
 
-func shortcuts() []shortcutEntry {
-	var out []shortcutEntry
+func shortcuts() []help.Entry {
+	var out []help.Entry
 	add := func(keys, action, description, group, context string, pages ...Page) {
-		out = append(out, shortcutEntry{keys, action, description, group, pages, context})
+		var scopes []string
+		for _, p := range pages {
+			scopes = append(scopes, pageScope(p))
+		}
+		out = append(out, help.Entry{Keys: keys, Action: action, Description: description, Group: group, Context: context, Scopes: scopes})
 	}
 	add("f1 / ?", "help", "Show contextual shortcuts; F1 works in text fields", "General", "")
 	add("1–7", "switch panel", "Portfolio, epics, issues, milestones, projects, sync, board", "Navigation", "list")
@@ -102,226 +102,20 @@ func shortcuts() []shortcutEntry {
 	return out
 }
 
-func (m Model) filteredShortcuts() []shortcutEntry {
-	if m.shortcutHelp == nil {
-		return nil
-	}
-	ctx := m.helpContext()
-	query := strings.ToLower(strings.TrimSpace(m.shortcutHelp.Query))
-	out := make([]shortcutEntry, 0)
-	for _, s := range shortcuts() {
-		if !m.shortcutHelp.All && s.Context != "" && s.Context != ctx {
-			continue
-		}
-		if !m.shortcutHelp.All && len(s.Pages) > 0 {
-			found := false
-			for _, p := range s.Pages {
-				if p == m.page {
-					found = true
-					break
-				}
-			}
-			if !found {
-				continue
-			}
-		}
-		if query != "" && !strings.Contains(strings.ToLower(s.Keys+" "+s.Action+" "+s.Description+" "+s.Group), query) {
-			continue
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
 func (m Model) handleShortcutHelpKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	h := m.shortcutHelp
-	if h == nil {
-		return m, nil
-	}
-	switch msg.String() {
-	case "esc", "f1":
+	if m.shortcutHelp.Update(msg, m.height) {
 		m.shortcutHelp = nil
-	case "tab":
-		h.All = !h.All
-		h.Offset = 0
-	case "up", "ctrl+p":
-		h.Offset = max(0, h.Offset-1)
-	case "down", "ctrl+n":
-		h.Offset++
-	case "pgdown":
-		h.Offset += max(1, m.height/2)
-	case "pgup":
-		h.Offset = max(0, h.Offset-max(1, m.height/2))
-	case "backspace":
-		if len(h.Query) > 0 {
-			_, size := utf8.DecodeLastRuneInString(h.Query)
-			h.Query = h.Query[:len(h.Query)-size]
-			h.Offset = 0
-		}
-	default:
-		if len(msg.String()) == 1 && msg.String() >= " " {
-			h.Query += msg.String()
-			h.Offset = 0
-		}
 	}
 	return m, nil
 }
 
-// renderShortcutHelp renders the shortcut dialog, after Crush's dialogs: a
-// rounded accent frame, a title with a ╱╱╱ gradient rule, a filter prompt,
-// shortcuts laid out in grouped columns and a key hint line at the bottom.
+// renderShortcutHelp renders the shortcut dialog for the current context and
+// page.
 func (m Model) renderShortcutHelp(screenWidth, screenHeight int) string {
-	h := m.shortcutHelp
-	if h == nil {
+	if m.shortcutHelp == nil {
 		return ""
 	}
-	frame := m.styles.Dialog
-	dialogWidth := min(max(40, screenWidth-4), 104)
-	dialogWidth = min(dialogWidth, screenWidth)
-	inner := max(10, dialogWidth-frame.GetHorizontalFrameSize())
-
-	// Title with the current/all toggle on the right.
-	here, all := m.styles.DialogPillOn, m.styles.DialogPill
-	if h.All {
-		here, all = all, here
-	}
-	toggle := here.Render("this screen") + all.Render("all")
-	title := m.dialogTitle("Shortcuts", inner-lipgloss.Width(toggle)-1) + " " + toggle
-
-	prompt := m.styles.DialogPrompt.Render("> ")
-	if h.Query == "" {
-		prompt += m.styles.Muted.Render("type to filter")
-	} else {
-		prompt += h.Query + m.styles.DialogPrompt.Render("▏")
-	}
-
-	entries := m.filteredShortcuts()
-	body := m.shortcutColumns(entries, inner)
-	// Esc is pinned: the way out must always be visible.
-	closeHint := keyHint{Key: "esc", Desc: "close"}
-	footer := m.renderKeyHints([]keyHint{
-		{Key: "tab", Desc: "this screen / all"},
-		{Key: "↑↓", Desc: "scroll"},
-		{Key: fmt.Sprint(len(entries)), Desc: plural(len(entries), "shortcut")},
-	}, &closeHint, inner)
-
-	// Fixed parts: title, blank, prompt, blank, (body), blank, footer.
-	// Leave a line above and below so the dialog visibly floats.
-	maxBody := max(1, screenHeight-2-frame.GetVerticalFrameSize()-6)
-	if h.Offset > max(0, len(body)-maxBody) {
-		h.Offset = max(0, len(body)-maxBody)
-	}
-	visible := body[h.Offset:min(len(body), h.Offset+maxBody)]
-	if len(body) > maxBody {
-		footer = m.renderKeyHints([]keyHint{
-			{Key: "tab", Desc: "this screen / all"},
-			{Key: "↑↓", Desc: fmt.Sprintf("scroll %d/%d", h.Offset+len(visible), len(body))},
-			{Key: fmt.Sprint(len(entries)), Desc: plural(len(entries), "shortcut")},
-		}, &closeHint, inner)
-	}
-
-	lines := []string{title, "", prompt, ""}
-	lines = append(lines, visible...)
-	lines = append(lines, "", footer)
-	for i, line := range lines {
-		lines[i] = truncateANSI(line, inner)
-	}
-	return frame.Width(dialogWidth).Render(strings.Join(lines, "\n"))
-}
-
-// shortcutColumns lays shortcut groups out in as many columns as the width
-// allows, each group a heading followed by aligned "key  action" rows, like a
-// full help view. Narrow screens and searches get one column with the
-// descriptions.
-func (m Model) shortcutColumns(entries []shortcutEntry, width int) []string {
-	if len(entries) == 0 {
-		return []string{m.styles.Muted.Render("No matching shortcuts")}
-	}
-	type group struct {
-		name    string
-		entries []shortcutEntry
-	}
-	var groups []*group
-	index := map[string]*group{}
-	for _, e := range entries {
-		name := e.Group
-		if m.shortcutHelp.All {
-			name = shortcutGroupLabel(e.Group, e.Context)
-		}
-		g, ok := index[name]
-		if !ok {
-			g = &group{name: name}
-			index[name] = g
-			groups = append(groups, g)
-		}
-		g.entries = append(g.entries, e)
-	}
-
-	keyWidth, actionWidth := 0, 0
-	for _, e := range entries {
-		keyWidth = max(keyWidth, lipgloss.Width(e.Keys))
-		actionWidth = max(actionWidth, lipgloss.Width(e.Action))
-	}
-	keyWidth = min(keyWidth, 18)
-	const gap = 4
-	columnWidth := keyWidth + 2 + actionWidth
-	columns := max(1, min(3, (width+gap)/(columnWidth+gap)))
-	// A search narrows the list: show it as one column with descriptions.
-	if strings.TrimSpace(m.shortcutHelp.Query) != "" {
-		columns = 1
-	}
-	withDescription := columns == 1
-
-	block := func(g *group) []string {
-		lines := []string{m.styles.Heading.Render(g.name)}
-		for _, e := range g.entries {
-			key := m.styles.HelpKey.Render(padRight(truncate(e.Keys, keyWidth), keyWidth))
-			line := key + "  " + m.styles.HelpAction.Render(e.Action)
-			if withDescription {
-				line = key + "  " + m.styles.HelpAction.Render(padRight(e.Action, actionWidth)) + "  " + m.styles.HelpDesc.Render(e.Description)
-			}
-			lines = append(lines, line)
-		}
-		return lines
-	}
-	if columns == 1 {
-		var out []string
-		for i, g := range groups {
-			if i > 0 {
-				out = append(out, "")
-			}
-			out = append(out, block(g)...)
-		}
-		return out
-	}
-
-	// Place each group in the currently shortest column, which keeps the
-	// columns balanced while preserving the group order down each column.
-	cols := make([][]string, columns)
-	for _, g := range groups {
-		shortest := 0
-		for i := range cols {
-			if len(cols[i]) < len(cols[shortest]) {
-				shortest = i
-			}
-		}
-		if len(cols[shortest]) > 0 {
-			cols[shortest] = append(cols[shortest], "")
-		}
-		cols[shortest] = append(cols[shortest], block(g)...)
-	}
-	rendered := make([]string, 0, columns*2)
-	for i, col := range cols {
-		if i > 0 {
-			rendered = append(rendered, strings.Repeat(" ", gap))
-		}
-		rendered = append(rendered, lipgloss.NewStyle().Width(columnWidth).Render(strings.Join(col, "\n")))
-	}
-	return strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, rendered...), "\n")
-}
-
-func padRight(s string, width int) string {
-	return s + strings.Repeat(" ", max(0, width-lipgloss.Width(s)))
+	return m.shortcutHelp.View(m.styles.Styles, m.helpContext(), pageScope(m.page), screenWidth, screenHeight)
 }
 
 // contextLabels names the help contexts in the "all" view. The main screen
@@ -334,22 +128,4 @@ var contextLabels = map[string]string{
 	"import":       "import",
 	"confirmation": "dialogs",
 	"filters":      "filters",
-}
-
-// shortcutGroupLabel adds the context to a group name in the "all" view,
-// unless the group already names it (Form, Picker, Import…).
-func shortcutGroupLabel(group, context string) string {
-	label, ok := contextLabels[context]
-	if !ok || strings.HasPrefix(strings.ToLower(label), strings.ToLower(group)) ||
-		strings.HasPrefix(strings.ToLower(group), strings.ToLower(context)) {
-		return group
-	}
-	return group + " · " + label
-}
-
-func plural(n int, word string) string {
-	if n == 1 {
-		return word
-	}
-	return word + "s"
 }

@@ -9,6 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 func (m Model) View() tea.View {
@@ -110,8 +111,8 @@ func (m Model) renderHeader(width int) string {
 	}
 	return lipgloss.JoinVertical(
 		lipgloss.Left,
-		truncateANSI(top, width),
-		truncateANSI(strings.Join(parts, " "), width),
+		textutil.TruncateANSI(top, width),
+		textutil.TruncateANSI(strings.Join(parts, " "), width),
 	)
 }
 
@@ -143,7 +144,7 @@ func (m Model) renderStatusBar(width int) string {
 	}
 
 	contentWidth := max(1, width-2)
-	text := truncateANSI(prefix+message, contentWidth)
+	text := textutil.TruncateANSI(prefix+message, contentWidth)
 	pad := max(0, contentWidth-lipgloss.Width(text))
 
 	// The status occupies its own full-width row and is intentionally separate

@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 // syncRun is the visual state of one synchronization or sync plan: the
@@ -340,9 +341,9 @@ func (m Model) renderSyncRun(screenWidth, screenHeight int, now time.Time) strin
 	}
 	lines = append(lines, "", footer)
 	for i, line := range lines {
-		lines[i] = truncateANSI(line, inner)
+		lines[i] = textutil.TruncateANSI(line, inner)
 	}
-	return frame.Width(dialogWidth).Render(cropLinesFrom(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+	return frame.Width(dialogWidth).Render(textutil.CropLines(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
 }
 
 // renderSyncPlanResult shows why a plan stopped. A plan that succeeds closes
@@ -391,7 +392,7 @@ func (m Model) renderSyncApplyResult(r *syncRun, inner int) []string {
 		lines = append(lines, "")
 		for _, item := range r.Recent {
 			glyph, label, style := m.outcomeStyle(item.Outcome)
-			lines = append(lines, "  "+style.Render(glyph)+" "+m.styles.HelpDesc.Render(padRight(label, 9))+" "+truncate(item.Title, max(8, inner-16)))
+			lines = append(lines, "  "+style.Render(glyph)+" "+m.styles.HelpDesc.Render(textutil.PadRight(label, 9))+" "+textutil.Truncate(item.Title, max(8, inner-16)))
 		}
 	}
 	return lines
@@ -415,7 +416,7 @@ func (m Model) renderSyncStep(r *syncRun, s syncStep, labelWidth, width int, now
 		icon = m.styles.Muted.Render("·")
 		labelStyle = m.styles.Muted
 	}
-	line := "  " + icon + "  " + labelStyle.Render(padRight(s.Label, labelWidth)) + "  "
+	line := "  " + icon + "  " + labelStyle.Render(textutil.PadRight(s.Label, labelWidth)) + "  "
 
 	duration := ""
 	if s.State == stepDone || s.State == stepFailed {
@@ -461,7 +462,7 @@ func (m Model) renderSyncStep(r *syncRun, s syncStep, labelWidth, width int, now
 	case stepSkipped:
 		middle = m.styles.Muted.Render(s.Message)
 	}
-	middle = truncateANSI(middle, room)
+	middle = textutil.TruncateANSI(middle, room)
 	pad := max(1, width-lipgloss.Width(line)-lipgloss.Width(middle)-lipgloss.Width(duration))
 	return line + middle + strings.Repeat(" ", pad) + m.styles.Muted.Render(duration)
 }

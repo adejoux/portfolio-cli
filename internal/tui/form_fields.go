@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/adejoux/portfolio-cli/internal/completion"
+	"github.com/adejoux/tuikit/fuzzy"
 )
 
 type createFieldKind int
@@ -140,11 +141,11 @@ func refreshCompletion(field *createField) {
 		if searchText == "" {
 			searchText = candidate.Label + " " + candidate.Value
 		}
-		score, matched := fuzzyScoreFields(tokenLower,
-			fuzzyField{Value: candidate.Label, Weight: 3},
-			fuzzyField{Value: candidate.Value, Weight: 2},
-			fuzzyField{Value: candidate.Description, Weight: 1},
-			fuzzyField{Value: searchText, Weight: 1},
+		score, matched := fuzzy.ScoreFields(tokenLower,
+			fuzzy.Field{Value: candidate.Label, Weight: 3},
+			fuzzy.Field{Value: candidate.Value, Weight: 2},
+			fuzzy.Field{Value: candidate.Description, Weight: 1},
+			fuzzy.Field{Value: searchText, Weight: 1},
 		)
 		if !matched {
 			continue
@@ -335,11 +336,11 @@ func filterPicker(f *createForm) {
 	type rankedOption struct{ index, score int }
 	ranked := make([]rankedOption, 0, len(field.Options))
 	for i, option := range field.Options {
-		score, matched := fuzzyScoreFields(query,
-			fuzzyField{Value: option.Label, Weight: 3},
-			fuzzyField{Value: option.Value, Weight: 2},
-			fuzzyField{Value: option.Description, Weight: 1},
-			fuzzyField{Value: option.SearchText, Weight: 1},
+		score, matched := fuzzy.ScoreFields(query,
+			fuzzy.Field{Value: option.Label, Weight: 3},
+			fuzzy.Field{Value: option.Value, Weight: 2},
+			fuzzy.Field{Value: option.Description, Weight: 1},
+			fuzzy.Field{Value: option.SearchText, Weight: 1},
 		)
 		if matched {
 			ranked = append(ranked, rankedOption{index: i, score: score})

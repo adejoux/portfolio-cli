@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 func (m Model) renderList(width, height int) string {
@@ -18,14 +19,14 @@ func (m Model) renderList(width, height int) string {
 		height--
 	}
 	if summary := m.filterSummary(m.filters); summary != "" {
-		lines = append(lines, m.styles.Muted.Render(truncate("Filters: "+summary+"  [F clear]", width)))
+		lines = append(lines, m.styles.Muted.Render(textutil.Truncate("Filters: "+summary+"  [F clear]", width)))
 		height--
 	}
 	if m.searching {
-		lines = append(lines, m.styles.Search.Render(truncate("Search: "+m.query+"_", width)))
+		lines = append(lines, m.styles.Search.Render(textutil.Truncate("Search: "+m.query+"_", width)))
 		height--
 	} else if m.query != "" {
-		lines = append(lines, m.styles.Muted.Render(truncate("Filter: "+m.query+"  [esc clear]", width)))
+		lines = append(lines, m.styles.Muted.Render(textutil.Truncate("Filter: "+m.query+"  [esc clear]", width)))
 		height--
 	}
 	if width >= 72 && height > 2 {
@@ -78,10 +79,10 @@ func (m Model) renderListHeading(width int) string {
 	left := m.styles.Heading.Render(title)
 	right := m.styles.Muted.Render(count)
 	if lipgloss.Width(left)+1+lipgloss.Width(right) > width {
-		return m.styles.Heading.Render(truncate(title, width))
+		return m.styles.Heading.Render(textutil.Truncate(title, width))
 	}
 	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(right))
-	return truncateANSI(left+strings.Repeat(" ", gap)+right, width)
+	return textutil.TruncateANSI(left+strings.Repeat(" ", gap)+right, width)
 }
 
 const listColumnGap = 3
@@ -121,7 +122,7 @@ func (l listColumnLayout) render(status, weight, updated string) string {
 }
 
 func fitListColumn(value string, width int, right bool) string {
-	value = truncateANSI(value, width)
+	value = textutil.TruncateANSI(value, width)
 	padding := max(0, width-lipgloss.Width(value))
 	if right {
 		return strings.Repeat(" ", padding) + value
@@ -137,11 +138,11 @@ func (m Model) renderListColumnHeader(width int) string {
 		gap = 2
 	}
 	leftWidth := max(1, width-lipgloss.Width(right)-gap)
-	line := padToWidth(truncate("  ITEM", leftWidth), leftWidth)
+	line := textutil.PadRight(textutil.Truncate("  ITEM", leftWidth), leftWidth)
 	if right != "" {
 		line += strings.Repeat(" ", gap) + right
 	}
-	return m.styles.ListHeader.Inline(true).Render(padToWidth(line, width))
+	return m.styles.ListHeader.Inline(true).Render(textutil.PadRight(line, width))
 }
 
 func (m Model) renderRowBlock(r row, width int, selected bool) []string {
@@ -186,16 +187,16 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	if selected {
 		titleStyle = titleStyle.Bold(true)
 	}
-	left := prefix + titleStyle.Render(truncate(title, titleWidth))
+	left := prefix + titleStyle.Render(textutil.Truncate(title, titleWidth))
 	if labels != "" {
 		left += "  " + labels
 	}
-	left = padToWidth(left, leftWidth)
+	left = textutil.PadRight(left, leftWidth)
 	primary := left
 	if rightWidth > 0 {
 		primary += strings.Repeat(" ", gap) + right
 	}
-	primary = padToWidth(primary, contentWidth)
+	primary = textutil.PadRight(primary, contentWidth)
 
 	secondaryPrefix := strings.Repeat(" ", min(contentWidth, lipgloss.Width(prefix)))
 	secondaryWidth := max(1, contentWidth-lipgloss.Width(secondaryPrefix))
@@ -203,8 +204,8 @@ func (m Model) renderRowBlock(r row, width int, selected bool) []string {
 	if strings.TrimSpace(secondaryText) == "" {
 		secondaryText = r.ID
 	}
-	secondary := secondaryPrefix + m.styles.Muted.Render(truncate(secondaryText, secondaryWidth))
-	secondary = padToWidth(secondary, contentWidth)
+	secondary := secondaryPrefix + m.styles.Muted.Render(textutil.Truncate(secondaryText, secondaryWidth))
+	secondary = textutil.PadRight(secondary, contentWidth)
 
 	gutter := m.selectionGutter(selected)
 	return []string{gutter + primary, gutter + secondary}
@@ -353,24 +354,12 @@ func (m Model) compactAssignees(values []string) string {
 	return result
 }
 
-func padToWidth(value string, width int) string {
-	if lipgloss.Width(value) >= width {
-		return value
-	}
-	return value + strings.Repeat(" ", width-lipgloss.Width(value))
-}
-
 func (m Model) selectionGutter(selected bool) string {
-	if selected {
-		return m.styles.SelectionMarker.Render("▌") + " "
-	}
-	return "  "
+	return m.styles.Gutter(selected)
 }
 
 func (m Model) renderSelectedLine(value string, width int) string {
-	width = max(2, width)
-	contentWidth := width - 2
-	return m.selectionGutter(true) + padToWidth(truncateANSI(value, contentWidth), contentWidth)
+	return m.styles.SelectedLine(value, max(2, width))
 }
 
 func (m Model) renderSelectedBlock(value string) string {

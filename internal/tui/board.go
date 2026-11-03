@@ -12,6 +12,7 @@ import (
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type boardColumn struct {
@@ -283,17 +284,17 @@ func (m Model) renderBoard(width, height int) string {
 		for ii, item := range col.Items {
 			project := m.boardProjectName(item.Project)
 			parent := m.boardEpicName(item.Parent)
-			title := truncate(item.Title, max(8, colWidth-4))
+			title := textutil.Truncate(item.Title, max(8, colWidth-4))
 			title = m.stateTitleStyle(item.State).Render(title)
 			card := title
 			if project != "" {
 				card += "\n" + m.styles.Muted.Render("  "+project)
 			}
 			if parent != "" {
-				card += "\n" + m.styles.Epic.Render("  ◈ "+truncate(parent, max(8, colWidth-6)))
+				card += "\n" + m.styles.Epic.Render("  ◈ "+textutil.Truncate(parent, max(8, colWidth-6)))
 			}
 			if item.Milestone != "" {
-				card += "\n" + m.styles.Muted.Render("  ◇ "+truncate(m.boardMilestoneName(item.Milestone), max(8, colWidth-6)))
+				card += "\n" + m.styles.Muted.Render("  ◇ "+textutil.Truncate(m.boardMilestoneName(item.Milestone), max(8, colWidth-6)))
 			}
 			if labels := m.compactLabels(item.Labels, max(8, colWidth-4)); labels != "" {
 				card += "\n  " + labels
@@ -305,7 +306,7 @@ func (m Model) renderBoard(width, height int) string {
 			}
 			lines = append(lines, card, "")
 		}
-		content := cropLinesFrom(strings.Join(lines, "\n"), 0, bodyHeight)
+		content := textutil.CropLines(strings.Join(lines, "\n"), 0, bodyHeight)
 		rendered = append(rendered, m.styles.Panel.Width(colWidth).Height(bodyHeight).Render(content))
 	}
 

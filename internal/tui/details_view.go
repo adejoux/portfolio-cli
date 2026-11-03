@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 func (m Model) renderDetails(width, height int) string {
@@ -24,7 +25,7 @@ func (m Model) renderDetails(width, height int) string {
 		return m.renderBlockedDetails(r, width, height)
 	}
 	var lines []string
-	lines = append(lines, m.stateTitleStyle(r.State).Render(truncate(r.Title, max(1, width))), strings.Repeat("─", max(4, min(width, 44))))
+	lines = append(lines, m.stateTitleStyle(r.State).Render(textutil.Truncate(r.Title, max(1, width))), strings.Repeat("─", max(4, min(width, 44))))
 	meta := []string{}
 	if r.Kind != "" {
 		meta = append(meta, m.kindLabel(r.Kind))
@@ -155,7 +156,7 @@ func (m Model) renderDetails(width, height int) string {
 		description := m.markdownRenderer.Render(r.ID, r.Description, max(20, width-2), m.theme.Name, m.markdownMode)
 		lines = append(lines, "", m.styles.Heading.Render("Description"), description)
 	}
-	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
 func detailReference(title, id string) string {
@@ -178,7 +179,7 @@ func detailChipLines(values []string, width int, render func(string) string) []s
 	lines := make([]string, 0, len(values))
 	current := ""
 	for _, value := range values {
-		value = truncate(value, max(1, width-4))
+		value = textutil.Truncate(value, max(1, width-4))
 		chip := render(value)
 		if current != "" && lipgloss.Width(current)+1+lipgloss.Width(chip) > width {
 			lines = append(lines, current)
@@ -200,7 +201,7 @@ func detailChipLines(values []string, width int, render func(string) string) []s
 func detailFieldLine(label, value string, width int, style lipgloss.Style) string {
 	prefix := style.Render(label)
 	available := max(1, width-lipgloss.Width(prefix))
-	return prefix + truncate(value, available)
+	return prefix + textutil.Truncate(value, available)
 }
 
 func formatDetailTime(value time.Time) string {
@@ -259,7 +260,7 @@ func (m Model) renderBlockedDetails(r row, width, height int) string {
 	if r.CollectionAction == "" && (r.BlockedDependency == "parent" || r.BlockedDependency == "milestone") {
 		lines = append(lines, "", m.hints(width, "r", "take GitLab + import dependency", "D", "detach relation"))
 	}
-	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
 func (m Model) renderConflictDetails(r row, width, height int) string {
@@ -288,7 +289,7 @@ func (m Model) renderConflictDetails(r row, width, height int) string {
 		lines = append(lines, "", m.styles.Heading.Render("Fields changed on both sides"), strings.Join(r.Fields, ", "))
 	}
 	lines = append(lines, "", "Resolution: "+m.styles.Conflict.Render(choice), m.hints(width, "l", "local wins", "r", "GitLab wins", "a", "apply item", "d", "full diff"))
-	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
 func containsFieldDiff(diffs []portfoliosync.FieldDiff, field string) bool {

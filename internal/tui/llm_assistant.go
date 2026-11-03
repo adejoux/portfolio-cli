@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/adejoux/portfolio-cli/internal/authoring"
 	"github.com/adejoux/portfolio-cli/internal/llm"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type llmAssistantState struct {
@@ -331,7 +332,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 	if a.ShowContext {
 		lines = append(lines, m.styles.Title.Render("AGENTS.md context"), "")
 		for _, doc := range a.Context.Documents {
-			lines = append(lines, m.styles.Muted.Render(doc.Scope+" · "+doc.Source+" · "+doc.Path), cropLinesFrom(doc.Content, 0, max(2, height-len(lines)-6)), "")
+			lines = append(lines, m.styles.Muted.Render(doc.Scope+" · "+doc.Source+" · "+doc.Path), textutil.CropLines(doc.Content, 0, max(2, height-len(lines)-6)), "")
 		}
 		if len(a.Context.Documents) == 0 {
 			lines = append(lines, "No AGENTS.md context found.")
@@ -340,7 +341,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			lines = append(lines, m.styles.Error.Render(warning))
 		}
 		lines = append(lines, "", m.hints(width, "esc", "back"))
-		return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+		return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 	}
 	if a.Proposal == nil {
 		if a.Evidence != "" {
@@ -351,7 +352,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 		lines = append(lines,
 			"Mode    ‹ "+string(llmModes[a.Mode])+" ›  [←/→]",
 			fmt.Sprintf("Project %s  [Ctrl+P change]", map[bool]string{true: "global only", false: a.ContextProject}[a.ContextProject == ""]),
-			truncate(contextLine, contentW),
+			textutil.Truncate(contextLine, contentW),
 		)
 		if a.UseContext {
 			for _, warning := range contextWarnings {
@@ -396,7 +397,7 @@ func (m Model) renderLLMAssistant(width, height int) string {
 			}
 			lines = append(lines, "")
 		}
-		lines = append(lines, m.styles.Title.Render(p.Title), "", cropLinesFrom(p.Description, 0, max(4, height-11)))
+		lines = append(lines, m.styles.Title.Render(p.Title), "", textutil.CropLines(p.Description, 0, max(4, height-11)))
 		if len(p.Labels) > 0 {
 			lines = append(lines, "", m.styles.Muted.Render("Labels: "+strings.Join(p.Labels, ", ")))
 		}
@@ -413,5 +414,5 @@ func (m Model) renderLLMAssistant(width, height int) string {
 	if a.Error != "" {
 		lines = append(lines, "", m.styles.Error.Render(a.Error))
 	}
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }

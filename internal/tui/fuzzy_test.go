@@ -1,48 +1,11 @@
 package tui
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/fuzzy"
 )
-
-func TestFuzzyScoreRewardsConsecutiveCharacters(t *testing.T) {
-	consecutive, ok := fuzzyMatchValue("Platform API", "plat")
-	if !ok {
-		t.Fatal("expected consecutive match")
-	}
-	scattered, ok := fuzzyMatchValue("Product labels and templates", "plat")
-	if !ok {
-		t.Fatal("expected scattered subsequence match")
-	}
-	if consecutive.Score <= scattered.Score {
-		t.Fatalf("consecutive score %d should exceed scattered score %d", consecutive.Score, scattered.Score)
-	}
-}
-
-func TestFuzzyScoreChoosesLaterConsecutiveRunOverEarlyScatteredMatch(t *testing.T) {
-	match, ok := fuzzyMatchValue("aqqqbqqqc abc", "abc")
-	if !ok {
-		t.Fatal("expected fuzzy match")
-	}
-	if want := []int{10, 11, 12}; !reflect.DeepEqual(match.Positions, want) {
-		t.Fatalf("positions = %v, want optimal consecutive run %v", match.Positions, want)
-	}
-}
-
-func TestFuzzyFieldsAllowTokensAcrossFieldsAndWeightTitle(t *testing.T) {
-	score, ok := fuzzyScoreFields("platform api",
-		fuzzyField{Value: "Platform", Weight: 3},
-		fuzzyField{Value: "api", Weight: 2},
-	)
-	if !ok || score <= 0 {
-		t.Fatalf("multi-field score = %d, matched = %v", score, ok)
-	}
-	if _, ok := fuzzyScoreFields("platform missing", fuzzyField{Value: "Platform API", Weight: 3}); ok {
-		t.Fatal("every query token should be required")
-	}
-}
 
 func TestCompletionAndPickerRankByFuzzyScore(t *testing.T) {
 	options := []createOption{
@@ -93,7 +56,7 @@ func TestHierarchicalRowsRankMatchesWithinTheirParent(t *testing.T) {
 }
 
 func BenchmarkFuzzyScoreFields(b *testing.B) {
-	fields := []fuzzyField{
+	fields := []fuzzy.Field{
 		{Value: "Platform authentication modernization", Weight: 3},
 		{Value: "epc_0123456789abcdef", Weight: 2},
 		{Value: "platform/api", Weight: 2},
@@ -103,6 +66,6 @@ func BenchmarkFuzzyScoreFields(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = fuzzyScoreFields("plat auth", fields...)
+		_, _ = fuzzy.ScoreFields("plat auth", fields...)
 	}
 }

@@ -11,50 +11,6 @@ import (
 	"github.com/adejoux/portfolio-cli/internal/domain"
 )
 
-func helpTestModel() Model {
-	return Model{styles: stylesFor(themeByName("dark")), page: PageIssues}
-}
-
-func TestKeyHintsFitWidthAndKeepPinnedHint(t *testing.T) {
-	m := helpTestModel()
-	hints := []keyHint{{"j/k", "navigate"}, {"enter", "details"}, {"n", "new"}, {"i", "browse import"}, {"e", "edit"}, {"/", "search"}}
-	pinned := keyHint{"?", "more"}
-	for width := 6; width <= 120; width++ {
-		line := m.renderKeyHints(hints, &pinned, width)
-		plain := ansi.Strip(line)
-		if got := lipgloss.Width(line); got > width {
-			t.Fatalf("width %d: rendered %d cells: %q", width, got, plain)
-		}
-		if width >= 6 && !strings.HasSuffix(plain, "? more") {
-			t.Fatalf("width %d: pinned hint missing: %q", width, plain)
-		}
-		if strings.Contains(plain, "•  •") || strings.HasPrefix(plain, " •") {
-			t.Fatalf("width %d: dangling separator: %q", width, plain)
-		}
-	}
-	full := ansi.Strip(m.renderKeyHints(hints, &pinned, 200))
-	if want := "j/k navigate • enter details • n new • i browse import • e edit • / search • ? more"; full != want {
-		t.Fatalf("full line:\n got %q\nwant %q", full, want)
-	}
-	cut := ansi.Strip(m.renderKeyHints(hints, &pinned, 40))
-	if !strings.Contains(cut, "…") {
-		t.Fatalf("a cut line must show an ellipsis: %q", cut)
-	}
-}
-
-func TestDialogTitleFillsWidthWithRule(t *testing.T) {
-	m := helpTestModel()
-	for _, width := range []int{5, 12, 40, 90} {
-		title := m.dialogTitle("Shortcuts", width)
-		if got := lipgloss.Width(title); got > width {
-			t.Fatalf("width %d: title is %d cells", width, got)
-		}
-		if width >= 20 && (lipgloss.Width(title) != width || !strings.Contains(ansi.Strip(title), "╱")) {
-			t.Fatalf("width %d: expected a ╱ rule filling the line, got %q", width, ansi.Strip(title))
-		}
-	}
-}
-
 func TestShortcutDialogFitsTheScreen(t *testing.T) {
 	rows := []row{{ID: "issue-1", Kind: domain.KindIssue, Title: "An issue", State: "open"}}
 	for _, size := range [][2]int{{60, 20}, {80, 24}, {120, 36}, {200, 50}} {
@@ -63,7 +19,8 @@ func TestShortcutDialogFitsTheScreen(t *testing.T) {
 				m := testListModel(rows)
 				m.page = PageIssues
 				m.width, m.height = size[0], size[1]
-				m.shortcutHelp = &shortcutHelp{All: all}
+				m.shortcutHelp = newShortcutHelp()
+				m.shortcutHelp.All = all
 				out := m.render()
 				lines := strings.Split(out, "\n")
 				if len(lines) > size[1] {
@@ -89,7 +46,7 @@ func TestShortcutDialogGroupsAndSearch(t *testing.T) {
 	m := testListModel(nil)
 	m.page = PageIssues
 	m.width, m.height = 120, 40
-	m.shortcutHelp = &shortcutHelp{}
+	m.shortcutHelp = newShortcutHelp()
 	plain := ansi.Strip(m.renderShortcutHelp(120, 38))
 	if n := strings.Count(plain, "General"); n != 1 {
 		t.Fatalf("General group shown %d times, want 1", n)
@@ -98,25 +55,29 @@ func TestShortcutDialogGroupsAndSearch(t *testing.T) {
 		t.Fatal("columns view should show actions only")
 	}
 
-	m.shortcutHelp = &shortcutHelp{Query: "gitlab"}
+	m.shortcutHelp = newShortcutHelp()
+	m.shortcutHelp.Query = "gitlab"
 	plain = ansi.Strip(m.renderShortcutHelp(120, 38))
 	if !strings.Contains(plain, "Open selected item in GitLab") {
 		t.Fatalf("search results should include descriptions:\n%s", plain)
 	}
 }
 
-func TestShortcutGroupLabel(t *testing.T) {
-	for _, c := range []struct{ group, context, want string }{
-		{"Navigation", "list", "Navigation"},
-		{"Form", "form", "Form"},
-		{"Filtering", "filters", "Filtering · filters"},
-		{"General", "", "General"},
-		{"Assistant", "assistant", "Assistant"},
-		{"Dialog", "confirmation", "Dialog"},
-		{"Actions", "details", "Actions · details"},
-	} {
-		if got := shortcutGroupLabel(c.group, c.context); got != c.want {
-			t.Errorf("shortcutGroupLabel(%q, %q) = %q, want %q", c.group, c.context, got, c.want)
+func TestShortcutDialogAllViewLabelsContexts(t *testing.T) {
+	m := testListModel(nil)
+	m.page = PageIssues
+	m.width, m.height = 200, 80
+	m.shortcutHelp = newShortcutHelp()
+	m.shortcutHelp.All = true
+	plain := ansi.Strip(m.renderShortcutHelp(200, 400))
+	for _, want := range []string{"Filtering · filters", "Assistant", "Form", "Details"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("all view misses group %q", want)
+		}
+	}
+	for _, unwanted := range []string{"Form · forms", "Assistant · writing assistant", "Dialog · dialogs"} {
+		if strings.Contains(plain, unwanted) {
+			t.Errorf("all view repeats the context in %q", unwanted)
 		}
 	}
 }

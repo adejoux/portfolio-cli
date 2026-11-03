@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/editor"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/adejoux/portfolio-cli/internal/domain"
@@ -99,7 +100,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleShortcutHelpKey(msg)
 	}
 	if msg.String() == "f1" || (msg.String() == "?" && !m.searching && m.createForm == nil && m.filterPanel == nil && m.projectImport == nil && m.workItemImport == nil && m.milestoneImport == nil) {
-		m.shortcutHelp = &shortcutHelp{}
+		m.shortcutHelp = newShortcutHelp()
 		return m, nil
 	}
 	if m.filterPanel != nil {
@@ -156,7 +157,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case "E", "shift+e":
 			if r, ok := m.selected(); ok && r.Path != "" {
-				return m, editorCmd(r.Path)
+				return m, editor.Open(r.Path, 0)
 			}
 		case "N", "shift+n":
 			if m.page == PageMilestones || m.page == PageProjects {
@@ -584,7 +585,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "E", "shift+e":
 		if r, ok := m.selected(); ok && r.Path != "" {
-			return m, editorCmd(r.Path)
+			return m, editor.Open(r.Path, 0)
 		}
 	case "o":
 		return m, m.openSelectedInBrowser()

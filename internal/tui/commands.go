@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -33,20 +32,6 @@ func (m Model) loadCmd() tea.Cmd {
 		milestones, err := markdown.NewMilestoneRepository(cfg).List()
 		return loadedMsg{epics: epics, issues: issues, projects: projects, milestones: milestones, err: err}
 	}
-}
-
-func editorCmd(path string) tea.Cmd {
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
-	}
-	if editor == "" {
-		return func() tea.Msg {
-			return editorFinishedMsg{err: fmt.Errorf("no editor configured: set VISUAL or EDITOR")}
-		}
-	}
-	cmd := exec.Command("sh", "-c", editor+` "$1"`, "portfolio-editor", path)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return editorFinishedMsg{err: err} })
 }
 
 func (m *Model) openSelectedInBrowser() tea.Cmd {

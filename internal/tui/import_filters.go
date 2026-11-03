@@ -9,6 +9,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/fuzzy"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type importFilterKind string
@@ -196,10 +198,10 @@ func projectImportMatchesQuery(entry projectImportEntry, query string) bool {
 }
 
 func projectImportSearchScore(entry projectImportEntry, query string) (int, bool) {
-	return fuzzyScoreFields(query,
-		fuzzyField{Value: entry.Remote.Name, Weight: 3},
-		fuzzyField{Value: entry.Remote.Path, Weight: 2},
-		fuzzyField{Value: entry.Remote.PathWithNamespace, Weight: 2},
+	return fuzzy.ScoreFields(query,
+		fuzzy.Field{Value: entry.Remote.Name, Weight: 3},
+		fuzzy.Field{Value: entry.Remote.Path, Weight: 2},
+		fuzzy.Field{Value: entry.Remote.PathWithNamespace, Weight: 2},
 	)
 }
 
@@ -209,14 +211,14 @@ func workItemImportMatchesQuery(entry workItemImportEntry, query string) bool {
 }
 
 func workItemImportSearchScore(entry workItemImportEntry, query string) (int, bool) {
-	return fuzzyScoreFields(query,
-		fuzzyField{Value: entry.Title, Weight: 3},
-		fuzzyField{Value: entry.IID, Weight: 2},
-		fuzzyField{Value: entry.Project, Weight: 2},
-		fuzzyField{Value: entry.ProjectID, Weight: 2},
-		fuzzyField{Value: entry.ProjectPath, Weight: 2},
-		fuzzyField{Value: entry.State, Weight: 1},
-		fuzzyField{Value: strings.Join(entry.Labels, " "), Weight: 1},
+	return fuzzy.ScoreFields(query,
+		fuzzy.Field{Value: entry.Title, Weight: 3},
+		fuzzy.Field{Value: entry.IID, Weight: 2},
+		fuzzy.Field{Value: entry.Project, Weight: 2},
+		fuzzy.Field{Value: entry.ProjectID, Weight: 2},
+		fuzzy.Field{Value: entry.ProjectPath, Weight: 2},
+		fuzzy.Field{Value: entry.State, Weight: 1},
+		fuzzy.Field{Value: strings.Join(entry.Labels, " "), Weight: 1},
 	)
 }
 
@@ -226,11 +228,11 @@ func milestoneImportMatchesQuery(entry milestoneImportEntry, query string) bool 
 }
 
 func milestoneImportSearchScore(entry milestoneImportEntry, query string) (int, bool) {
-	return fuzzyScoreFields(query,
-		fuzzyField{Value: entry.Remote.Title, Weight: 3},
-		fuzzyField{Value: fmt.Sprint(entry.Remote.IID), Weight: 2},
-		fuzzyField{Value: entry.Remote.State, Weight: 1},
-		fuzzyField{Value: entry.Remote.DueDate, Weight: 1},
+	return fuzzy.ScoreFields(query,
+		fuzzy.Field{Value: entry.Remote.Title, Weight: 3},
+		fuzzy.Field{Value: fmt.Sprint(entry.Remote.IID), Weight: 2},
+		fuzzy.Field{Value: entry.Remote.State, Weight: 1},
+		fuzzy.Field{Value: entry.Remote.DueDate, Weight: 1},
 	)
 }
 
@@ -451,19 +453,19 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 		}
 		facets = append(facets, label)
 	}
-	lines = append(lines, truncateANSI(strings.Join(facets, " "), width), "")
+	lines = append(lines, textutil.TruncateANSI(strings.Join(facets, " "), width), "")
 	search := "Search values: /"
 	if panel.Query != "" {
 		search = "Search values: " + panel.Query
 	}
 	if panel.Searching {
 		search += "_"
-		lines = append(lines, m.styles.Search.Render(truncate(search, width)))
+		lines = append(lines, m.styles.Search.Render(textutil.Truncate(search, width)))
 	} else {
-		lines = append(lines, m.styles.Muted.Render(truncate(search, width)))
+		lines = append(lines, m.styles.Muted.Render(textutil.Truncate(search, width)))
 	}
 	if summary := importFilterSummary(kind, panel.Draft); summary != "" {
-		lines = append(lines, m.styles.Muted.Render("Active: "+truncate(summary, max(10, width-8))), "")
+		lines = append(lines, m.styles.Muted.Render("Active: "+textutil.Truncate(summary, max(10, width-8))), "")
 	}
 
 	reserved := len(lines) + 5
@@ -486,7 +488,7 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 			if panel.Draft.Has(definition.Key, option.Value) {
 				mark = "[✓]"
 			}
-			line := fmt.Sprintf("%s %-*s %d", mark, max(8, width-12), truncate(option.Label, max(8, width-12)), option.Count)
+			line := fmt.Sprintf("%s %-*s %d", mark, max(8, width-12), textutil.Truncate(option.Label, max(8, width-12)), option.Count)
 			if index == panel.Option {
 				line = m.renderSelectedLine(line, max(10, width-2))
 			}
@@ -499,7 +501,7 @@ func (m Model) renderImportFilterPanel(kind importFilterKind, width, height int)
 	}
 	footer := m.hints(width, "h/l", "facet", "j/k", "value", "/", "search", "space", "toggle", "enter", "apply", "x/c", "clear", "?", "help", "esc", "cancel")
 	lines = append(lines, "", m.styles.Muted.Render(counts), footer)
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) handleImportFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

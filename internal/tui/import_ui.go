@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 func (m Model) importCounts(kind importFilterKind) (int, map[importItemState]int) {
@@ -79,7 +80,7 @@ func (m Model) renderImportScope(kind importFilterKind, filters FilterSet, width
 			parts = append(parts, m.styles.Tab.Render(label))
 		}
 	}
-	return truncateANSI(strings.Join(parts, " "), width)
+	return textutil.TruncateANSI(strings.Join(parts, " "), width)
 }
 
 func (m Model) renderImportHeader(title, subtitle string, kind importFilterKind, selected int, searching bool, query string, filters FilterSet, width int) []string {
@@ -88,8 +89,8 @@ func (m Model) renderImportHeader(title, subtitle string, kind importFilterKind,
 		titleLine += "  " + m.styles.Chip.Render(fmt.Sprintf("%d selected", selected))
 	}
 	lines := []string{
-		truncateANSI(titleLine, width),
-		m.styles.Muted.Render(truncate(subtitle, width)),
+		textutil.TruncateANSI(titleLine, width),
+		m.styles.Muted.Render(textutil.Truncate(subtitle, width)),
 		m.renderImportScope(kind, filters, width),
 	}
 	search := "Search: /"
@@ -98,12 +99,12 @@ func (m Model) renderImportHeader(title, subtitle string, kind importFilterKind,
 	}
 	if searching {
 		search = "Search: " + query + "_"
-		lines = append(lines, m.styles.Search.Render(truncate(search, width)))
+		lines = append(lines, m.styles.Search.Render(textutil.Truncate(search, width)))
 	} else {
-		lines = append(lines, m.styles.Muted.Render(truncate(search, width)))
+		lines = append(lines, m.styles.Muted.Render(textutil.Truncate(search, width)))
 	}
 	if summary := importFilterSummary(kind, filters); summary != "" {
-		lines = append(lines, m.styles.Muted.Render("Filters: "+truncate(summary, max(10, width-9))+"  [f edit · F clear]"))
+		lines = append(lines, m.styles.Muted.Render("Filters: "+textutil.Truncate(summary, max(10, width-9))+"  [f edit · F clear]"))
 	}
 	lines = append(lines, "")
 	return lines
@@ -152,7 +153,7 @@ func importDate(value time.Time) string {
 
 func (m Model) appendImportDiffs(lines []string, diffs []importFieldDiff, blockedReason string, width int) []string {
 	if strings.TrimSpace(blockedReason) != "" {
-		lines = append(lines, "", m.styles.Heading.Render("Blocked"), wrapPlain(blockedReason, max(10, width-2)))
+		lines = append(lines, "", m.styles.Heading.Render("Blocked"), textutil.Wrap(blockedReason, max(10, width-2)))
 	}
 	if len(diffs) == 0 {
 		return lines
@@ -169,8 +170,8 @@ func (m Model) appendImportDiffs(lines []string, diffs []importFieldDiff, blocke
 		}
 		lines = append(lines,
 			m.styles.Chip.Render(diff.Field),
-			m.styles.Muted.Render("  local  "+truncate(local, max(8, width-11))),
-			"  GitLab "+truncate(remote, max(8, width-11)),
+			m.styles.Muted.Render("  local  "+textutil.Truncate(local, max(8, width-11))),
+			"  GitLab "+textutil.Truncate(remote, max(8, width-11)),
 		)
 	}
 	return lines
@@ -184,7 +185,7 @@ func (m Model) renderImportSummary(total, matching, selected int, extra string, 
 	if strings.TrimSpace(extra) != "" {
 		parts = append(parts, extra)
 	}
-	return m.styles.Muted.Render(truncate(strings.Join(parts, " · "), width))
+	return m.styles.Muted.Render(textutil.Truncate(strings.Join(parts, " · "), width))
 }
 
 func (m Model) renderImportHelp(kind importFilterKind, filterOpen bool, width, height int) string {
@@ -238,7 +239,7 @@ func (m Model) renderImportHelp(kind importFilterKind, filterOpen bool, width, h
 	lines = append(lines, "", m.styles.Muted.Render("? or Esc closes this help"))
 	boxWidth := min(max(34, width-4), 78)
 	box := m.styles.DiffBox.Width(boxWidth).Render(strings.Join(lines, "\n"))
-	return cropLinesFrom(box, 0, height)
+	return textutil.CropLines(box, 0, height)
 }
 
 func (r *importBatchReport) failedEntries() []workItemImportEntry {
@@ -284,7 +285,7 @@ func (m Model) renderImportBatchReport(width, height int) string {
 		ref := importWorkItemReference(result.Entry) + result.Entry.IID
 		if result.Err != nil {
 			line := m.styles.Conflict.Render("✗") + " " + ref + "  " + result.Entry.Title
-			lines = append(lines, truncateANSI(line, width), m.styles.Muted.Render("  "+truncate(result.Err.Error(), max(8, width-2))))
+			lines = append(lines, textutil.TruncateANSI(line, width), m.styles.Muted.Render("  "+textutil.Truncate(result.Err.Error(), max(8, width-2))))
 			continue
 		}
 		verb := "imported"
@@ -296,14 +297,14 @@ func (m Model) renderImportBatchReport(width, height int) string {
 		if result.LocalID != "" {
 			meta += " · local " + result.LocalID
 		}
-		lines = append(lines, truncateANSI(line, width), m.styles.Muted.Render("  "+truncate(meta, max(8, width-2))))
+		lines = append(lines, textutil.TruncateANSI(line, width), m.styles.Muted.Render("  "+textutil.Truncate(meta, max(8, width-2))))
 	}
 	footerPairs := []string{"enter/esc", "close"}
 	if failed > 0 {
 		footerPairs = append([]string{"r", "retry failed"}, footerPairs...)
 	}
 	lines = append(lines, "", m.hints(width, footerPairs...))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) renderProjectImportDetails(width, height int) string {
@@ -326,11 +327,11 @@ func (m Model) renderProjectImportDetails(width, height int) string {
 		lines = append(lines, detailFieldLine("GitLab URL", entry.Remote.WebURL, width, m.styles.Muted))
 	}
 	if entry.Remote.Description != "" {
-		lines = append(lines, "", m.styles.Heading.Render("Description"), wrapPlain(entry.Remote.Description, max(10, width-2)))
+		lines = append(lines, "", m.styles.Heading.Render("Description"), textutil.Wrap(entry.Remote.Description, max(10, width-2)))
 	}
 	lines = m.appendImportDiffs(lines, entry.Diffs, entry.BlockedReason, width)
 	lines = append(lines, "", m.styles.Muted.Render("d or Esc closes details"))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) renderWorkItemImportDetails(width, height int) string {
@@ -373,7 +374,7 @@ func (m Model) renderWorkItemImportDetails(width, height int) string {
 	}
 	lines = m.appendImportDiffs(lines, entry.Diffs, entry.BlockedReason, width)
 	lines = append(lines, "", m.styles.Muted.Render("d or Esc closes details"))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) renderMilestoneImportDetails(width, height int) string {
@@ -403,9 +404,9 @@ func (m Model) renderMilestoneImportDetails(width, height int) string {
 		lines = append(lines, detailFieldLine("GitLab URL", entry.Remote.WebURL, width, m.styles.Muted))
 	}
 	if entry.Remote.Description != "" {
-		lines = append(lines, "", m.styles.Heading.Render("Description"), wrapPlain(entry.Remote.Description, max(10, width-2)))
+		lines = append(lines, "", m.styles.Heading.Render("Description"), textutil.Wrap(entry.Remote.Description, max(10, width-2)))
 	}
 	lines = m.appendImportDiffs(lines, entry.Diffs, entry.BlockedReason, width)
 	lines = append(lines, "", m.styles.Muted.Render("d or Esc closes details"))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }

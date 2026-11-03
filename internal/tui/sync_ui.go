@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type syncExecutionStatus string
@@ -472,7 +473,7 @@ func (m Model) renderSyncConfirmation(width, height int) string {
 		}
 	}
 	lines = append(lines, "", m.hints(width, "enter", "confirm", "esc", "cancel"))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) renderSyncSummary(width int) string {
@@ -503,7 +504,7 @@ func (m Model) renderSyncSummary(width int) string {
 	if m.busy {
 		text += " · syncing"
 	}
-	return m.styles.Muted.Render(truncate(text, width))
+	return m.styles.Muted.Render(textutil.Truncate(text, width))
 }
 
 func (m Model) syncSelectionMark(r row) string {

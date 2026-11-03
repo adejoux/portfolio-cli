@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/glamour/v2"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type MarkdownMode string
@@ -50,7 +51,7 @@ func (r *MarkdownRenderer) Render(id, source string, width int, theme string, mo
 		width = 10
 	}
 	if mode == MarkdownPlain || r == nil {
-		return wrapPlain(source, width)
+		return textutil.Wrap(source, width)
 	}
 
 	key := markdownCacheKey{
@@ -72,11 +73,11 @@ func (r *MarkdownRenderer) Render(id, source string, width int, theme string, mo
 		glamour.WithWordWrap(width),
 	)
 	if err != nil {
-		return wrapPlain(source, width)
+		return textutil.Wrap(source, width)
 	}
 	rendered, err := renderer.Render(source)
 	if err != nil {
-		return wrapPlain(source, width)
+		return textutil.Wrap(source, width)
 	}
 
 	// Glamour deliberately includes document margins/newlines. Trimming only

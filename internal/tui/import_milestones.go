@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
+	"github.com/adejoux/tuikit/textutil"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -211,7 +212,7 @@ func (m Model) renderMilestoneImport(width, height int) string {
 			entry := im.Items[im.Visible[pos]]
 			badge := m.importStateBadge(effectiveImportState(entry.ImportState, entry.Imported))
 			prefix := fmt.Sprintf("%%%d  ", entry.Remote.IID)
-			line := prefix + truncate(entry.Remote.Title, max(8, width-lipgloss.Width(prefix)-lipgloss.Width(badge)-3)) + "  " + badge
+			line := prefix + textutil.Truncate(entry.Remote.Title, max(8, width-lipgloss.Width(prefix)-lipgloss.Width(badge)-3)) + "  " + badge
 			meta := importSecondaryLine(strings.ToUpper(entry.Remote.State), entry.Remote.DueDate)
 			if entry.LocalID != "" {
 				meta = importSecondaryLine(meta, "local "+entry.LocalID)
@@ -225,7 +226,7 @@ func (m Model) renderMilestoneImport(width, height int) string {
 	}
 	footer := m.hints(width, "enter", "import/refresh", "n", "actionable", "f", "facets", "/", "search", "d", "details", "?", "help", "esc", "cancel")
 	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), footer)
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) listImportableMilestonesCmd() tea.Cmd {
