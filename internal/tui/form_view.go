@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 func (m Model) renderCreateForm(width, height int) string {
@@ -50,7 +51,7 @@ func (m Model) renderCreateForm(width, height int) string {
 		if i == f.Cursor {
 			line = m.renderSelectedLine(line, contentW)
 		} else {
-			line = "  " + truncateANSI(line, contentW-2)
+			line = "  " + textutil.TruncateANSI(line, contentW-2)
 		}
 		lines = append(lines, line)
 		if i == f.Cursor && field.Kind == createCompletion && len(field.Suggestions) > 0 {
@@ -83,7 +84,7 @@ func (m Model) renderCreateForm(width, height int) string {
 	if f.Editing && f.Kind == domain.KindEpic && strings.TrimSpace(f.Description) == "" {
 		lines = append(lines, m.styles.Muted.Render("Ctrl+Y synthesize description from linked issues and projects"))
 	}
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) renderFieldPicker(width, height int) string {
@@ -120,7 +121,7 @@ func (m Model) renderFieldPicker(width, height int) string {
 		if visibleIndex == ps.Cursor {
 			line = m.renderSelectedLine(line, contentW)
 		} else {
-			line = "  " + truncateANSI(line, contentW-2)
+			line = "  " + textutil.TruncateANSI(line, contentW-2)
 		}
 		lines = append(lines, line)
 	}
@@ -131,7 +132,7 @@ func (m Model) renderFieldPicker(width, height int) string {
 		m.styles.Muted.Render(fmt.Sprintf("%d / %d matches", len(ps.Filtered), len(field.Options))),
 		m.hints(width, "type", "filter", "↑/↓", "navigate", "enter", "select", "esc", "cancel"),
 	)
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) renderCreatedPrompt(width, height int) string {
@@ -156,5 +157,5 @@ func (m Model) renderCreatedPrompt(width, height int) string {
 		lines = append(lines, "Use your external editor if you want to refine the project YAML.")
 	}
 	lines = append(lines, "", m.hints(width, "e", "edit", "enter", "open/select", "esc", "close"))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }

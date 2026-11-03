@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 func sortedUniqueLabels(values []string) []string {
@@ -84,9 +85,9 @@ func (m Model) compactLabels(values []string, width int) string {
 	overflow := m.styles.Muted.Bold(true).Render("+" + strconv.Itoa(len(labels)-1))
 	available := max(1, width-lipgloss.Width(separator)-lipgloss.Width(overflow))
 	first := "#" + labels[0]
-	first = m.labelStyle(labels[0]).Render(truncate(first, available))
+	first = m.labelStyle(labels[0]).Render(textutil.Truncate(first, available))
 	if len(labels) == 1 {
-		return truncateANSI(first, width)
+		return textutil.TruncateANSI(first, width)
 	}
-	return truncateANSI(first+separator+overflow, width)
+	return textutil.TruncateANSI(first+separator+overflow, width)
 }

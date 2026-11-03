@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/fuzzy"
 )
 
 func TestIssueFormUsesPickersForLargeCollections(t *testing.T) {
@@ -30,13 +31,13 @@ func TestIssueFormUsesPickersForLargeCollections(t *testing.T) {
 }
 
 func TestFuzzyContainsSupportsSubsequence(t *testing.T) {
-	if !fuzzyContains("authentication platform epic", "auth") {
+	if !fuzzy.Contains("authentication platform epic", "auth") {
 		t.Fatal("expected direct match")
 	}
-	if !fuzzyContains("authentication platform epic", "atpf") {
+	if !fuzzy.Contains("authentication platform epic", "atpf") {
 		t.Fatal("expected subsequence match")
 	}
-	if fuzzyContains("authentication", "xyz") {
+	if fuzzy.Contains("authentication", "xyz") {
 		t.Fatal("unexpected fuzzy match")
 	}
 }

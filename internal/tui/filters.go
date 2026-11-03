@@ -10,6 +10,8 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
+	"github.com/adejoux/tuikit/fuzzy"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type FilterKey string
@@ -171,10 +173,10 @@ func cachedFilterPanelOptions(panel *filterPanel, load func() []filterOption) []
 	}
 	scored := make([]scoredOption, 0, len(panel.CachedOptions))
 	for _, option := range panel.CachedOptions {
-		score, matched := fuzzyScoreFields(query,
-			fuzzyField{Value: option.Label, Weight: 3},
-			fuzzyField{Value: option.Value, Weight: 2},
-			fuzzyField{Value: option.Alias, Weight: 1},
+		score, matched := fuzzy.ScoreFields(query,
+			fuzzy.Field{Value: option.Label, Weight: 3},
+			fuzzy.Field{Value: option.Value, Weight: 2},
+			fuzzy.Field{Value: option.Alias, Weight: 1},
 		)
 		if matched {
 			scored = append(scored, scoredOption{option: option, score: score})
@@ -450,27 +452,27 @@ func rowMatchesQuery(r row, query string) bool {
 }
 
 func rowSearchScore(r row, query string) (int, bool) {
-	fields := []fuzzyField{
-		fuzzyField{Value: r.Title, Weight: 3},
-		fuzzyField{Value: r.ID, Weight: 2},
-		fuzzyField{Value: r.RemoteRef, Weight: 2},
-		fuzzyField{Value: r.Project, Weight: 2},
-		fuzzyField{Value: r.Parent, Weight: 2},
-		fuzzyField{Value: r.Milestone, Weight: 2},
-		fuzzyField{Value: r.Status, Weight: 1},
-		fuzzyField{Value: r.State, Weight: 1},
-		fuzzyField{Value: r.Description, Weight: 1},
+	fields := []fuzzy.Field{
+		fuzzy.Field{Value: r.Title, Weight: 3},
+		fuzzy.Field{Value: r.ID, Weight: 2},
+		fuzzy.Field{Value: r.RemoteRef, Weight: 2},
+		fuzzy.Field{Value: r.Project, Weight: 2},
+		fuzzy.Field{Value: r.Parent, Weight: 2},
+		fuzzy.Field{Value: r.Milestone, Weight: 2},
+		fuzzy.Field{Value: r.Status, Weight: 1},
+		fuzzy.Field{Value: r.State, Weight: 1},
+		fuzzy.Field{Value: r.Description, Weight: 1},
 	}
 	for _, value := range r.Labels {
-		fields = append(fields, fuzzyField{Value: value, Weight: 2})
+		fields = append(fields, fuzzy.Field{Value: value, Weight: 2})
 	}
 	for _, value := range r.Assignees {
-		fields = append(fields, fuzzyField{Value: value, Weight: 2})
+		fields = append(fields, fuzzy.Field{Value: value, Weight: 2})
 	}
 	for _, value := range r.Fields {
-		fields = append(fields, fuzzyField{Value: value, Weight: 1})
+		fields = append(fields, fuzzy.Field{Value: value, Weight: 1})
 	}
-	return fuzzyScoreFields(query, fields...)
+	return fuzzy.ScoreFields(query, fields...)
 }
 
 func (m Model) filterRows(rows []row, filters FilterSet, query string) []row {
@@ -785,23 +787,23 @@ func (m Model) renderFilterPanel(width, height int) string {
 		}
 		facets = append(facets, label)
 	}
-	lines = append(lines, truncateANSI(strings.Join(facets, " "), width), "")
+	lines = append(lines, textutil.TruncateANSI(strings.Join(facets, " "), width), "")
 	search := "Search values: /"
 	if panel.Query != "" {
 		search = "Search values: " + panel.Query
 	}
 	if panel.Searching {
 		search += "_"
-		lines = append(lines, m.styles.Search.Render(truncate(search, width)))
+		lines = append(lines, m.styles.Search.Render(textutil.Truncate(search, width)))
 	} else {
-		lines = append(lines, m.styles.Muted.Render(truncate(search, width)))
+		lines = append(lines, m.styles.Muted.Render(textutil.Truncate(search, width)))
 	}
 	if supportsFilterMode(definition.Key) {
 		mode := strings.ToUpper(string(filterMode(panel.Modes, definition.Key)))
 		lines = append(lines, m.styles.Muted.Render("Match selected labels: ")+m.styles.ActiveTab.Render(mode)+m.styles.Muted.Render("  [o] change"), "")
 	}
 	if summary := m.filterSummaryWithModes(panel.Draft, panel.Modes); summary != "" {
-		lines = append(lines, m.styles.Muted.Render("Active: "+truncate(summary, max(10, width-8))), "")
+		lines = append(lines, m.styles.Muted.Render("Active: "+textutil.Truncate(summary, max(10, width-8))), "")
 	}
 
 	listHeight := max(1, height-len(lines)-3)
@@ -824,16 +826,16 @@ func (m Model) renderFilterPanel(width, height int) string {
 				mark = "[✓]"
 			}
 			labelWidth := max(8, width-12)
-			label := truncate(option.Label, labelWidth)
+			label := textutil.Truncate(option.Label, labelWidth)
 			if definition.Key == FilterLabel {
-				label = truncateANSI(m.renderLabel(option.Label), labelWidth)
+				label = textutil.TruncateANSI(m.renderLabel(option.Label), labelWidth)
 			} else if option.Alias != "" {
 				aliasWidth := min(lipgloss.Width(option.Alias), max(3, labelWidth/2))
 				nameWidth := max(1, labelWidth-aliasWidth-3)
-				alias := m.styles.Muted.Render(truncate(option.Alias, aliasWidth))
-				label = padToWidth(truncate(option.Label, nameWidth), nameWidth) + m.styles.Muted.Render(" · ") + alias
+				alias := m.styles.Muted.Render(textutil.Truncate(option.Alias, aliasWidth))
+				label = textutil.PadRight(textutil.Truncate(option.Label, nameWidth), nameWidth) + m.styles.Muted.Render(" · ") + alias
 			}
-			line := mark + " " + padToWidth(label, labelWidth) + fmt.Sprintf(" %d", option.Count)
+			line := mark + " " + textutil.PadRight(label, labelWidth) + fmt.Sprintf(" %d", option.Count)
 			if i == panel.Option {
 				line = m.renderSelectedLine(line, max(10, width-2))
 			}
@@ -846,7 +848,7 @@ func (m Model) renderFilterPanel(width, height int) string {
 	}
 	footerPairs = append(footerPairs, "enter", "apply", "x/c", "clear", "esc", "cancel")
 	lines = append(lines, "", m.hints(width, footerPairs...))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) handleFilterKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

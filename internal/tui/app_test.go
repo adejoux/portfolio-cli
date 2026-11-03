@@ -5,6 +5,7 @@ import (
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/diff"
 )
 
 func TestPortfolioRowsKeepEpicHierarchy(t *testing.T) {
@@ -46,13 +47,13 @@ func TestResolveSelectedStoresPerItemDecision(t *testing.T) {
 }
 
 func TestUnifiedLineDiffShowsAddAndRemove(t *testing.T) {
-	lines := unifiedLineDiff("one\ntwo\nthree", "one\nchanged\nthree")
+	lines := diff.Lines("one\ntwo\nthree", "one\nchanged\nthree", 3)
 	var add, remove bool
 	for _, line := range lines {
-		if line.Kind == diffAdd && line.Text == "changed" {
+		if line.Kind == diff.Add && line.Text == "changed" {
 			add = true
 		}
-		if line.Kind == diffRemove && line.Text == "two" {
+		if line.Kind == diff.Remove && line.Text == "two" {
 			remove = true
 		}
 	}

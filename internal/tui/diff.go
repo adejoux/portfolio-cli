@@ -4,23 +4,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/adejoux/tuikit/diff"
+	"github.com/adejoux/tuikit/textutil"
+
 	"charm.land/lipgloss/v2"
 
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
-
-type diffLineKind int
-
-const (
-	diffContext diffLineKind = iota
-	diffRemove
-	diffAdd
-)
-
-type diffLine struct {
-	Kind diffLineKind
-	Text string
-}
 
 func (m Model) renderDiffView(r row, width, height int) string {
 	choice := ""
@@ -55,16 +45,8 @@ func (m Model) renderDiffView(r row, width, height int) string {
 
 	if description != nil {
 		lines = append(lines, "", m.styles.Heading.Render("Description diff"))
-		for _, dl := range unifiedLineDiff(description.Local, description.Remote) {
-			text := truncate(dl.Text, max(8, width-2))
-			switch dl.Kind {
-			case diffRemove:
-				lines = append(lines, m.styles.DiffRemove.Render("- "+text))
-			case diffAdd:
-				lines = append(lines, m.styles.DiffAdd.Render("+ "+text))
-			default:
-				lines = append(lines, m.styles.DiffContext.Render("  "+text))
-			}
+		if rendered := diff.Render(m.styles.Styles, diff.Lines(description.Local, description.Remote, 3), width); rendered != "" {
+			lines = append(lines, rendered)
 		}
 	}
 
@@ -77,7 +59,7 @@ func (m Model) renderDiffView(r row, width, height int) string {
 	} else {
 		lines = append(lines, "", m.hints(width, "a", "apply this item", "esc", "back"))
 	}
-	return cropLinesFrom(strings.Join(lines, "\n"), m.detailOffset, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), m.detailOffset, height)
 }
 
 func (m Model) renderFieldDiff(d portfoliosync.FieldDiff, width int) string {
@@ -92,89 +74,9 @@ func (m Model) renderFieldDiff(d portfoliosync.FieldDiff, width int) string {
 	}
 	if width >= 72 {
 		colW := max(18, (width-5)/2)
-		left := m.styles.DiffBox.Width(colW).Render(m.styles.Muted.Render("LOCAL") + "\n" + wrapPlain(local, colW-2))
-		right := m.styles.DiffBox.Width(colW).Render(m.styles.Muted.Render("GITLAB") + "\n" + wrapPlain(remote, colW-2))
+		left := m.styles.DiffBox.Width(colW).Render(m.styles.Muted.Render("LOCAL") + "\n" + textutil.Wrap(local, colW-2))
+		right := m.styles.DiffBox.Width(colW).Render(m.styles.Muted.Render("GITLAB") + "\n" + textutil.Wrap(remote, colW-2))
 		return field + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
 	}
-	return fmt.Sprintf("%s\n%s %s\n%s %s", field, m.styles.DiffRemove.Render("- local:"), wrapPlain(local, max(10, width-10)), m.styles.DiffAdd.Render("+ gitlab:"), wrapPlain(remote, max(10, width-11)))
-}
-
-func unifiedLineDiff(local, remote string) []diffLine {
-	a := splitDiffLines(local)
-	b := splitDiffLines(remote)
-	n, m := len(a), len(b)
-	dp := make([][]int, n+1)
-	for i := range dp {
-		dp[i] = make([]int, m+1)
-	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-
-	out := make([]diffLine, 0, n+m)
-	for i, j := 0, 0; i < n || j < m; {
-		switch {
-		case i < n && j < m && a[i] == b[j]:
-			out = append(out, diffLine{Kind: diffContext, Text: a[i]})
-			i++
-			j++
-		case j >= m || (i < n && dp[i+1][j] >= dp[i][j+1]):
-			out = append(out, diffLine{Kind: diffRemove, Text: a[i]})
-			i++
-		default:
-			out = append(out, diffLine{Kind: diffAdd, Text: b[j]})
-			j++
-		}
-	}
-	return trimUnchangedDiffContext(out, 3)
-}
-
-func splitDiffLines(s string) []string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, "\n")
-}
-
-func trimUnchangedDiffContext(lines []diffLine, context int) []diffLine {
-	if len(lines) == 0 {
-		return lines
-	}
-	changed := make([]bool, len(lines))
-	for i, line := range lines {
-		if line.Kind == diffContext {
-			continue
-		}
-		start := max(0, i-context)
-		end := min(len(lines), i+context+1)
-		for j := start; j < end; j++ {
-			changed[j] = true
-		}
-	}
-	var out []diffLine
-	gap := false
-	for i, line := range lines {
-		if !changed[i] {
-			gap = len(out) > 0
-			continue
-		}
-		if gap {
-			out = append(out, diffLine{Kind: diffContext, Text: "…"})
-			gap = false
-		}
-		out = append(out, line)
-	}
-	if len(out) == 0 {
-		return lines
-	}
-	return out
+	return fmt.Sprintf("%s\n%s %s\n%s %s", field, m.styles.DiffRemove.Render("- local:"), textutil.Wrap(local, max(10, width-10)), m.styles.DiffAdd.Render("+ gitlab:"), textutil.Wrap(remote, max(10, width-11)))
 }

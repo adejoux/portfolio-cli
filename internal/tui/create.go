@@ -15,6 +15,7 @@ import (
 	portfolioimport "github.com/adejoux/portfolio-cli/internal/importer"
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 	"github.com/adejoux/portfolio-cli/internal/service"
+	"github.com/adejoux/tuikit/editor"
 )
 
 type createForm struct {
@@ -725,7 +726,7 @@ func (m Model) handleCreatedKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = "Created item has no local file"
 			return m, nil
 		}
-		return m, editorCmd(path)
+		return m, editor.Open(path, 0)
 	case "enter":
 		m.justCreated = nil
 		return m, nil

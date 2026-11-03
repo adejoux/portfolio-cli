@@ -14,6 +14,7 @@ import (
 	"github.com/adejoux/portfolio-cli/internal/markdown"
 	gitlabremote "github.com/adejoux/portfolio-cli/internal/remote/gitlab"
 	"github.com/adejoux/portfolio-cli/internal/service"
+	"github.com/adejoux/tuikit/textutil"
 )
 
 type projectImportEntry struct {
@@ -268,7 +269,7 @@ func (m Model) renderProjectImport(width, height int) string {
 				line += "  " + entry.Remote.Name
 			}
 			badge := m.importStateBadge(effectiveImportState(entry.ImportState, entry.Imported))
-			line = truncateANSI(line, max(10, width-lipgloss.Width(badge)-3)) + "  " + badge
+			line = textutil.TruncateANSI(line, max(10, width-lipgloss.Width(badge)-3)) + "  " + badge
 			meta := importSecondaryLine(importDate(entry.Remote.LastActivityAt))
 			if entry.LocalID != "" {
 				meta = importSecondaryLine(meta, "local "+entry.LocalID)
@@ -282,7 +283,7 @@ func (m Model) renderProjectImport(width, height int) string {
 	}
 	footer := m.hints(width, "enter", "import/refresh", "n", "actionable", "f", "facets", "/", "search", "d", "details", "?", "help", "esc", "cancel")
 	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), -1, "", width), footer)
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) importCachedProjectCmd(entry projectImportEntry) tea.Cmd {

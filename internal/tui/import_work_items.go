@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
+	"github.com/adejoux/tuikit/textutil"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -609,7 +610,7 @@ func (m Model) renderWorkItemImport(width, height int) string {
 			}
 			badge := m.importStateBadge(effectiveImportState(item.ImportState, item.Imported))
 			prefix := fmt.Sprintf("%s %-7s ", selection, ref)
-			line := prefix + truncate(item.Title, max(8, width-lipgloss.Width(prefix)-lipgloss.Width(badge)-3)) + "  " + badge
+			line := prefix + textutil.Truncate(item.Title, max(8, width-lipgloss.Width(prefix)-lipgloss.Width(badge)-3)) + "  " + badge
 			project := item.ProjectPath
 			if project == "" {
 				project = item.Project
@@ -653,8 +654,8 @@ func (m Model) renderWorkItemImport(width, height int) string {
 		footerPairs = append([]string{"m", "load more"}, footerPairs...)
 	}
 	footer := m.hints(width, footerPairs...)
-	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), im.selectedCount(), pageState, width), truncateANSI(footer, width))
-	return cropLinesFrom(strings.Join(lines, "\n"), 0, height)
+	lines = append(lines, "", m.renderImportSummary(len(im.Items), len(im.Visible), im.selectedCount(), pageState, width), textutil.TruncateANSI(footer, width))
+	return textutil.CropLines(strings.Join(lines, "\n"), 0, height)
 }
 
 func (m Model) listRecentWorkItemsCmd(kind domain.Kind) tea.Cmd {

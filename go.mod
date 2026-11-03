@@ -9,6 +9,7 @@ require (
 	charm.land/bubbletea/v2 v2.0.8
 	charm.land/glamour/v2 v2.0.1
 	charm.land/lipgloss/v2 v2.0.6
+	github.com/adejoux/tuikit v0.2.0
 	github.com/charmbracelet/x/ansi v0.11.8
 	github.com/spf13/cobra v1.9.1
 	gopkg.in/yaml.v3 v3.0.1

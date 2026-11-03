@@ -16,6 +16,8 @@ import (
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 	"github.com/adejoux/portfolio-cli/internal/template"
 	"github.com/adejoux/portfolio-cli/internal/tuilog"
+	"github.com/adejoux/tuikit/editor"
+	"github.com/adejoux/tuikit/help"
 )
 
 type Page int
@@ -48,7 +50,7 @@ type viewState struct {
 }
 
 type Model struct {
-	shortcutHelp *shortcutHelp
+	shortcutHelp *help.Dialog
 	cfg          config.Config
 	configPath   string
 	remote       string
@@ -759,9 +761,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.loadCmd()
 	case deleteResultMsg:
 		return m.handleDeleteResult(msg)
-	case editorFinishedMsg:
-		if msg.err != nil {
-			m.err = msg.err
+	case editor.FinishedMsg:
+		if msg.Err != nil {
+			m.err = msg.Err
 			m.status = "Editor failed"
 			return m, nil
 		}
