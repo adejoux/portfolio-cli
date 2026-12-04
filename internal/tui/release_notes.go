@@ -10,6 +10,7 @@ import (
 
 	"github.com/adejoux/portfolio-cli/internal/domain"
 	"github.com/adejoux/portfolio-cli/internal/releasenotes"
+	"github.com/adejoux/tuikit/editor"
 	"github.com/adejoux/tuikit/textutil"
 )
 
@@ -26,6 +27,9 @@ type releaseNotesDialog struct {
 	ConfirmReplace bool
 	Warnings       []string
 	Done           string
+	// Viewing is the audience whose notes are shown, or empty.
+	Viewing releasenotes.Audience
+	Scroll  int
 }
 
 type releaseNotesResultMsg struct {
@@ -83,6 +87,9 @@ func (d *releaseNotesDialog) anyExists() bool {
 func (m Model) handleReleaseNotesKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	d := m.releaseNotes
 	key := msg.String()
+	if d.Viewing != "" {
+		return m.handleReleaseNotesViewerKey(key)
+	}
 	if d.Running != "" {
 		if key == "esc" || key == "q" {
 			m.releaseNotes = nil
@@ -112,6 +119,20 @@ func (m Model) handleReleaseNotesKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		d.Running = "Writing the release notes… this can take a minute"
 		m.err = nil
 		return m, m.writeReleaseNotesCmd(d.Milestone, force)
+	case "i", "c", "enter":
+		audience := releasenotes.AudienceInternal
+		if key == "c" || (key == "enter" && !d.Exists[audience]) {
+			audience = releasenotes.AudienceCustomers
+		}
+		if !d.Exists[audience] {
+			m.err = fmt.Errorf("the %s notes are not written yet: press g", audience)
+			return m, nil
+		}
+		d.Viewing, d.Scroll = audience, 0
+		m.err = nil
+		return m, nil
+	case "e":
+		return m.editReleaseNotes(d, d.firstExisting())
 	case "p":
 		if !d.Exists[releasenotes.AudienceCustomers] {
 			m.err = fmt.Errorf("write the customer notes before publishing them")
@@ -158,7 +179,7 @@ func (m Model) handleReleaseNotesResult(msg releaseNotesResultMsg) (tea.Model, t
 		d.Running = ""
 		d.Warnings = msg.outcome.Warnings
 		if msg.err == nil {
-			d.Done = "Written. Review and edit the files, then press p to publish the customer notes."
+			d.Done = "Written. Review them with i or c, edit with e, then press p to publish the customer notes."
 		}
 		d.refreshFiles(m)
 	}
@@ -184,6 +205,9 @@ func (m Model) handleReleaseNotesPublished(msg releaseNotesPublishedMsg) (tea.Mo
 
 func (m Model) renderReleaseNotesDialog(screenWidth, screenHeight int) string {
 	d := m.releaseNotes
+	if d.Viewing != "" {
+		return m.renderReleaseNotesViewer(screenWidth, screenHeight)
+	}
 	frame := m.styles.Dialog
 	dialogWidth := min(min(max(44, screenWidth-8), 90), screenWidth)
 	inner := max(24, dialogWidth-frame.GetHorizontalFrameSize())
@@ -226,6 +250,15 @@ func (m Model) renderReleaseNotesDialog(screenWidth, screenHeight int) string {
 	} else {
 		lines = append(lines, option("g", "Generate", "internal and customer notes with the LLM"))
 	}
+	if d.Exists[releasenotes.AudienceInternal] {
+		lines = append(lines, option("i", "View internal", "read the internal notes"))
+	}
+	if d.Exists[releasenotes.AudienceCustomers] {
+		lines = append(lines, option("c", "View customers", "read the customer notes"))
+	}
+	if d.anyExists() {
+		lines = append(lines, option("e", "Edit", "open the notes in your editor"))
+	}
 	if d.Exists[releasenotes.AudienceCustomers] {
 		lines = append(lines, option("p", "Publish", "customer notes into the milestone description"))
 	}
@@ -234,4 +267,147 @@ func (m Model) renderReleaseNotesDialog(screenWidth, screenHeight int) string {
 		lines[i] = textutil.TruncateANSI(line, inner)
 	}
 	return frame.Width(dialogWidth).Render(textutil.CropLines(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+}
+
+func (d *releaseNotesDialog) firstExisting() releasenotes.Audience {
+	for _, audience := range releasenotes.Audiences {
+		if d.Exists[audience] {
+			return audience
+		}
+	}
+	return ""
+}
+
+// handleReleaseNotesViewerKey scrolls the notes, switches audience with tab,
+// opens them in the external editor with e and goes back with esc.
+func (m Model) handleReleaseNotesViewerKey(key string) (tea.Model, tea.Cmd) {
+	d := m.releaseNotes
+	page := max(1, m.height-8)
+	switch key {
+	case "esc", "q", "backspace":
+		d.Viewing, d.Scroll = "", 0
+	case "j", "down":
+		d.Scroll++
+	case "k", "up":
+		d.Scroll--
+	case "ctrl+d", "pgdown", "space", " ":
+		d.Scroll += page / 2
+	case "ctrl+u", "pgup":
+		d.Scroll -= page / 2
+	case "home", "g":
+		d.Scroll = 0
+	case "end", "G", "shift+g":
+		d.Scroll = 1 << 20
+	case "tab", "i", "c":
+		next := releasenotes.AudienceInternal
+		switch {
+		case key == "c" || (key == "tab" && d.Viewing == releasenotes.AudienceInternal):
+			next = releasenotes.AudienceCustomers
+		}
+		if d.Exists[next] {
+			d.Viewing, d.Scroll = next, 0
+		}
+	case "e":
+		return m.editReleaseNotes(d, d.Viewing)
+	}
+	d.Scroll = max(0, d.Scroll)
+	return m, nil
+}
+
+// editReleaseNotes opens an audience's notes in the external editor; the
+// dialog reads the files again when the editor returns.
+func (m Model) editReleaseNotes(d *releaseNotesDialog, audience releasenotes.Audience) (tea.Model, tea.Cmd) {
+	if audience == "" || !d.Exists[audience] {
+		m.err = fmt.Errorf("no release notes to edit yet: press g")
+		return m, nil
+	}
+	m.status = "Editing " + string(audience) + " release notes"
+	return m, editor.Open(d.Paths[audience], 0)
+}
+
+// renderReleaseNotesViewer shows the saved notes of one audience, rendered
+// like work item descriptions.
+func (m Model) renderReleaseNotesViewer(screenWidth, screenHeight int) string {
+	d := m.releaseNotes
+	frame := m.styles.Dialog
+	dialogWidth := min(max(44, screenWidth-4), screenWidth)
+	inner := max(24, dialogWidth-frame.GetHorizontalFrameSize())
+	height := max(3, screenHeight-2-frame.GetVerticalFrameSize())
+
+	tabs := make([]string, 0, len(releasenotes.Audiences))
+	for _, audience := range releasenotes.Audiences {
+		label := string(audience)
+		switch {
+		case audience == d.Viewing:
+			label = m.styles.HelpAction.Render("[" + label + "]")
+		case !d.Exists[audience]:
+			label = m.styles.Muted.Render(label + " (not written)")
+		default:
+			label = m.styles.Muted.Render(label)
+		}
+		tabs = append(tabs, label)
+	}
+	header := []string{m.dialogTitle("Release notes · "+d.Milestone.Title, inner), strings.Join(tabs, "  "), ""}
+	footer := []string{"", m.hints(inner, "j/k", "scroll", "tab", "switch", "e", "edit", "esc", "back")}
+
+	var body string
+	raw, err := os.ReadFile(d.Paths[d.Viewing])
+	switch {
+	case err != nil:
+		body = m.styles.Conflict.Render(err.Error())
+	default:
+		body = m.markdownRenderer.Render("release-notes:"+string(d.Viewing), stripGenerationComment(string(raw)), max(20, inner-2), m.theme.Name, m.markdownMode)
+	}
+	bodyLines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	visible := max(1, height-len(header)-len(footer))
+	d.Scroll = min(d.Scroll, max(0, len(bodyLines)-visible))
+	end := min(len(bodyLines), d.Scroll+visible)
+	shown := append([]string{}, bodyLines[d.Scroll:end]...)
+	for len(shown) < visible {
+		shown = append(shown, "")
+	}
+	if len(bodyLines) > visible {
+		footer[0] = m.styles.Muted.Render(fmt.Sprintf("lines %d-%d of %d", d.Scroll+1, end, len(bodyLines)))
+	}
+	lines := append(append(header, shown...), footer...)
+	for i, line := range lines {
+		lines[i] = textutil.TruncateANSI(line, inner)
+	}
+	return frame.Width(dialogWidth).Render(strings.Join(lines, "\n"))
+}
+
+// stripGenerationComment hides the generation comment, which only matters
+// in the file.
+func stripGenerationComment(content string) string {
+	trimmed := strings.TrimLeft(content, " \t\r\n")
+	if strings.HasPrefix(trimmed, "<!--") {
+		if end := strings.Index(trimmed, "-->"); end >= 0 {
+			return strings.TrimLeft(trimmed[end+3:], "\r\n")
+		}
+	}
+	return content
+}
+
+// releaseNotesDetailLines tells, in the milestone details, which release
+// notes are written.
+func (m Model) releaseNotesDetailLines(id string, width int) []string {
+	milestone := m.findMilestone(id)
+	if milestone == nil {
+		return nil
+	}
+	var states []string
+	written := false
+	for _, audience := range releasenotes.Audiences {
+		if _, err := os.Stat(releasenotes.Path(m.cfg, milestone, audience)); err == nil {
+			written = true
+			states = append(states, string(audience)+" ✓")
+		} else {
+			states = append(states, m.styles.Muted.Render(string(audience)+" –"))
+		}
+	}
+	hint := "write"
+	if written {
+		hint = "view, edit, publish"
+	}
+	return []string{"", m.styles.Heading.Render("Release notes"), strings.Join(states, "  "), m.hints(width, "R", hint)}
 }

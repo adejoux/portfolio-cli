@@ -673,8 +673,11 @@ portfolio milestone release-notes q1 --no-remote            # local files only, 
 portfolio milestone release-notes q1 --publish              # customer notes -> milestone description
 ```
 
-In the TUI, `R` on the Milestones page opens the same actions: `g` writes the
-notes (`G` replaces existing files), `p` publishes the customer notes.
+In the TUI, the details of a milestone show which notes are written, and `R`
+on the Milestones page opens the same actions: `g` writes the notes (`G`
+replaces existing files), `i` and `c` show the internal and customer notes
+(`tab` switches, `j`/`k` scroll), `e` opens them in your editor and `p`
+publishes the customer notes.
 
 The notes are saved as Markdown, outside the milestones folder:
 

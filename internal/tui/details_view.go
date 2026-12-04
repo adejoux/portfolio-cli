@@ -145,6 +145,9 @@ func (m Model) renderDetails(width, height int) string {
 			lines = append(lines, m.styles.Muted.Render("Changed: ")+strings.Join(r.Fields, ", "))
 		}
 	}
+	if r.Kind == domain.KindMilestone && !r.Synthetic {
+		lines = append(lines, m.releaseNotesDetailLines(r.ID, width)...)
+	}
 	if r.Path != "" {
 		path := r.Path
 		if abs, err := filepath.Abs(path); err == nil {
