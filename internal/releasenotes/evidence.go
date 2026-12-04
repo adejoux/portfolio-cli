@@ -68,9 +68,12 @@ type EvidenceItem struct {
 	Epic        string      `json:"epic,omitempty"`
 	Labels      []string    `json:"labels,omitempty"`
 	Description string      `json:"description,omitempty"`
-	Reference   string      `json:"-"`
-	URL         string      `json:"-"`
-	ProjectID   string      `json:"-"`
+	// MergeRequests are the merged merge requests that close the item.
+	MergeRequests []EvidenceMergeRequest `json:"mergeRequests,omitempty"`
+	Reference     string                 `json:"-"`
+	URL           string                 `json:"-"`
+	ProjectID     string                 `json:"-"`
+	RemoteID      string                 `json:"-"`
 }
 
 // Collect gathers the work items that use milestone. Closed items are
@@ -97,7 +100,6 @@ func Collect(cfg config.ReleaseNotes, remote string, milestone *domain.Milestone
 			projectNames[project.ID] = firstNonEmpty(project.Name, project.ID)
 		}
 	}
-	used := map[string]bool{}
 	for _, item := range items {
 		if item == nil || !usesMilestone(item.Milestone, milestone) {
 			continue
@@ -115,26 +117,37 @@ func Collect(cfg config.ReleaseNotes, remote string, milestone *domain.Milestone
 			entry.Epic = parent.Title
 		}
 		if ref, ok := item.Remotes[remote]; ok {
-			entry.Reference, entry.URL = ref.Reference, ref.URL
+			entry.Reference, entry.URL, entry.RemoteID = ref.Reference, ref.URL, strings.TrimSpace(ref.ID)
 			if entry.Reference != "" && item.Kind == domain.KindIssue && entry.Project != "" {
 				entry.Reference = entry.Project + " " + entry.Reference
 			}
 		}
 		if entry.State == "closed" {
 			evidence.Delivered = append(evidence.Delivered, entry)
-			used[entry.Section] = true
 		} else {
 			evidence.NotDelivered = append(evidence.NotDelivered, entry)
 		}
 	}
 	sortItems(evidence.Delivered)
 	sortItems(evidence.NotDelivered)
+	evidence.Sections = usedSections(cfg, evidence.Delivered)
+	return evidence
+}
+
+// usedSections are the configured sections, in order, that delivered items
+// fall in.
+func usedSections(cfg config.ReleaseNotes, delivered []EvidenceItem) []string {
+	used := map[string]bool{}
+	for _, item := range delivered {
+		used[item.Section] = true
+	}
+	var out []string
 	for _, title := range sectionOrder(cfg) {
 		if used[title] {
-			evidence.Sections = append(evidence.Sections, title)
+			out = append(out, title)
 		}
 	}
-	return evidence
+	return out
 }
 
 // Lookup indexes the evidence items by ID.

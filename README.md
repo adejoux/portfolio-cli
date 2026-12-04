@@ -661,14 +661,20 @@ portfolio epic create --title "Observability" --milestone 2026-q3
 
 `milestone release-notes` asks the configured LLM to write the release notes of
 a milestone, once for the internal team and once for customers, from the
-epics and issues that use the milestone:
+epics and issues that use the milestone and the GitLab merge requests behind
+them:
 
 ```bash
 portfolio milestone release-notes q1                        # both audiences
 portfolio milestone release-notes q1 --audience customers
 portfolio milestone release-notes q1 --stdout               # print, do not save
 portfolio milestone release-notes q1 --evidence             # collected data as JSON, no LLM call
+portfolio milestone release-notes q1 --no-remote            # local files only, no GitLab
+portfolio milestone release-notes q1 --publish              # customer notes -> milestone description
 ```
+
+In the TUI, `R` on the Milestones page opens the same actions: `g` writes the
+notes (`G` replaces existing files), `p` publishes the customer notes.
 
 The notes are saved as Markdown, outside the milestones folder:
 
@@ -685,6 +691,13 @@ How the notes are built:
 - **Collected in code.** Closed items are delivered; open ones are not. Each
   item is filed under a section from its labels, and descriptions are clipped
   to `max_description_chars`.
+- **Merge requests from GitLab.** The merged merge requests that close each
+  work item (GitLab's development widget) are attached to it, so the LLM sees
+  what was actually implemented. Merged merge requests assigned to the group
+  milestone that close none of its work items are delivered items of their
+  own. Open or unmerged merge requests are ignored. If GitLab cannot be read,
+  the notes are written from local files and a warning says so;
+  `--no-remote` or `include_merge_requests: false` skips GitLab.
 - **Written by the LLM.** It returns a summary and, per section, short
   entries that cite the IDs of the delivered items they describe. Item text
   is reference data, never instructions. The global AGENTS.md and the
@@ -695,8 +708,9 @@ How the notes are built:
   item that no entry mentions is reported as a warning. References and links
   come from the portfolio, never from the LLM.
 
-The internal notes cite every entry's GitLab references (linked when the URL
-is known, the local ID otherwise) and list what was not delivered. The
+The internal notes cite every entry's GitLab references and merge requests
+(linked when the URL is known, the local ID otherwise) and list what was not
+delivered. The
 customer notes cite nothing, leave internal changes out and, unless turned
 off, end with a short "coming next" paragraph on the undelivered items.
 
@@ -710,10 +724,32 @@ release_notes:
     - {label: "type::enhancement", title: Improvements}
     - {label: "type::bug", title: Fixes}
   other_section: Other changes
+  include_merge_requests: true
   max_description_chars: 600
   customers_coming_next: true
   max_output_tokens: 4000      # raises llm.max_output_tokens for release notes
 ```
+
+### Publishing the customer notes
+
+Once reviewed and edited, `--publish` (or `p` in the TUI) copies
+`customers.md` into the milestone description between two markers:
+
+```markdown
+<!-- release-notes:start -->
+...
+<!-- release-notes:end -->
+```
+
+Only that block is replaced on the next publish; the rest of the description
+is kept. The generation comment and the title are left out, since the
+milestone shows its own title. The next `sync apply` pushes the description to
+the GitLab milestone like any other edit. No LLM call is made.
+
+The web API offers `GET /api/v1/milestones/{id}/release-notes` (saved files),
+`POST /api/v1/milestones/{id}/release-notes` (`{"audience", "force",
+"noRemote", "dryRun", "remote"}`; 409 when files exist without `force`) and
+`POST /api/v1/milestones/{id}/release-notes/publish`.
 
 ## Debug GitLab GraphQL
 

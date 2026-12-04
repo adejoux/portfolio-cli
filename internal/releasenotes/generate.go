@@ -159,6 +159,8 @@ func systemPrompt(audience Audience, comingNext, hasContext bool) string {
 		`, "comingNext": string}. ` +
 		"Write in the requested language. evidence.delivered lists the closed work items of the milestone; only they were delivered. " +
 		"Use the section titles of evidence.sections, in that order, and put each item under its own section. " +
+		"A work item's mergeRequests are the merged merge requests that implemented it: use them to understand what changed, and cite the work item, not them. " +
+		"A delivered item of kind merge_request is a merged change without a work item; cite its id like any other. " +
 		"Each item is one Markdown sentence or two about what changed and why it matters; it may cover several closely related work items. " +
 		"refs lists the id of every delivered work item an item is about, and nothing else. " +
 		"Do not write references, IDs, links, labels or people in text or summary: they are added from refs. " +

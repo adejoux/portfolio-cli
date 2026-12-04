@@ -68,6 +68,15 @@ type Generator interface {
 	Generate(context.Context, GenerateRequest) (string, error)
 }
 
+// AsGenerator returns client as a Generator, or nil when client is nil, so
+// that an unavailable client is never stored as a typed nil.
+func AsGenerator(client *Client) Generator {
+	if client == nil {
+		return nil
+	}
+	return client
+}
+
 type Client struct {
 	endpoint        string
 	model           string

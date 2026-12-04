@@ -88,6 +88,9 @@ type ReleaseNotes struct {
 	// OtherSection.
 	Sections     []ReleaseNoteSection `yaml:"sections"`
 	OtherSection string               `yaml:"other_section"`
+	// IncludeMergeRequests reads from GitLab the merged merge requests that
+	// close the milestone's work items or are assigned to the milestone.
+	IncludeMergeRequests *bool `yaml:"include_merge_requests"`
 	// MaxDescriptionChars clips each work item description sent to the LLM.
 	MaxDescriptionChars int `yaml:"max_description_chars"`
 	// CustomersComingNext adds a short "coming next" paragraph to the
