@@ -62,6 +62,8 @@ type Model struct {
 	itemService   *service.Service
 	authoring     *authoring.Service
 	llmStatus     llm.Status
+	// llm writes release notes; nil when llmStatus is unavailable.
+	llm llm.Generator
 
 	epics          []*domain.WorkItem
 	issues         []*domain.WorkItem
@@ -101,6 +103,7 @@ type Model struct {
 	syncExecution         map[string]syncExecutionState
 	syncConfirm           *syncBatchRequest
 	deleteDialog          *deleteDialog
+	releaseNotes          *releaseNotesDialog
 	syncReplanAfterLoad   bool
 	syncAppliedAfterLoad  []string
 	syncResultStatus      string
@@ -187,6 +190,7 @@ func Run(opts Options) error {
 		itemService:           service.New(items, projects, template.New(cfg), markdown.NewMilestoneRepository(cfg)),
 		authoring:             authoring.New(cfg, llmClient),
 		llmStatus:             llmStatus,
+		llm:                   llm.AsGenerator(llmClient),
 		page:                  PagePortfolio,
 		expanded:              map[string]bool{},
 		resolutions:           map[string]portfoliosync.ConflictPolicy{},
@@ -761,6 +765,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.loadCmd()
 	case deleteResultMsg:
 		return m.handleDeleteResult(msg)
+	case releaseNotesResultMsg:
+		return m.handleReleaseNotesResult(msg)
+	case releaseNotesPublishedMsg:
+		return m.handleReleaseNotesPublished(msg)
 	case editor.FinishedMsg:
 		if msg.Err != nil {
 			m.err = msg.Err

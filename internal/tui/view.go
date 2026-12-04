@@ -65,6 +65,9 @@ func (m Model) render() string {
 	if m.deleteDialog != nil {
 		body = overlay(body, m.renderDeleteDialog(w, bodyH), w, bodyH)
 	}
+	if m.releaseNotes != nil {
+		body = overlay(body, m.renderReleaseNotesDialog(w, bodyH), w, bodyH)
+	}
 	if m.shortcutHelp != nil {
 		// The shortcut dialog floats over the current screen.
 		body = overlay(body, m.renderShortcutHelp(w, bodyH), w, bodyH)
@@ -162,6 +165,8 @@ func (m Model) renderFooter(width int) string {
 		if m.deleteDialog.Missing {
 			pairs = [][2]string{{"d", "delete"}, {"u", "unlink"}, {"o", "open web"}, {"esc", "cancel"}}
 		}
+	} else if m.releaseNotes != nil {
+		pairs = [][2]string{{"g/G", "generate"}, {"p", "publish"}, {"esc", "close"}}
 	} else if m.projectImport != nil {
 		pairs = [][2]string{{"j/k", "navigate"}, {"/", "search"}, {"enter", "import/refresh"}, {"r", "reload list"}, {"esc", "cancel"}}
 	} else if m.workItemImport != nil {

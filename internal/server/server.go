@@ -60,6 +60,8 @@ type Server struct {
 	userCache  *usercache.Store
 	authoring  *authoring.Service
 	llmStatus  llm.Status
+	// llm writes release notes; nil when llmStatus is unavailable.
+	llm llm.Generator
 
 	events     *eventBroker
 	operations *operationManager
@@ -127,6 +129,7 @@ func New(cfg config.Config, opts Options) (*Server, error) {
 		userCache:      usercache.NewStore(cfg.Storage.Root),
 		authoring:      authoring.New(cfg, llmClient),
 		llmStatus:      llmStatus,
+		llm:            llm.AsGenerator(llmClient),
 		events:         events,
 		operations:     newOperationManager(events),
 		watcher:        newPortfolioWatcher(cfg),
@@ -282,6 +285,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/milestones", s.handleCreateMilestone)
 	mux.HandleFunc("PATCH /api/v1/milestones/{id}", s.handlePatchMilestone)
 	mux.HandleFunc("DELETE /api/v1/milestones/{id}", s.handleDeleteMilestone)
+	mux.HandleFunc("GET /api/v1/milestones/{id}/release-notes", s.handleGetReleaseNotes)
+	mux.HandleFunc("POST /api/v1/milestones/{id}/release-notes", s.handleWriteReleaseNotes)
+	mux.HandleFunc("POST /api/v1/milestones/{id}/release-notes/publish", s.handlePublishReleaseNotes)
 
 	mux.HandleFunc("POST /api/v1/sync/plan", s.handleSyncPlan)
 	mux.HandleFunc("POST /api/v1/sync/apply", s.handleSyncApply)

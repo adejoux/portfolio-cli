@@ -17,6 +17,9 @@ const (
 	OpWorkItemsBatchSummary OperationName = "WorkItemsBatchSummary"
 	OpWorkItemsBatchDetails OperationName = "WorkItemsBatchDetails"
 	OpWorkItemsBatchMembers OperationName = "WorkItemsBatchMembers"
+	// OpWorkItemsBatchClosingMRs reads the merge requests that close work
+	// items, for release notes.
+	OpWorkItemsBatchClosingMRs OperationName = "WorkItemsBatchClosingMergeRequests"
 )
 
 // SchemaRequirement is also consumed by Doctor. Runtime and diagnostics
@@ -177,6 +180,18 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 				{Type: "Query", Field: "workItem", Arguments: []string{"id"}},
 			},
 		},
+		OpWorkItemsBatchClosingMRs: {
+			Name: OpWorkItemsBatchClosingMRs, ReadOnly: true,
+			Document: `query WorkItemsBatchClosingMergeRequests($id0: WorkItemID!) {
+			  w0: workItem(id: $id0) { ` + workItemClosingMergeRequestsFields + ` }
+			}`,
+			Requirements: []SchemaRequirement{
+				// Doctor does not introspect widget types; an instance without
+				// the development widget answers with an error, which release
+				// notes report as a warning.
+				{Type: "Query", Field: "workItem", Arguments: []string{"id"}},
+			},
+		},
 		OpRecentGroupWorkItems: {
 			Name: OpRecentGroupWorkItems, ReadOnly: true,
 			Document: `query RecentGroupWorkItems($groupPath: ID!, $types: [IssueType!], $first: Int!, $after: String) {
@@ -221,7 +236,7 @@ func GraphQLOperationRegistry() []GraphQLOperation {
 	order := []OperationName{
 		OpWorkItemTypes, OpWorkItem, OpWorkItemByIID, OpWorkItemChildren,
 		OpCreateWorkItem, OpUpdateWorkItem, OpAllowedStatuses, OpRecentGroupWorkItems, OpUpdatedGroupWorkItems,
-		OpStatusInputSchema, OpWorkItemsBatchSummary, OpWorkItemsBatchDetails, OpWorkItemsBatchMembers,
+		OpStatusInputSchema, OpWorkItemsBatchSummary, OpWorkItemsBatchDetails, OpWorkItemsBatchMembers, OpWorkItemsBatchClosingMRs,
 	}
 	out := make([]GraphQLOperation, 0, len(order))
 	for _, name := range order {

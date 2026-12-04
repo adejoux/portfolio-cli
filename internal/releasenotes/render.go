@@ -83,6 +83,13 @@ func renderRefs(ids []string, items map[string]EvidenceItem) string {
 		if ref := renderRef(item); ref != "" {
 			parts = append(parts, ref)
 		}
+		for _, mr := range item.MergeRequests {
+			if mr.Reference == "" || seen[mr.Reference] {
+				continue
+			}
+			seen[mr.Reference] = true
+			parts = append(parts, linked(mr.Reference, mr.URL))
+		}
 	}
 	return strings.Join(parts, ", ")
 }
@@ -90,9 +97,12 @@ func renderRefs(ids []string, items map[string]EvidenceItem) string {
 // renderRef is the GitLab reference of an item, linked when its URL is
 // known, or its local ID when it was never synchronized.
 func renderRef(item EvidenceItem) string {
-	label := firstNonEmpty(item.Reference, item.ID)
-	if item.URL != "" {
-		return "[" + label + "](" + item.URL + ")"
+	return linked(firstNonEmpty(item.Reference, item.ID), item.URL)
+}
+
+func linked(label, url string) string {
+	if url != "" {
+		return "[" + label + "](" + url + ")"
 	}
 	return label
 }

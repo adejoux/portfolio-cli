@@ -112,6 +112,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.deleteDialog != nil {
 		return m.handleDeleteDialogKey(msg)
 	}
+	if m.releaseNotes != nil {
+		return m.handleReleaseNotesKey(msg)
+	}
 	if m.projectImport != nil {
 		return m.handleProjectImportKey(msg)
 	}
@@ -324,6 +327,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.syncExecution = map[string]syncExecutionState{}
 			m.status = "Building full sync verification…"
 			return m, m.beginFullSyncPlan()
+		}
+		if m.page == PageMilestones {
+			return m.openReleaseNotesDialog()
 		}
 		m.status = "Reloading local files"
 		return m, m.loadCmd()

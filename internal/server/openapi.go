@@ -72,6 +72,13 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 			"/api/v1/milestones/{id}/view": map[string]any{
 				"get": map[string]any{"summary": "Milestone detail with linked epics and issues"},
 			},
+			"/api/v1/milestones/{id}/release-notes": map[string]any{
+				"get":  map[string]any{"summary": "Saved internal and customer release notes of a milestone"},
+				"post": map[string]any{"summary": "Write a milestone's release notes with the LLM (409 when files exist without force)"},
+			},
+			"/api/v1/milestones/{id}/release-notes/publish": map[string]any{
+				"post": map[string]any{"summary": "Copy the saved customer release notes into the milestone description"},
+			},
 			"/api/v1/search": map[string]any{
 				"get": map[string]any{"summary": "Search the local FTS index"},
 			},
