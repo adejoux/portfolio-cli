@@ -72,14 +72,41 @@ type Authoring struct {
 	AgentsContext AgentsContext `yaml:"agents_context"`
 }
 
+// ReleaseNoteSection files the work items carrying Label (case-insensitive)
+// under Title. A label ending in "::" matches every scoped label with that
+// prefix, for example "type::".
+type ReleaseNoteSection struct {
+	Label string `yaml:"label"`
+	Title string `yaml:"title"`
+}
+
+// ReleaseNotes configures "milestone release-notes".
+type ReleaseNotes struct {
+	// Language the notes are written in, for example "en" or "fr".
+	Language string `yaml:"language"`
+	// Sections are tried in order; an item matching none goes under
+	// OtherSection.
+	Sections     []ReleaseNoteSection `yaml:"sections"`
+	OtherSection string               `yaml:"other_section"`
+	// MaxDescriptionChars clips each work item description sent to the LLM.
+	MaxDescriptionChars int `yaml:"max_description_chars"`
+	// CustomersComingNext adds a short "coming next" paragraph to the
+	// customer notes, written from the items that were not delivered.
+	CustomersComingNext *bool `yaml:"customers_coming_next"`
+	// MaxOutputTokens raises llm.max_output_tokens for release notes, which
+	// are longer than a work item draft.
+	MaxOutputTokens int `yaml:"max_output_tokens"`
+}
+
 type Config struct {
 	Version int `yaml:"version"`
 	Storage struct {
-		Root          string `yaml:"root"`
-		IssuesDir     string `yaml:"issues_dir"`
-		EpicsDir      string `yaml:"epics_dir"`
-		ProjectsDir   string `yaml:"projects_dir"`
-		MilestonesDir string `yaml:"milestones_dir"`
+		Root            string `yaml:"root"`
+		IssuesDir       string `yaml:"issues_dir"`
+		EpicsDir        string `yaml:"epics_dir"`
+		ProjectsDir     string `yaml:"projects_dir"`
+		MilestonesDir   string `yaml:"milestones_dir"`
+		ReleaseNotesDir string `yaml:"release_notes_dir"`
 	} `yaml:"storage"`
 	Templates struct {
 		IssuesDir    string `yaml:"issues_dir"`
@@ -87,9 +114,10 @@ type Config struct {
 		IssueDefault string `yaml:"issue_default"`
 		EpicDefault  string `yaml:"epic_default"`
 	} `yaml:"templates"`
-	Remotes   map[string]Remote `yaml:"remotes"`
-	LLM       *LLM              `yaml:"llm,omitempty"`
-	Authoring Authoring         `yaml:"authoring,omitempty"`
+	Remotes      map[string]Remote `yaml:"remotes"`
+	LLM          *LLM              `yaml:"llm,omitempty"`
+	Authoring    Authoring         `yaml:"authoring,omitempty"`
+	ReleaseNotes ReleaseNotes      `yaml:"release_notes,omitempty"`
 }
 
 func Default() Config {
@@ -100,6 +128,7 @@ func Default() Config {
 	c.Storage.EpicsDir = "portfolio/epics"
 	c.Storage.ProjectsDir = "portfolio/projects"
 	c.Storage.MilestonesDir = "portfolio/milestones"
+	c.Storage.ReleaseNotesDir = "portfolio/release-notes"
 	c.Templates.IssuesDir = "templates/issues"
 	c.Templates.EpicsDir = "templates/epics"
 	c.Templates.IssueDefault = "feature"
@@ -112,6 +141,15 @@ func Default() Config {
 	c.Authoring.AgentsContext.Cache = true
 	c.Authoring.AgentsContext.MaxFileBytes = 32 * 1024
 	c.Authoring.AgentsContext.MaxTotalBytes = 48 * 1024
+	c.ReleaseNotes.Language = "en"
+	c.ReleaseNotes.Sections = []ReleaseNoteSection{
+		{Label: "type::feature", Title: "New features"},
+		{Label: "type::enhancement", Title: "Improvements"},
+		{Label: "type::bug", Title: "Fixes"},
+	}
+	c.ReleaseNotes.OtherSection = "Other changes"
+	c.ReleaseNotes.MaxDescriptionChars = 600
+	c.ReleaseNotes.MaxOutputTokens = 4000
 	return c
 }
 

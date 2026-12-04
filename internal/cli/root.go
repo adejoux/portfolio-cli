@@ -1873,7 +1873,7 @@ remotes:
 
 func newMilestoneCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "milestone", Short: "Manage global portfolio milestones"}
-	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd(), newMilestoneRefreshCmd())
+	cmd.AddCommand(newMilestoneCreateCmd(), newMilestoneListCmd(), newMilestoneShowCmd(), newMilestoneEditCmd(), newMilestoneRenameCmd(), newMilestoneStateCmd("close"), newMilestoneStateCmd("reopen"), newMilestoneDeleteCmd(), newMilestoneRefreshCmd(), newMilestoneReleaseNotesCmd())
 	return cmd
 }
 

@@ -59,6 +59,9 @@ func emitProgress(ctx context.Context, p Progress) {
 type GenerateRequest struct {
 	System string
 	User   string
+	// MinOutputTokens raises the configured max_output_tokens for a request
+	// that needs a longer answer; it never lowers it.
+	MinOutputTokens int
 }
 
 type Generator interface {
@@ -167,7 +170,8 @@ func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string, e
 	started := time.Now()
 	emitProgress(ctx, Progress{Stage: "connecting"})
 	defer func() { _ = started }()
-	payload := chatRequest{Model: c.model, Messages: []Message{{Role: "system", Content: input.System}, {Role: "user", Content: input.User}}, MaxCompletionTokens: c.maxOutputTokens, Stream: c.streaming}
+	limit := max(c.maxOutputTokens, input.MinOutputTokens)
+	payload := chatRequest{Model: c.model, Messages: []Message{{Role: "system", Content: input.System}, {Role: "user", Content: input.User}}, MaxCompletionTokens: limit, Stream: c.streaming}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -177,9 +181,9 @@ func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string, e
 		var content string
 		var retry bool
 		if payload.Stream {
-			content, retry, err = c.doStream(ctx, body)
+			content, retry, err = c.doStream(ctx, body, limit)
 		} else {
-			content, retry, err = c.do(ctx, body)
+			content, retry, err = c.do(ctx, body, limit)
 		}
 		if err == nil {
 			emitProgress(ctx, Progress{Stage: "complete", Text: content, Bytes: len(content), Elapsed: time.Since(started)})
@@ -200,7 +204,7 @@ func (c *Client) Generate(ctx context.Context, input GenerateRequest) (string, e
 	return "", last
 }
 
-func (c *Client) doStream(ctx context.Context, body []byte) (string, bool, error) {
+func (c *Client) doStream(ctx context.Context, body []byte, limit int) (string, bool, error) {
 	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.endpoint, bytes.NewReader(body))
@@ -287,7 +291,7 @@ func (c *Client) doStream(ctx context.Context, body []byte) (string, bool, error
 			}
 			if choice.FinishReason != nil {
 				if *choice.FinishReason == "length" {
-					return fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)", c.maxOutputTokens)
+					return fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)", limit)
 				}
 				if *choice.FinishReason == "content_filter" {
 					return errors.New("LLM output blocked: finish_reason=content_filter")
@@ -344,7 +348,7 @@ func (c *Client) doStream(ctx context.Context, body []byte) (string, bool, error
 	return cleanOutput, false, nil
 }
 
-func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
+func (c *Client) do(ctx context.Context, body []byte, limit int) (string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", false, err
@@ -375,7 +379,7 @@ func (c *Client) do(ctx context.Context, body []byte) (string, bool, error) {
 	if len(decoded.Choices) > 0 && decoded.Choices[0].FinishReason != nil {
 		reason := *decoded.Choices[0].FinishReason
 		if reason == "length" {
-			return "", false, fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)", c.maxOutputTokens)
+			return "", false, fmt.Errorf("LLM output truncated: finish_reason=length (max_completion_tokens=%d)", limit)
 		}
 		if reason == "content_filter" {
 			return "", false, errors.New("LLM output blocked: finish_reason=content_filter")
