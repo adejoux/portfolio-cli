@@ -657,6 +657,64 @@ portfolio epic create --title "Observability" --milestone 2026-q3
 
 `portfolio sync apply` creates/updates group milestones first, then epics and issues, and assigns the GitLab milestone through the Work Item milestone widget. A project using a global milestone must be under the configured `group_path`, matching GitLab group-milestone visibility rules.
 
+## Milestone release notes
+
+`milestone release-notes` asks the configured LLM to write the release notes of
+a milestone, once for the internal team and once for customers, from the
+epics and issues that use the milestone:
+
+```bash
+portfolio milestone release-notes q1                        # both audiences
+portfolio milestone release-notes q1 --audience customers
+portfolio milestone release-notes q1 --stdout               # print, do not save
+portfolio milestone release-notes q1 --evidence             # collected data as JSON, no LLM call
+```
+
+The notes are saved as Markdown, outside the milestones folder:
+
+```text
+portfolio/release-notes/q1/internal.md
+portfolio/release-notes/q1/customers.md
+```
+
+Edit them freely: an existing file is never replaced without `--force`, and
+the command refuses before calling the LLM.
+
+How the notes are built:
+
+- **Collected in code.** Closed items are delivered; open ones are not. Each
+  item is filed under a section from its labels, and descriptions are clipped
+  to `max_description_chars`.
+- **Written by the LLM.** It returns a summary and, per section, short
+  entries that cite the IDs of the delivered items they describe. Item text
+  is reference data, never instructions. The global AGENTS.md and the
+  AGENTS.md of each project involved are sent for vocabulary
+  (`--no-agents-context` turns this off).
+- **Checked and rendered in code.** A citation of an unknown or undelivered
+  item is dropped, an entry left without one is dropped, and every delivered
+  item that no entry mentions is reported as a warning. References and links
+  come from the portfolio, never from the LLM.
+
+The internal notes cite every entry's GitLab references (linked when the URL
+is known, the local ID otherwise) and list what was not delivered. The
+customer notes cite nothing, leave internal changes out and, unless turned
+off, end with a short "coming next" paragraph on the undelivered items.
+
+```yaml
+storage:
+  release_notes_dir: portfolio/release-notes   # default
+release_notes:
+  language: en                 # en and fr headings are built in
+  sections:                    # tried in order; "type::" matches every type:: label
+    - {label: "type::feature", title: New features}
+    - {label: "type::enhancement", title: Improvements}
+    - {label: "type::bug", title: Fixes}
+  other_section: Other changes
+  max_description_chars: 600
+  customers_coming_next: true
+  max_output_tokens: 4000      # raises llm.max_output_tokens for release notes
+```
+
 ## Debug GitLab GraphQL
 
 To inspect the exact GraphQL operations sent by synchronization without exposing the GitLab token:
