@@ -31,13 +31,31 @@ func TestRemotePlanUsesIncrementalFeedBetweenFullVerifications(t *testing.T) {
 		RemoteScanAt:     now.Add(-time.Hour),
 		RemoteFullScanAt: now.Add(-time.Hour),
 	}
-	if remoteFullVerificationDue(snapshot, now, false) {
+	day := 24 * time.Hour
+	if remoteFullVerificationDue(snapshot, now, false, day) {
 		t.Fatal("recent full verification should keep the next plan incremental")
 	}
-	if !remoteFullVerificationDue(snapshot, now.Add(24*time.Hour), false) {
+	if !remoteFullVerificationDue(snapshot, now.Add(day), false, day) {
 		t.Fatal("a daily safety verification should become due")
 	}
-	if !remoteFullVerificationDue(snapshot, now, true) {
+	if !remoteFullVerificationDue(snapshot, now, true, day) {
 		t.Fatal("explicit full verification must override the interval")
+	}
+}
+
+func TestRemoteFullVerificationFollowsConfiguredInterval(t *testing.T) {
+	now := time.Date(2026, time.December, 4, 8, 0, 0, 0, time.UTC)
+	snapshot := Snapshot{
+		RemoteScanAt:     now.Add(-time.Hour),
+		RemoteFullScanAt: now.Add(-2 * time.Hour),
+	}
+	if !remoteFullVerificationDue(snapshot, now, false, time.Hour) {
+		t.Fatal("a one-hour interval should make a two-hour-old full scan due")
+	}
+	if remoteFullVerificationDue(snapshot, now, false, 3*time.Hour) {
+		t.Fatal("a three-hour interval should keep a two-hour-old full scan valid")
+	}
+	if !remoteFullVerificationDue(snapshot, now, false, 0) {
+		t.Fatal("a zero interval should verify on every plan")
 	}
 }

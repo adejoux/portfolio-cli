@@ -238,10 +238,7 @@ func remoteSummaryMayHaveChanged(previous SnapshotItem, summary gitlabremote.Wor
 	return RemoteUpdatedAfter(summary.UpdatedAt, previous.RemoteUpdatedAt)
 }
 
-const (
-	remoteScanOverlap        = 2 * time.Minute
-	fullVerificationInterval = 24 * time.Hour
-)
+const remoteScanOverlap = 2 * time.Minute
 
 type RemotePlanOptions struct {
 	Full bool
@@ -289,8 +286,13 @@ func (o RemotePlanOptions) now() time.Time {
 	return time.Now().UTC()
 }
 
-func remoteFullVerificationDue(snapshot Snapshot, now time.Time, forced bool) bool {
-	return forced || snapshot.RemoteScanAt.IsZero() || snapshot.RemoteFullScanAt.IsZero() || now.Sub(snapshot.RemoteFullScanAt) >= fullVerificationInterval
+// remoteFullVerificationDue reports whether a plan must read a summary of
+// every linked item: on the first scan, when asked, or once interval has
+// passed since the last full scan. The incremental feed cannot see items
+// deleted in GitLab or moved out of the group, so the periodic full scan
+// bounds how long such a change can go unnoticed.
+func remoteFullVerificationDue(snapshot Snapshot, now time.Time, forced bool, interval time.Duration) bool {
+	return forced || snapshot.RemoteScanAt.IsZero() || snapshot.RemoteFullScanAt.IsZero() || now.Sub(snapshot.RemoteFullScanAt) >= interval
 }
 
 // remoteScan is what a cheap scan learned about linked GitLab work items.
@@ -359,7 +361,7 @@ func RemotePlan(ctx context.Context, cfg config.Config, remoteName string, items
 // RemotePlanWithOptions builds an incremental plan by default. A cheap
 // updatedAt-ordered group feed discovers remote candidates since the last
 // successful scan; full summary verification is reserved for the first run,
-// an explicit request, or the periodic safety interval.
+// an explicit request, or the remote's full_verification_interval.
 func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName string, items []*domain.WorkItem, store *Store, debug bool, debugOut io.Writer, opts RemotePlanOptions) (Plan, error) {
 	opts.report(ProgressEvent{Phase: ProgressPrepare, Total: len(items), Message: "Comparing local files with the last sync"})
 	localPlan, err := NewPlanner(store).Plan(remoteName, items)
@@ -369,6 +371,10 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 	remoteCfg, ok := cfg.Remotes[remoteName]
 	if !ok {
 		return Plan{}, fmt.Errorf("remote %q is not configured", remoteName)
+	}
+	interval, err := remoteCfg.FullVerificationEvery()
+	if err != nil {
+		return Plan{}, fmt.Errorf("remote %q: %w", remoteName, err)
 	}
 	client, err := gitlabremote.New(remoteCfg)
 	if err != nil {
@@ -386,7 +392,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 	}
 	index := NewPortfolioIndex(items, milestones, nil, remoteName)
 	scanStartedAt := opts.now()
-	fullVerification := remoteFullVerificationDue(snapshot, scanStartedAt, opts.Full)
+	fullVerification := remoteFullVerificationDue(snapshot, scanStartedAt, opts.Full, interval)
 	localPlan.FullVerification = fullVerification
 	localPlan.ScanStartedAt = scanStartedAt
 
