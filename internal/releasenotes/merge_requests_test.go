@@ -40,6 +40,7 @@ func TestAddMergeRequests(t *testing.T) {
 	cfg, milestone, items, projects := fixture()
 	items[1].Remotes["gl"] = domain.RemoteRef{ID: "gid://gitlab/WorkItem/1", Reference: "#12"}
 	items[3].Remotes = map[string]domain.RemoteRef{"gl": {ID: "gid://gitlab/WorkItem/3", Reference: "#14"}}
+	projects = append(projects, &domain.Project{ID: "web", Name: "Web App", GitLab: domain.ProjectGitLab{Path: "acme/web"}})
 	e := Collect(cfg, "gl", milestone, items, projects)
 	source := &fakeMergeRequests{
 		closing: map[string][]gitlabremote.MergeRequest{
@@ -64,7 +65,7 @@ func TestAddMergeRequests(t *testing.T) {
 		t.Fatalf("an undelivered item keeps its merged work: %+v", mrs)
 	}
 	orphan, ok := lookup["mr:acme/web!7"]
-	if !ok || orphan.Kind != mergeRequestKind || orphan.Section != "Fixes" || orphan.Reference != "acme/web!7" {
+	if !ok || orphan.Kind != mergeRequestKind || orphan.Section != "Fixes" || orphan.Reference != "acme/web!7" || orphan.Project != "Web App" {
 		t.Fatalf("orphan=%+v ok=%v", orphan, ok)
 	}
 	if _, ok := lookup["mr:acme/web!8"]; ok {
@@ -146,7 +147,7 @@ func TestRunSavesBothAudiencesAndPublishes(t *testing.T) {
 		t.Fatalf("requests=%d paths=%v milestone id=%q progress=%v", len(gen.requests), outcome.Paths, source.gotID, progress)
 	}
 	internal, _ := os.ReadFile(outcome.Paths[AudienceInternal])
-	if !strings.Contains(string(internal), "acme/api!42") || !strings.Contains(string(internal), "- Audit (iss_2)") {
+	if !strings.Contains(string(internal), "acme/api!42") || !strings.Contains(string(internal), "- **api** · Audit (iss_2)") {
 		t.Fatalf("internal=%s", internal)
 	}
 

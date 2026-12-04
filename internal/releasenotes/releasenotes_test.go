@@ -56,7 +56,7 @@ func TestCollectSortsDeliveredAndNotDelivered(t *testing.T) {
 	lookup := e.Lookup()
 	sso := lookup["iss_1"]
 	if sso.Section != "New features" || sso.Epic != "Authentication" || sso.Project != "Platform API" ||
-		sso.Reference != "Platform API #12" || sso.URL == "" || len([]rune(sso.Description)) != 601 {
+		sso.Reference != "#12" || sso.URL == "" || len([]rune(sso.Description)) != 601 {
 		t.Fatalf("sso=%+v", sso)
 	}
 	if lookup["iss_2"].Section != "Fixes" || lookup["iss_5"].Section != "Other changes" {
@@ -111,8 +111,8 @@ func TestRenderInternalAndCustomers(t *testing.T) {
 	internal := Render(draft, e, AudienceInternal, "en", now)
 	for _, want := range []string{
 		"for milestone mil_1 (internal)", "# Q1 · Release notes", "_2026-01-05 → 2026-03-27_",
-		"- SSO. ([Platform API #12](https://gitlab.example/acme/api/-/issues/12), Platform API #13)",
-		"## Not delivered", "- Audit log (iss_3)",
+		"- **Platform API** · SSO. ([#12](https://gitlab.example/acme/api/-/issues/12), #13)",
+		"## Not delivered", "- **Platform API** · Audit log (iss_3)",
 	} {
 		if !strings.Contains(internal, want) {
 			t.Fatalf("internal notes miss %q:\n%s", want, internal)
@@ -123,7 +123,7 @@ func TestRenderInternalAndCustomers(t *testing.T) {
 	}
 
 	customers := Render(draft, e, AudienceCustomers, "fr-FR", now)
-	for _, want := range []string{"# Q1 · Notes de version", "- SSO.\n", "## Prochainement\n\nAn audit log."} {
+	for _, want := range []string{"# Q1 · Notes de version", "- **Platform API** · SSO.\n", "## Prochainement\n\nAn audit log."} {
 		if !strings.Contains(customers, want) {
 			t.Fatalf("customer notes miss %q:\n%s", want, customers)
 		}
@@ -178,7 +178,7 @@ func TestGenerateSendsAudienceEvidenceAndRenders(t *testing.T) {
 	if strings.Contains(req.User, "gitlab.example") {
 		t.Fatal("URLs are never sent to the LLM")
 	}
-	if !strings.Contains(result.Markdown, "- Fixed logout.") || strings.Contains(result.Markdown, "Later.") {
+	if !strings.Contains(result.Markdown, "- **Platform API** · Fixed logout.") || strings.Contains(result.Markdown, "Later.") {
 		t.Fatalf("markdown=%s", result.Markdown)
 	}
 
@@ -227,5 +227,31 @@ func TestParseAudience(t *testing.T) {
 	}
 	if _, err := ParseAudience("press"); err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+func TestRenderProjectLabels(t *testing.T) {
+	cfg, milestone, items, projects := fixture()
+	items = append(items, &domain.WorkItem{ID: "iss_6", Kind: domain.KindIssue, Title: "Web login page", State: "closed", Milestone: "q1", Project: "web",
+		Remotes: map[string]domain.RemoteRef{"gl": {Reference: "#3"}}})
+	projects = append(projects, &domain.Project{ID: "web", Name: "Web App"})
+	e := Collect(cfg, "gl", milestone, items, projects)
+	draft := Draft{Sections: []DraftSection{{Title: "New features", Items: []DraftItem{{Text: "SSO everywhere.", Refs: []string{"iss_1", "iss_6"}}}}}}
+	now := time.Now()
+
+	mixed := RenderWith(draft, e, AudienceInternal, RenderOptions{ShowProjects: true, Now: now})
+	if !strings.Contains(mixed, "- **Platform API, Web App** · SSO everywhere. ([Platform API #12](") || !strings.Contains(mixed, "Web App #3)") {
+		t.Fatalf("an entry over two projects names both and keeps full references:\n%s", mixed)
+	}
+	plain := RenderWith(draft, e, AudienceInternal, RenderOptions{ShowProjects: false, Now: now})
+	if strings.Contains(plain, "**") || !strings.Contains(plain, "- SSO everywhere. ([Platform API #12](") {
+		t.Fatalf("without labels, references name the project:\n%s", plain)
+	}
+
+	for value, want := range map[string][2]bool{"": {true, true}, "all": {true, true}, "internal": {true, false}, "none": {false, false}} {
+		cfg.ShowProjects = value
+		if got := [2]bool{showProjects(cfg, AudienceInternal), showProjects(cfg, AudienceCustomers)}; got != want {
+			t.Fatalf("show_projects=%q: got %v, want %v", value, got, want)
+		}
 	}
 }

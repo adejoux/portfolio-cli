@@ -79,13 +79,21 @@ func AddMergeRequests(ctx context.Context, source MergeRequestSource, cfg config
 				ID: "mr:" + mr.Reference(), Kind: mergeRequestKind, Title: mr.Title, State: "merged",
 				Section: sectionFor(cfg, mr.Labels), Labels: append([]string(nil), mr.Labels...),
 				Description: clip(mr.Description, cfg.MaxDescriptionChars),
-				Project:     mr.ProjectPath, Reference: mr.Reference(), URL: mr.WebURL,
+				Project:     evidence.projectName(mr.ProjectPath), Reference: mr.Reference(), URL: mr.WebURL,
 			})
 		}
 	}
 	sortItems(evidence.Delivered)
 	evidence.Sections = usedSections(cfg, evidence.Delivered)
 	return evidence, warnings
+}
+
+// projectName is the local name of the project at a GitLab path, or the path.
+func (e Evidence) projectName(path string) string {
+	if name := e.projectNames[strings.ToLower(strings.Trim(strings.TrimSpace(path), "/"))]; name != "" {
+		return name
+	}
+	return path
 }
 
 func evidenceMergeRequest(cfg config.ReleaseNotes, mr gitlabremote.MergeRequest) EvidenceMergeRequest {

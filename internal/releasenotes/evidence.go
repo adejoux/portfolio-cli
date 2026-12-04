@@ -45,6 +45,8 @@ type Evidence struct {
 	NotDelivered []EvidenceItem    `json:"notDelivered,omitempty"`
 	// Sections are the section titles, in order, that delivered items use.
 	Sections []string `json:"sections"`
+	// projectNames maps a GitLab project path to its local project name.
+	projectNames map[string]string
 }
 
 type EvidenceMilestone struct {
@@ -95,9 +97,14 @@ func Collect(cfg config.ReleaseNotes, remote string, milestone *domain.Milestone
 		}
 	}
 	projectNames := map[string]string{}
+	evidence.projectNames = map[string]string{}
 	for _, project := range projects {
 		if project != nil {
-			projectNames[project.ID] = firstNonEmpty(project.Name, project.ID)
+			name := firstNonEmpty(project.Name, project.ID)
+			projectNames[project.ID] = name
+			if path := strings.Trim(strings.TrimSpace(project.GitLab.Path), "/"); path != "" {
+				evidence.projectNames[strings.ToLower(path)] = name
+			}
 		}
 	}
 	for _, item := range items {
@@ -118,9 +125,6 @@ func Collect(cfg config.ReleaseNotes, remote string, milestone *domain.Milestone
 		}
 		if ref, ok := item.Remotes[remote]; ok {
 			entry.Reference, entry.URL, entry.RemoteID = ref.Reference, ref.URL, strings.TrimSpace(ref.ID)
-			if entry.Reference != "" && item.Kind == domain.KindIssue && entry.Project != "" {
-				entry.Reference = entry.Project + " " + entry.Reference
-			}
 		}
 		if entry.State == "closed" {
 			evidence.Delivered = append(evidence.Delivered, entry)

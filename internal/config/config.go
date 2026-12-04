@@ -96,6 +96,9 @@ type ReleaseNotes struct {
 	// CustomersComingNext adds a short "coming next" paragraph to the
 	// customer notes, written from the items that were not delivered.
 	CustomersComingNext *bool `yaml:"customers_coming_next"`
+	// ShowProjects labels each entry with the projects of the items it
+	// cites: "all" (default), "internal" (internal notes only) or "none".
+	ShowProjects string `yaml:"show_projects"`
 	// MaxOutputTokens raises llm.max_output_tokens for release notes, which
 	// are longer than a work item draft.
 	MaxOutputTokens int `yaml:"max_output_tokens"`
@@ -153,6 +156,7 @@ func Default() Config {
 	c.ReleaseNotes.OtherSection = "Other changes"
 	c.ReleaseNotes.MaxDescriptionChars = 600
 	c.ReleaseNotes.MaxOutputTokens = 4000
+	c.ReleaseNotes.ShowProjects = "all"
 	return c
 }
 

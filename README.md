@@ -708,6 +708,13 @@ How the notes are built:
   item that no entry mentions is reported as a warning. References and links
   come from the portfolio, never from the LLM.
 
+Every entry starts with the projects of the items it cites, for example
+`- **Platform API** · Sign in with your company account.`; the LLM is asked
+not to combine items of different projects in one entry. A merge request
+without a work item takes the name of the local project mapped to its GitLab
+path, or the path itself. `show_projects: internal` keeps the labels out of the
+customer notes, `none` removes them.
+
 The internal notes cite every entry's GitLab references and merge requests
 (linked when the URL is known, the local ID otherwise) and list what was not
 delivered. The
@@ -727,6 +734,7 @@ release_notes:
   include_merge_requests: true
   max_description_chars: 600
   customers_coming_next: true
+  show_projects: all           # all, internal or none
   max_output_tokens: 4000      # raises llm.max_output_tokens for release notes
 ```
 
