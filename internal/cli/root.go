@@ -42,7 +42,7 @@ func app() (*service.Service, *markdown.Repository, config.Config, error) {
 	}
 	repo := markdown.New(cfg)
 	projects := markdown.NewProjectRepository(cfg)
-	return service.New(repo, projects, template.New(cfg)), repo, cfg, nil
+	return service.New(repo, projects, template.New(cfg), markdown.NewMilestoneRepository(cfg)), repo, cfg, nil
 }
 func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "portfolio", Short: "Offline-first Markdown portfolio manager"}
@@ -2048,36 +2048,40 @@ func printApplyResult(w io.Writer, result portfoliosync.ApplyResult) {
 
 func newMilestoneDeleteCmd() *cobra.Command {
 	var force bool
-	cmd := &cobra.Command{Use: "delete <id|slug|title>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		repo, cfg, err := milestoneRepository()
-		if err != nil {
-			return err
-		}
-		m, err := repo.Find(args[0])
-		if err != nil {
-			return err
-		}
-		if !force {
-			items := markdown.New(cfg)
-			for _, k := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
-				xs, e := items.List(k)
-				if e != nil {
-					return e
-				}
-				for _, x := range xs {
-					if x.Milestone == m.ID || x.Milestone == m.Slug || strings.EqualFold(x.Milestone, m.Title) {
-						return fmt.Errorf("milestone %s is referenced by %s %s; use --force to delete", m.ID, x.Kind, x.ID)
-					}
-				}
+	cmd := &cobra.Command{
+		Use:   "delete <id|slug|title>",
+		Short: "Move a local milestone to the trash; GitLab is not changed",
+		Long: fmt.Sprintf("Move a local milestone file to %s and forget its sync state. The GitLab milestone, if any, is kept. "+
+			"A milestone used by work items is refused unless --force, which removes it from those items first.", service.TrashDir),
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, _, _, err := app()
+			if err != nil {
+				return err
 			}
-		}
-		_, err = repo.Delete(m.ID)
-		if err == nil {
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted milestone %s\n", m.Title)
-		}
-		return err
-	}}
-	cmd.Flags().BoolVar(&force, "force", false, "delete even when work items reference the milestone")
+			impact, err := svc.MilestoneDeletionImpact(args[0])
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if len(impact.Items) > 0 && !force {
+				for _, item := range impact.Items {
+					fmt.Fprintf(out, "  %s %s uses this milestone\n", item.Kind, item.ID)
+				}
+				return fmt.Errorf("milestone %s is used by %d work item(s); use --force to remove it from them and delete it", impact.Milestone.ID, len(impact.Items))
+			}
+			result, err := svc.DeleteMilestoneAndDetach(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Deleted milestone %s (%s); file moved to %s\n", result.Milestone.ID, result.Milestone.Title, result.TrashPath)
+			if n := len(result.Items); n > 0 {
+				fmt.Fprintf(out, "Removed the milestone from %d work item(s)\n", n)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "remove the milestone from the work items that use it, then delete it")
 	return cmd
 }
 

@@ -50,3 +50,30 @@ const FieldRemoteMissing = "remote missing"
 func (c Change) IsRemoteMissing() bool {
 	return c.Action == ActionBlocked && len(c.Fields) == 1 && c.Fields[0] == FieldRemoteMissing
 }
+
+// ForgetMilestone removes the synchronization state of remoteName for a local
+// milestone: its baseline and the collection of issues tracked under it. It
+// is used when the milestone is deleted locally.
+func (s *Store) ForgetMilestone(remoteName, localID string) error {
+	if s == nil {
+		return nil
+	}
+	snapshot, err := s.Load(remoteName)
+	if err != nil {
+		return err
+	}
+	changed := false
+	if _, ok := snapshot.Items[localID]; ok {
+		delete(snapshot.Items, localID)
+		changed = true
+	}
+	key := CollectionKey(CollectionMilestone, localID)
+	if _, ok := snapshot.Collections[key]; ok {
+		delete(snapshot.Collections, key)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return s.Save(snapshot)
+}

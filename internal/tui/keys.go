@@ -398,7 +398,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.status = "Select a blocked parent or milestone dependency first"
 			}
 		}
-		if m.page == PageIssues || m.page == PageEpics || m.page == PagePortfolio {
+		if m.page == PageIssues || m.page == PageEpics || m.page == PagePortfolio || m.page == PageMilestones {
 			return m.openDeleteDialog()
 		}
 	case "X", "shift+x":

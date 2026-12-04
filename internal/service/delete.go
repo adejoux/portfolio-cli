@@ -13,7 +13,7 @@ import (
 	portfoliosync "github.com/adejoux/portfolio-cli/internal/sync"
 )
 
-// TrashDir holds deleted work item files, one folder per deletion, below
+// TrashDir holds deleted work item and milestone files, one folder per deletion, below
 // the storage root. Restoring an item means moving its file back.
 const TrashDir = ".portfolio/trash"
 
@@ -129,7 +129,7 @@ func (s *Service) UnlinkWorkItem(kind domain.Kind, ref, remoteName string) (*dom
 
 func (s *Service) moveToTrash(path string, now time.Time) (string, error) {
 	if path == "" {
-		return "", errors.New("work item has no file")
+		return "", errors.New("no file to delete")
 	}
 	root := s.repo.Root()
 	relative, err := filepath.Rel(root, path)
@@ -149,4 +149,88 @@ func (s *Service) moveToTrash(path string, now time.Time) (string, error) {
 func refersTo(value string, item *domain.WorkItem) bool {
 	value = strings.TrimSpace(value)
 	return value != "" && (value == item.ID || value == item.Slug)
+}
+
+// MilestoneDeletionImpact is what deleting a milestone changes in work items.
+type MilestoneDeletionImpact struct {
+	Milestone *domain.Milestone
+	// Items lose their milestone: GitLab drops it on the next sync for the
+	// items that are linked.
+	Items []*domain.WorkItem
+}
+
+// MilestoneDeleteResult describes a completed milestone deletion.
+type MilestoneDeleteResult struct {
+	MilestoneDeletionImpact
+	TrashPath string
+}
+
+// MilestoneDeletionImpact previews DeleteMilestoneAndDetach without changing
+// anything.
+func (s *Service) MilestoneDeletionImpact(ref string) (MilestoneDeletionImpact, error) {
+	repo, err := s.milestoneRepository()
+	if err != nil {
+		return MilestoneDeletionImpact{}, err
+	}
+	milestone, err := repo.Find(ref)
+	if err != nil {
+		return MilestoneDeletionImpact{}, err
+	}
+	impact := MilestoneDeletionImpact{Milestone: milestone}
+	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
+		items, err := s.repo.List(kind)
+		if err != nil {
+			return MilestoneDeletionImpact{}, err
+		}
+		for _, item := range items {
+			if referencesMilestone(item.Milestone, milestone) {
+				impact.Items = append(impact.Items, item)
+			}
+		}
+	}
+	return impact, nil
+}
+
+// DeleteMilestoneAndDetach removes a milestone from the work items that use
+// it, moves its file to the trash and forgets its synchronization state.
+// Nothing is deleted in GitLab. It is the way to settle a milestone deleted
+// in GitLab without recreating it.
+func (s *Service) DeleteMilestoneAndDetach(ref string) (MilestoneDeleteResult, error) {
+	impact, err := s.MilestoneDeletionImpact(ref)
+	if err != nil {
+		return MilestoneDeleteResult{}, err
+	}
+	// Update the work items first: if one fails, the milestone still exists
+	// and the deletion can be retried.
+	now := time.Now().UTC()
+	for _, item := range impact.Items {
+		item.Milestone = ""
+		item.UpdatedAt = now
+		if err := s.repo.Save(item); err != nil {
+			return MilestoneDeleteResult{}, fmt.Errorf("update %s %s: %w", item.Kind, item.ID, err)
+		}
+	}
+	return s.deleteMilestone(impact)
+}
+
+func (s *Service) deleteMilestone(impact MilestoneDeletionImpact) (MilestoneDeleteResult, error) {
+	milestone := impact.Milestone
+	trashPath, err := s.moveToTrash(milestone.Path, time.Now().UTC())
+	if err != nil {
+		return MilestoneDeleteResult{}, err
+	}
+	store := portfoliosync.NewStore(s.repo.Root())
+	for remoteName := range milestone.Remotes {
+		if err := store.ForgetMilestone(remoteName, milestone.ID); err != nil {
+			return MilestoneDeleteResult{}, fmt.Errorf("forget sync state of %s: %w", milestone.ID, err)
+		}
+	}
+	return MilestoneDeleteResult{MilestoneDeletionImpact: impact, TrashPath: trashPath}, nil
+}
+
+// referencesMilestone matches a work item's milestone field the way sync
+// resolves it: by ID, slug or title.
+func referencesMilestone(value string, milestone *domain.Milestone) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && (value == milestone.ID || value == milestone.Slug || strings.EqualFold(value, milestone.Title))
 }

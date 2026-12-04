@@ -779,8 +779,20 @@ portfolio issue delete iss_1a2b --yes    # delete
 portfolio issue unlink iss_1a2b gitlab-main
 ```
 
-The web API offers `DELETE /api/v1/issues/{id}` and `DELETE /api/v1/epics/{id}`.
-To restore a deleted item, move its file back from `.portfolio/trash`.
+On the Milestones page, `D` deletes the selected milestone: the work items
+that use it lose their milestone, its file moves to `.portfolio/trash` and its
+sync baseline is forgotten, so the next sync neither recreates it in GitLab
+nor reports it. The GitLab milestone, if any, is kept. From the command line:
+
+```bash
+portfolio milestone delete q1            # refused while work items use it
+portfolio milestone delete q1 --force    # remove it from those items, then delete
+```
+
+The web API offers `DELETE /api/v1/issues/{id}`, `DELETE /api/v1/epics/{id}`
+and `DELETE /api/v1/milestones/{id}` (refused while work items use it).
+To restore a deleted item or milestone, move its file back from
+`.portfolio/trash`.
 
 The confirmation screen summarizes local-to-GitLab and GitLab-to-local operations. Unresolved conflicts and blocked items are explicitly skipped by the global action. Rows immediately display `SYNCING`, then `SYNCED` or `FAILED`, while the refreshed plan is computed. The TUI uses the same `internal/sync` engine as the CLI; it does not implement a separate synchronization path.
 
@@ -903,6 +915,8 @@ In the TUI:
 
 If a local group milestone still exists but was deleted from GitLab, a normal
 global `sync apply` recreates the group milestone before dependent work items.
+To accept the deletion instead, delete the milestone locally (`D` on the
+Milestones page, or `portfolio milestone delete <id> --force`).
 A per-item apply remains strictly isolated and reports the work item as blocked
 instead of implicitly recreating dependencies.
 

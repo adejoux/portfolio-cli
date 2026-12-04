@@ -13,11 +13,16 @@ import (
 	"github.com/adejoux/tuikit/textutil"
 )
 
-// deleteDialog confirms the deletion of local work items. Opened with X on
-// a Sync row whose GitLab item is missing, it also offers to unlink the item
-// instead; opened with D on Issues, Epics or Portfolio, it only deletes.
+// deleteDialog confirms the deletion of local work items or of a milestone.
+// Opened with X on a Sync row whose GitLab item is missing, it also offers to
+// unlink the item instead; opened with D on Issues, Epics, Portfolio or
+// Milestones, it only deletes.
 type deleteDialog struct {
 	Targets []*domain.WorkItem
+	// Milestone is set instead of Targets when a milestone is deleted;
+	// MilestoneItems are the work items that lose it.
+	Milestone      *domain.Milestone
+	MilestoneItems []*domain.WorkItem
 	// Missing is set when the targets' GitLab items are no longer returned.
 	Missing bool
 	// AllMissing are every missing item of the sync plan, offered with "a"
@@ -28,10 +33,11 @@ type deleteDialog struct {
 }
 
 type deleteResultMsg struct {
-	deleted  []string
-	unlinked []string
-	trash    string
-	err      error
+	deleted   []string
+	milestone string
+	unlinked  []string
+	trash     string
+	err       error
 }
 
 // remoteMissingRow reports whether a Sync row is blocked because its GitLab
@@ -101,11 +107,14 @@ func (m Model) openMissingItemDialog() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// openDeleteDialog handles D on Issues, Epics and Portfolio.
+// openDeleteDialog handles D on Issues, Epics, Portfolio and Milestones.
 func (m Model) openDeleteDialog() (tea.Model, tea.Cmd) {
 	r, ok := m.selected()
+	if ok && !r.Synthetic && r.Kind == domain.KindMilestone {
+		return m.openMilestoneDeleteDialog(r.ID)
+	}
 	if !ok || r.Synthetic || (r.Kind != domain.KindIssue && r.Kind != domain.KindEpic) {
-		m.status = "Select an issue or an epic to delete"
+		m.status = "Select an issue, an epic or a milestone to delete"
 		return m, nil
 	}
 	item := m.findWorkItem(r.ID)
@@ -116,6 +125,30 @@ func (m Model) openDeleteDialog() (tea.Model, tea.Cmd) {
 	m.deleteDialog = m.newDeleteDialog([]*domain.WorkItem{item}, false)
 	m.err = nil
 	return m, nil
+}
+
+func (m Model) openMilestoneDeleteDialog(id string) (tea.Model, tea.Cmd) {
+	milestone := m.findMilestone(id)
+	if milestone == nil {
+		m.err = fmt.Errorf("local milestone %s not found; reload with r", id)
+		return m, nil
+	}
+	d := &deleteDialog{Milestone: milestone}
+	for _, item := range append(append([]*domain.WorkItem{}, m.epics...), m.issues...) {
+		if item != nil && milestoneRefersTo(item.Milestone, milestone) {
+			d.MilestoneItems = append(d.MilestoneItems, item)
+		}
+	}
+	m.deleteDialog = d
+	m.err = nil
+	return m, nil
+}
+
+// milestoneRefersTo matches a work item's milestone field by ID, slug or
+// title, as sync resolves it.
+func milestoneRefersTo(value string, milestone *domain.Milestone) bool {
+	value = strings.TrimSpace(value)
+	return value != "" && (value == milestone.ID || value == milestone.Slug || strings.EqualFold(value, milestone.Title))
 }
 
 func (m Model) handleDeleteDialogKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -149,6 +182,10 @@ func (m Model) handleDeleteDialogKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.busy = true
+		if d.Milestone != nil {
+			m.status = "Deleting milestone " + d.Milestone.Title + "…"
+			return m, m.deleteMilestoneCmd(d.Milestone)
+		}
 		m.status = fmt.Sprintf("Deleting %d %s…", len(d.Targets), pluralWord(len(d.Targets), "item"))
 		return m, m.deleteWorkItemsCmd(d.Targets, false)
 	case "u":
@@ -189,6 +226,19 @@ func (m Model) deleteWorkItemsCmd(targets []*domain.WorkItem, unlink bool) tea.C
 	}
 }
 
+// deleteMilestoneCmd removes the milestone from its work items and moves it
+// to the trash.
+func (m Model) deleteMilestoneCmd(milestone *domain.Milestone) tea.Cmd {
+	svc, id, title := m.itemService, milestone.ID, milestone.Title
+	return func() tea.Msg {
+		result, err := svc.DeleteMilestoneAndDetach(id)
+		if err != nil {
+			return deleteResultMsg{err: fmt.Errorf("delete milestone %s: %w", id, err)}
+		}
+		return deleteResultMsg{milestone: title, deleted: []string{id}, trash: result.TrashPath}
+	}
+}
+
 func (m Model) handleDeleteResult(msg deleteResultMsg) (tea.Model, tea.Cmd) {
 	m.busy = false
 	m.deleteDialog = nil
@@ -203,6 +253,9 @@ func (m Model) handleDeleteResult(msg deleteResultMsg) (tea.Model, tea.Cmd) {
 	case msg.err != nil:
 		m.err = msg.err
 		m.status = fmt.Sprintf("Stopped after %d %s", done, pluralWord(done, "item"))
+	case msg.milestone != "":
+		m.err = nil
+		m.status = fmt.Sprintf("Deleted milestone %s; file moved to %s", msg.milestone, service.TrashDir)
 	case len(msg.unlinked) > 0:
 		m.err = nil
 		m.status = fmt.Sprintf("Unlinked %d %s from %s; the next sync recreates them", len(msg.unlinked), pluralWord(len(msg.unlinked), "item"), m.remote)
@@ -222,6 +275,9 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 	frame := m.styles.Dialog.BorderForeground(m.theme.Danger)
 	dialogWidth := min(min(max(44, screenWidth-8), 80), screenWidth)
 	inner := max(24, dialogWidth-frame.GetHorizontalFrameSize())
+	if d.Milestone != nil {
+		return frame.Width(dialogWidth).Render(textutil.CropLines(strings.Join(m.milestoneDeleteLines(d, inner), "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+	}
 
 	title := "Delete local item"
 	if len(d.Targets) > 1 {
@@ -285,6 +341,32 @@ func (m Model) renderDeleteDialog(screenWidth, screenHeight int) string {
 		lines[i] = textutil.TruncateANSI(line, inner)
 	}
 	return frame.Width(dialogWidth).Render(textutil.CropLines(strings.Join(lines, "\n"), 0, max(1, screenHeight-2-frame.GetVerticalFrameSize())))
+}
+
+func (m Model) milestoneDeleteLines(d *deleteDialog, inner int) []string {
+	milestone := d.Milestone
+	lines := []string{m.dialogTitle("Delete local milestone", inner), ""}
+	line := "  " + m.kindSymbol(row{Kind: domain.KindMilestone, State: milestone.State}) + " " + milestone.Title
+	if ref := milestone.Remotes[m.remote].Reference; ref != "" {
+		line += m.styles.Muted.Render(" (" + ref + ")")
+	}
+	lines = append(lines, line, "")
+	if milestone.Remotes[m.remote].ID != "" {
+		lines = append(lines, m.styles.Conflict.Render(wrapIndented("Linked to GitLab: only the local file is deleted, the GitLab milestone is kept and is no longer synchronized.", inner-2, "")))
+	}
+	if n := len(d.MilestoneItems); n > 0 {
+		lines = append(lines, fmt.Sprintf("%d %s %s%s.", n, pluralWord(n, "item"), verbFor(n, "loses its milestone", "lose their milestone"), linkedNote(d.MilestoneItems, m.remote)))
+	}
+	option := func(key, label, desc string) string {
+		return "  " + m.styles.HelpAction.Render(textutil.PadRight(key, 4)) + m.styles.HelpDesc.Render(textutil.PadRight(label, 16)) + m.styles.Muted.Render(desc)
+	}
+	lines = append(lines, "",
+		option("d", "Delete locally", "moves the file to "+service.TrashDir),
+		option("esc", "Cancel", "keep everything as it is"))
+	for i, line := range lines {
+		lines[i] = textutil.TruncateANSI(line, inner)
+	}
+	return lines
 }
 
 func verbFor(n int, singular, plural string) string {
