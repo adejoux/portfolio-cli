@@ -296,6 +296,8 @@ remotes:
     url: https://gitlab.example.com
     token_env: GITLAB_TOKEN
     group_path: acme/portfolio
+    # Optional: how often a sync reads every linked item again (default 24h).
+    full_verification_interval: 24h
 ```
 
 ```yaml
@@ -1126,6 +1128,24 @@ batched detail reader instead of one `Get()` per item.
 since the last scan instead of a summary of every item, unless the periodic
 full verification is due. Items changed locally are always read in detail, so
 a local edit to an item deleted in GitLab is still reported as blocked.
+
+#### Full verification interval
+
+The incremental feed only lists items whose `updatedAt` moved, so it cannot
+see an item deleted in GitLab, moved out of the group or no longer visible to
+the token. A periodic full verification reads a summary of every linked item
+to catch those. It runs on the first scan, when requested (`R` on the TUI Sync
+view, `sync plan --full`), and once `remotes.<name>.full_verification_interval` has
+passed since the last one:
+
+```yaml
+remotes:
+  gitlab-main:
+    full_verification_interval: 6h  # Go duration; default 24h, 0 = every sync
+```
+
+A shorter interval notices remote deletions sooner at the cost of one summary
+read per linked item on more syncs.
 
 GitLab writes run up to 4 at a time (an item waits for its parent when both
 are written), and tracked collections are discovered concurrently, one batch

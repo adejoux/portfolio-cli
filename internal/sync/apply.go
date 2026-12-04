@@ -173,6 +173,10 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	if remoteCfg.Type != "gitlab" {
 		return ApplyResult{}, fmt.Errorf("sync apply only supports gitlab remotes, got %q", remoteCfg.Type)
 	}
+	fullVerificationInterval, err := remoteCfg.FullVerificationEvery()
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("remote %q: %w", remoteName, err)
+	}
 	client, err := gitlabremote.New(remoteCfg)
 	if err != nil {
 		return ApplyResult{}, err
@@ -231,7 +235,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	// full verification is due; items changed locally get details either way.
 	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: 0, Total: len(selectedRemoteIDs), Message: "Reading GitLab summaries", Indeterminate: len(selectedRemoteIDs) == 0})
 	fullScan := len(selectedRemoteIDs) <= incrementalScanMinItems ||
-		remoteFullVerificationDue(snapshot, time.Now().UTC(), false)
+		remoteFullVerificationDue(snapshot, time.Now().UTC(), false, fullVerificationInterval)
 	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, 3, "Reading GitLab summaries"), client, remoteCfg.GroupPath, selectedRemoteIDs, snapshot, fullScan)
 	if err != nil {
 		return milestoneResult, err

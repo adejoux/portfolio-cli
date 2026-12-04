@@ -2,8 +2,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -13,6 +16,31 @@ type Remote struct {
 	URL       string `yaml:"url"`
 	TokenEnv  string `yaml:"token_env"`
 	GroupPath string `yaml:"group_path"`
+	// FullVerificationInterval is how long a sync plan may rely on GitLab's
+	// incremental updatedAt feed before it reads a summary of every linked
+	// item again, written as a Go duration such as "24h" or "6h30m". Empty
+	// means DefaultFullVerificationInterval; "0" verifies on every plan.
+	FullVerificationInterval string `yaml:"full_verification_interval,omitempty"`
+}
+
+// DefaultFullVerificationInterval is the periodic full verification interval
+// of a remote that does not set full_verification_interval.
+const DefaultFullVerificationInterval = 24 * time.Hour
+
+// FullVerificationEvery returns the remote's full verification interval.
+func (r Remote) FullVerificationEvery() (time.Duration, error) {
+	value := strings.TrimSpace(r.FullVerificationInterval)
+	if value == "" {
+		return DefaultFullVerificationInterval, nil
+	}
+	interval, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("full_verification_interval %q: %w", value, err)
+	}
+	if interval < 0 {
+		return 0, fmt.Errorf("full_verification_interval %q must not be negative", value)
+	}
+	return interval, nil
 }
 
 // LLM configures the optional OpenAI-compatible authoring assistant. Endpoint
@@ -98,6 +126,11 @@ func Load(path string) (Config, error) {
 	}
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return c, err
+	}
+	for name, remote := range c.Remotes {
+		if _, err := remote.FullVerificationEvery(); err != nil {
+			return c, fmt.Errorf("remote %q: %w", name, err)
+		}
 	}
 	base := filepath.Dir(path)
 	if c.Storage.Root == "" {
