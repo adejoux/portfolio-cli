@@ -658,32 +658,22 @@ func (s *Service) normalizeMilestoneReferences(stableID, oldSlug, oldTitle strin
 	return updated, nil
 }
 
+// DeleteMilestone moves a milestone that no work item uses to the trash and
+// forgets its synchronization state. It refuses a milestone still in use;
+// DeleteMilestoneAndDetach clears those references first.
 func (s *Service) DeleteMilestone(ref string) (*domain.Milestone, error) {
-	repo, err := s.milestoneRepository()
+	impact, err := s.MilestoneDeletionImpact(ref)
 	if err != nil {
 		return nil, err
 	}
-	m, err := repo.Find(ref)
+	if n := len(impact.Items); n > 0 {
+		return nil, fmt.Errorf("milestone %q is in use by %d work item(s); detach those work items first", impact.Milestone.ID, n)
+	}
+	result, err := s.deleteMilestone(impact)
 	if err != nil {
 		return nil, err
 	}
-	usedBy := 0
-	for _, kind := range []domain.Kind{domain.KindEpic, domain.KindIssue} {
-		items, err := s.repo.List(kind)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			value := strings.TrimSpace(item.Milestone)
-			if value == m.ID || value == m.Slug || strings.EqualFold(value, m.Title) {
-				usedBy++
-			}
-		}
-	}
-	if usedBy > 0 {
-		return nil, fmt.Errorf("milestone %q is in use by %d work item(s); detach those work items first", m.ID, usedBy)
-	}
-	return repo.Delete(m.ID)
+	return result.Milestone, nil
 }
 
 func mergeStrings(defaults, explicit []string) []string {

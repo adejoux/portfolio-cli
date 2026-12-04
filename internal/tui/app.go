@@ -184,7 +184,7 @@ func Run(opts Options) error {
 		projectRepo:           projects,
 		milestoneRepo:         markdown.NewMilestoneRepository(cfg),
 		store:                 store,
-		itemService:           service.New(items, projects, template.New(cfg)),
+		itemService:           service.New(items, projects, template.New(cfg), markdown.NewMilestoneRepository(cfg)),
 		authoring:             authoring.New(cfg, llmClient),
 		llmStatus:             llmStatus,
 		page:                  PagePortfolio,
