@@ -60,7 +60,7 @@ func TestReleaseNotesDialog(t *testing.T) {
 	}
 	next, _ := m.Update(cmd())
 	m = next.(Model)
-	if m.err != nil || gen.calls != 2 || !m.releaseNotes.Exists[releasenotes.AudienceCustomers] {
+	if m.err != nil || gen.calls != 1 || !m.releaseNotes.Exists[releasenotes.AudienceCustomers] {
 		t.Fatalf("err=%v calls=%d dialog=%+v", m.err, gen.calls, m.releaseNotes)
 	}
 

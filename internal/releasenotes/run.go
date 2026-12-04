@@ -156,11 +156,24 @@ func Run(ctx context.Context, generator llm.Generator, opts Options) (Outcome, e
 		contextDocs, warnings = agentsContext(ctx, cfg, evidence)
 		outcome.Warnings = append(outcome.Warnings, warnings...)
 	}
+	var internal *Result
 	for _, audience := range audiences {
-		opts.report("Writing %s release notes for %s…", audience, milestone.Title)
-		result, err := Generate(ctx, generator, Request{Audience: audience, Evidence: evidence, Context: contextDocs, Config: cfg.ReleaseNotes})
-		if err != nil {
-			return outcome, fmt.Errorf("%s release notes: %w", audience, err)
+		var result Result
+		if audience == AudienceCustomers && internal != nil && fullCustomers(cfg.ReleaseNotes) {
+			// Same entries as the internal notes, without references: no
+			// second LLM call, and no repeated warnings.
+			result = *internal
+			result.Audience, result.Warnings = AudienceCustomers, nil
+			result.Markdown = RenderFor(internal.Draft, internal.Evidence, AudienceCustomers, cfg.ReleaseNotes, internal.Now)
+		} else {
+			opts.report("Writing %s release notes for %s…", audience, milestone.Title)
+			result, err = Generate(ctx, generator, Request{Audience: audience, Evidence: evidence, Context: contextDocs, Config: cfg.ReleaseNotes})
+			if err != nil {
+				return outcome, fmt.Errorf("%s release notes: %w", audience, err)
+			}
+			if audience == AudienceInternal {
+				internal = &result
+			}
 		}
 		for _, warning := range result.Warnings {
 			outcome.Warnings = append(outcome.Warnings, fmt.Sprintf("%s: %s", audience, warning))

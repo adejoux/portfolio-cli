@@ -143,7 +143,7 @@ func TestRunSavesBothAudiencesAndPublishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gen.requests) != 2 || len(outcome.Paths) != 2 || source.gotID != "12" || len(progress) != 3 {
+	if len(gen.requests) != 1 || len(outcome.Paths) != 2 || source.gotID != "12" || len(progress) != 2 {
 		t.Fatalf("requests=%d paths=%v milestone id=%q progress=%v", len(gen.requests), outcome.Paths, source.gotID, progress)
 	}
 	internal, _ := os.ReadFile(outcome.Paths[AudienceInternal])
@@ -151,7 +151,19 @@ func TestRunSavesBothAudiencesAndPublishes(t *testing.T) {
 		t.Fatalf("internal=%s", internal)
 	}
 
-	if _, err := Run(context.Background(), gen, opts); !errors.Is(err, ErrExists) || len(gen.requests) != 2 {
+	customers, _ := os.ReadFile(outcome.Paths[AudienceCustomers])
+	for _, want := range []string{"Q1 shipped SSO.", "- **api** · Single sign-on.\n", "## Not delivered", "- **api** · Audit\n"} {
+		if !strings.Contains(string(customers), want) {
+			t.Fatalf("customer notes miss %q:\n%s", want, customers)
+		}
+	}
+	for _, unwanted := range []string{"](", "acme/api!42", "#12", "iss_2", "Coming next"} {
+		if strings.Contains(string(customers), unwanted) {
+			t.Fatalf("customer notes must not contain %q:\n%s", unwanted, customers)
+		}
+	}
+
+	if _, err := Run(context.Background(), gen, opts); !errors.Is(err, ErrExists) || len(gen.requests) != 1 {
 		t.Fatalf("a second run must stop before the LLM: err=%v requests=%d", err, len(gen.requests))
 	}
 	opts.Force = true
@@ -164,7 +176,7 @@ func TestRunSavesBothAudiencesAndPublishes(t *testing.T) {
 	}
 	milestone, _ := milestones.Find("q1")
 	if !strings.HasPrefix(milestone.Description, "Goal.\n\n"+PublishStart) || !strings.Contains(milestone.Description, "Single sign-on.") ||
-		!strings.Contains(milestone.Description, "Audit trail.") || strings.Contains(milestone.Description, "<!-- Generated") {
+		!strings.Contains(milestone.Description, "Audit") || strings.Contains(milestone.Description, "<!-- Generated") {
 		t.Fatalf("description=%q", milestone.Description)
 	}
 

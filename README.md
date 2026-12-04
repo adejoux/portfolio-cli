@@ -717,9 +717,12 @@ customer notes, `none` removes them.
 
 The internal notes cite every entry's GitLab references and merge requests
 (linked when the URL is known, the local ID otherwise) and list what was not
-delivered. The
-customer notes cite nothing, leave internal changes out and, unless turned
-off, end with a short "coming next" paragraph on the undelivered items.
+delivered. The customer notes carry the same entries, summary and list of
+undelivered items, from the same LLM answer, without any reference or link:
+both files cost a single LLM call. `customers_detail: summary` asks the LLM
+for a separate, shorter customer version instead, which leaves internal
+changes out and, unless `customers_coming_next: false`, ends with a short
+"coming next" paragraph.
 
 ```yaml
 storage:
@@ -733,7 +736,8 @@ release_notes:
   other_section: Other changes
   include_merge_requests: true
   max_description_chars: 600
-  customers_coming_next: true
+  customers_detail: full       # full (same entries as internal) or summary
+  customers_coming_next: true  # summary only
   show_projects: all           # all, internal or none
   max_output_tokens: 4000      # raises llm.max_output_tokens for release notes
 ```
