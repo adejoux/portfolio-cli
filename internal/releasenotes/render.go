@@ -33,7 +33,10 @@ type RenderOptions struct {
 	Language string
 	// ShowProjects starts each entry with the projects of the items it cites.
 	ShowProjects bool
-	Now          time.Time
+	// ListNotDelivered adds the undelivered items; internal notes always
+	// list them.
+	ListNotDelivered bool
+	Now              time.Time
 }
 
 // Render writes the Markdown of a validated draft with each entry labelled
@@ -81,7 +84,7 @@ func RenderWith(draft Draft, evidence Evidence, audience Audience, opts RenderOp
 			b.WriteString(line + "\n")
 		}
 	}
-	if audience == AudienceInternal && len(evidence.NotDelivered) > 0 {
+	if (audience == AudienceInternal || opts.ListNotDelivered) && len(evidence.NotDelivered) > 0 {
 		fmt.Fprintf(&b, "\n## %s\n\n", h.notDelivered)
 		for _, item := range evidence.NotDelivered {
 			line := "- " + item.Title
@@ -89,8 +92,10 @@ func RenderWith(draft Draft, evidence Evidence, audience Audience, opts RenderOp
 			if short {
 				line = "- **" + item.Project + "** · " + item.Title
 			}
-			if ref := renderRef(item, short); ref != "" {
-				line += " (" + ref + ")"
+			if audience == AudienceInternal {
+				if ref := renderRef(item, short); ref != "" {
+					line += " (" + ref + ")"
+				}
 			}
 			b.WriteString(line + "\n")
 		}

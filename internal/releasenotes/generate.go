@@ -50,6 +50,11 @@ type Result struct {
 	Audience Audience
 	Markdown string
 	Warnings []string
+	// Draft and Evidence are what Markdown was rendered from, so another
+	// audience can be rendered from the same answer.
+	Draft    Draft
+	Evidence Evidence
+	Now      time.Time
 }
 
 // Generate asks the LLM for the prose, keeps only what the evidence supports
@@ -62,19 +67,25 @@ func Generate(ctx context.Context, generator llm.Generator, req Request) (Result
 		return Result{}, fmt.Errorf("milestone %s has no work items", req.Evidence.Milestone.Title)
 	}
 	comingNext := comingNextEnabled(req.Config)
-	evidence := req.Evidence.ForAudience(req.Audience, comingNext)
+	// Detailed customer notes are written by the internal prompt and only
+	// rendered without references.
+	promptAudience := req.Audience
+	if req.Audience == AudienceCustomers && fullCustomers(req.Config) {
+		promptAudience = AudienceInternal
+	}
+	evidence := req.Evidence.ForAudience(promptAudience, comingNext)
 	input := struct {
 		Audience Audience  `json:"audience"`
 		Language string    `json:"language"`
 		Evidence Evidence  `json:"evidence"`
 		Context  []Context `json:"authoringContext,omitempty"`
-	}{req.Audience, firstNonEmpty(req.Config.Language, "en"), evidence, req.Context}
+	}{promptAudience, firstNonEmpty(req.Config.Language, "en"), evidence, req.Context}
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return Result{}, err
 	}
 	raw, err := generator.Generate(ctx, llm.GenerateRequest{
-		System:          systemPrompt(req.Audience, comingNext && len(evidence.NotDelivered) > 0, len(req.Context) > 0),
+		System:          systemPrompt(promptAudience, comingNext && len(evidence.NotDelivered) > 0, len(req.Context) > 0),
 		User:            string(payload),
 		MinOutputTokens: req.Config.MaxOutputTokens,
 	})
@@ -85,14 +96,33 @@ func Generate(ctx context.Context, generator llm.Generator, req Request) (Result
 	if err := json.Unmarshal([]byte(stripCodeFence(raw)), &draft); err != nil {
 		return Result{}, fmt.Errorf("decode LLM release notes (%d bytes): %w", len(raw), err)
 	}
-	draft, warnings := Validate(draft, evidence, req.Audience)
+	draft, warnings := Validate(draft, evidence, promptAudience)
 	now := req.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	return Result{Audience: req.Audience, Markdown: RenderWith(draft, evidence, req.Audience, RenderOptions{
-		Language: req.Config.Language, ShowProjects: showProjects(req.Config, req.Audience), Now: now,
-	}), Warnings: warnings}, nil
+	return Result{
+		Audience: req.Audience, Markdown: RenderFor(draft, evidence, req.Audience, req.Config, now),
+		Warnings: warnings, Draft: draft, Evidence: evidence, Now: now,
+	}, nil
+}
+
+// RenderFor renders a draft for an audience with the configured options.
+func RenderFor(draft Draft, evidence Evidence, audience Audience, cfg config.ReleaseNotes, now time.Time) string {
+	return RenderWith(draft, evidence, audience, RenderOptions{
+		Language: cfg.Language, ShowProjects: showProjects(cfg, audience), Now: now,
+		ListNotDelivered: audience == AudienceInternal || fullCustomers(cfg),
+	})
+}
+
+// fullCustomers reports whether customer notes carry the internal entries.
+func fullCustomers(cfg config.ReleaseNotes) bool {
+	switch strings.ToLower(strings.TrimSpace(cfg.CustomersDetail)) {
+	case "summary", "short":
+		return false
+	default:
+		return true
+	}
 }
 
 // showProjects reports whether entries of an audience's notes are labelled

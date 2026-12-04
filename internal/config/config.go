@@ -93,7 +93,12 @@ type ReleaseNotes struct {
 	IncludeMergeRequests *bool `yaml:"include_merge_requests"`
 	// MaxDescriptionChars clips each work item description sent to the LLM.
 	MaxDescriptionChars int `yaml:"max_description_chars"`
-	// CustomersComingNext adds a short "coming next" paragraph to the
+	// CustomersDetail is "full" (default): the customer notes carry the same
+	// entries as the internal ones, from the same LLM answer, without
+	// references or links. "summary" asks the LLM for a shorter,
+	// benefit-oriented version instead.
+	CustomersDetail string `yaml:"customers_detail"`
+	// CustomersComingNext adds a short "coming next" paragraph to summary
 	// customer notes, written from the items that were not delivered.
 	CustomersComingNext *bool `yaml:"customers_coming_next"`
 	// ShowProjects labels each entry with the projects of the items it
@@ -157,6 +162,7 @@ func Default() Config {
 	c.ReleaseNotes.MaxDescriptionChars = 600
 	c.ReleaseNotes.MaxOutputTokens = 4000
 	c.ReleaseNotes.ShowProjects = "all"
+	c.ReleaseNotes.CustomersDetail = "full"
 	return c
 }
 

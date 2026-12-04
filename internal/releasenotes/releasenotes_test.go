@@ -150,6 +150,7 @@ func TestGenerateSendsAudienceEvidenceAndRenders(t *testing.T) {
 	cfg, milestone, items, projects := fixture()
 	off := false
 	cfg.CustomersComingNext = &off
+	cfg.CustomersDetail = "summary"
 	e := Collect(cfg, "gl", milestone, items, projects)
 	gen := &fakeGenerator{answer: "```json\n" + `{"summary":"Done.","sections":[{"title":"Fixes","items":[{"text":"Fixed logout.","refs":["iss_2"]}]}],"comingNext":"Later."}` + "\n```"}
 
@@ -252,6 +253,30 @@ func TestRenderProjectLabels(t *testing.T) {
 		cfg.ShowProjects = value
 		if got := [2]bool{showProjects(cfg, AudienceInternal), showProjects(cfg, AudienceCustomers)}; got != want {
 			t.Fatalf("show_projects=%q: got %v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestDetailedCustomerNotesUseTheInternalPrompt(t *testing.T) {
+	cfg, milestone, items, projects := fixture()
+	e := Collect(cfg, "gl", milestone, items, projects)
+	gen := &fakeGenerator{answer: `{"summary":"Done.","sections":[{"title":"Fixes","items":[{"text":"Logout no longer crashes when the session expired.","refs":["iss_2"]}]}],"comingNext":"Ignored."}`}
+	result, err := Generate(context.Background(), gen, Request{Audience: AudienceCustomers, Evidence: e, Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := gen.requests[0]
+	if !strings.Contains(req.System, "internal team") || !strings.Contains(req.User, `"audience":"internal"`) || !strings.Contains(req.User, "Audit log") {
+		t.Fatalf("detailed customer notes are written like internal ones: system=%s", req.System)
+	}
+	for _, want := range []string{"- **Platform API** · Logout no longer crashes when the session expired.\n", "## Not delivered", "- **Platform API** · Audit log\n"} {
+		if !strings.Contains(result.Markdown, want) {
+			t.Fatalf("missing %q:\n%s", want, result.Markdown)
+		}
+	}
+	for _, unwanted := range []string{"#13", "](", "Ignored.", "iss_3"} {
+		if strings.Contains(result.Markdown, unwanted) {
+			t.Fatalf("unexpected %q:\n%s", unwanted, result.Markdown)
 		}
 	}
 }
