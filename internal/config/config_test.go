@@ -45,3 +45,19 @@ func TestLoadRejectsInvalidFullVerificationInterval(t *testing.T) {
 		t.Fatalf("expected an error naming the remote, got %v", err)
 	}
 }
+
+func TestParseDays(t *testing.T) {
+	for value, want := range map[string]time.Duration{
+		"": 0, "0": 0, "180d": 180 * 24 * time.Hour, "1d12h": 36 * time.Hour, "36h": 36 * time.Hour,
+	} {
+		got, err := ParseDays(value)
+		if err != nil || got != want {
+			t.Fatalf("%q: got %s, %v; want %s", value, got, err, want)
+		}
+	}
+	for _, value := range []string{"x", "-1d", "d", "5days", "-2h"} {
+		if _, err := ParseDays(value); err == nil {
+			t.Fatalf("%q: expected an error", value)
+		}
+	}
+}

@@ -297,47 +297,78 @@ func remoteFullVerificationDue(snapshot Snapshot, now time.Time, forced bool, in
 
 // remoteScan is what a cheap scan learned about linked GitLab work items.
 type remoteScan struct {
-	// full reports that every linked item was read, so an item missing from
-	// summaries is gone or inaccessible. Otherwise summaries holds only the
-	// items updated since the last scan.
+	// full reports that every verified (not dormant) item was read, so such
+	// an item missing from summaries is gone or inaccessible. Otherwise
+	// summaries holds only the items updated since the last scan.
 	full      bool
 	summaries map[string]gitlabremote.WorkItem
 }
 
 // scanRemoteChanges finds which linked work items may have changed in GitLab.
-// A full scan reads a summary of every item; an incremental one reads the
-// group's updatedAt-ordered feed since the last scan, falling back to a full
-// scan on GitLab versions without that feed.
-func scanRemoteChanges(ctx context.Context, client *gitlabremote.Client, groupPath string, remoteIDs []string, snapshot Snapshot, full bool) (remoteScan, error) {
+// A full scan reads a summary of every verified item; an incremental one
+// reads the group's updatedAt-ordered feed since the last scan, falling back
+// to a full scan on GitLab versions without that feed. Dormant items are only
+// watched through the feed, also during a full scan.
+func scanRemoteChanges(ctx context.Context, client *gitlabremote.Client, groupPath string, verify, dormant []string, snapshot Snapshot, full bool) (remoteScan, error) {
 	if !full {
-		cutoff := snapshot.RemoteScanAt.Add(-remoteScanOverlap)
-		updated, err := client.UpdatedGroupWorkItemsSince(ctx, groupPath, cutoff)
+		updated, err := client.UpdatedGroupWorkItemsSince(ctx, groupPath, snapshot.RemoteScanAt.Add(-remoteScanOverlap))
 		if err == nil {
-			linked := make(map[string]bool, len(remoteIDs))
-			for _, id := range remoteIDs {
-				linked[id] = true
-			}
-			scan := remoteScan{summaries: map[string]gitlabremote.WorkItem{}}
-			for _, recent := range updated {
-				if linked[recent.ID] {
-					scan.summaries[recent.ID] = workItemSummaryFromRecent(recent)
-				}
-			}
-			return scan, nil
+			return remoteScan{summaries: feedSummaries(updated, verify, dormant)}, nil
 		}
 		// Compatibility fallback for GitLab installations whose schema does
 		// not expose UPDATED_DESC yet. Correctness wins over performance.
-		summaries, fullErr := client.GetManySummary(ctx, remoteIDs)
+		summaries, fullErr := client.GetManySummary(ctx, append(append([]string{}, verify...), dormant...))
 		if fullErr != nil {
 			return remoteScan{}, fmt.Errorf("incremental discovery: %v; summary fallback: %w", err, fullErr)
 		}
 		return remoteScan{full: true, summaries: summaries}, nil
 	}
-	summaries, err := client.GetManySummary(ctx, remoteIDs)
+	summaries, err := client.GetManySummary(ctx, verify)
 	if err != nil {
 		return remoteScan{}, fmt.Errorf("summary batch: %w", err)
 	}
+	if len(dormant) > 0 {
+		watched, err := watchDormant(ctx, client, groupPath, dormant, snapshot)
+		if err != nil {
+			return remoteScan{}, err
+		}
+		for id, summary := range watched {
+			summaries[id] = summary
+		}
+	}
 	return remoteScan{full: true, summaries: summaries}, nil
+}
+
+// watchDormant returns the dormant items GitLab changed since the last scan.
+// Without a previous scan or the feed, it reads them all instead.
+func watchDormant(ctx context.Context, client *gitlabremote.Client, groupPath string, dormant []string, snapshot Snapshot) (map[string]gitlabremote.WorkItem, error) {
+	if !snapshot.RemoteScanAt.IsZero() {
+		updated, err := client.UpdatedGroupWorkItemsSince(ctx, groupPath, snapshot.RemoteScanAt.Add(-remoteScanOverlap))
+		if err == nil {
+			return feedSummaries(updated, nil, dormant), nil
+		}
+	}
+	summaries, err := client.GetManySummary(ctx, dormant)
+	if err != nil {
+		return nil, fmt.Errorf("dormant summary batch: %w", err)
+	}
+	return summaries, nil
+}
+
+func feedSummaries(updated []gitlabremote.RecentWorkItem, idSets ...[]string) map[string]gitlabremote.WorkItem {
+	linked := map[string]bool{}
+	for _, ids := range idSets {
+		for _, id := range ids {
+			linked[id] = true
+		}
+	}
+	summaries := map[string]gitlabremote.WorkItem{}
+	for _, recent := range updated {
+		if linked[recent.ID] {
+			summaries[recent.ID] = workItemSummaryFromRecent(recent)
+		}
+	}
+	return summaries
 }
 
 func workItemSummaryFromRecent(item gitlabremote.RecentWorkItem) gitlabremote.WorkItem {
@@ -396,11 +427,27 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 	localPlan.FullVerification = fullVerification
 	localPlan.ScanStartedAt = scanStartedAt
 
+	// A forced full verification (R) reads dormant items too, so it still
+	// finds those deleted in GitLab.
+	dormancy := Dormancy{}
+	if !opts.Full {
+		if dormancy, err = NewDormancy(cfg, scanStartedAt); err != nil {
+			return Plan{}, fmt.Errorf("sync.dormant_after: %w", err)
+		}
+	}
+	dormant := dormancy.WorkItems(items, remoteName, snapshot)
+	localPlan.Dormant = len(dormant)
+
 	remoteIDs := make([]string, 0, len(items))
+	var dormantRemoteIDs []string
 	localIDByRemoteID := make(map[string]string, len(items))
 	for _, item := range items {
 		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
-			remoteIDs = append(remoteIDs, ref.ID)
+			if dormant[item.ID] {
+				dormantRemoteIDs = append(dormantRemoteIDs, ref.ID)
+			} else {
+				remoteIDs = append(remoteIDs, ref.ID)
+			}
 			localIDByRemoteID[ref.ID] = item.ID
 		}
 	}
@@ -418,7 +465,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		scanMessage = "Verifying every linked GitLab item"
 	}
 	opts.report(ProgressEvent{Phase: ProgressSummaries, Total: len(remoteIDs), Message: scanMessage, Indeterminate: !fullVerification})
-	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, scanMessage), client, remoteCfg.GroupPath, remoteIDs, snapshot, fullVerification)
+	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, scanMessage), client, remoteCfg.GroupPath, remoteIDs, dormantRemoteIDs, snapshot, fullVerification)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -428,7 +475,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 	for remoteID, localID := range localIDByRemoteID {
 		summary, seen := scan.summaries[remoteID]
 		if !seen {
-			if scan.full {
+			if scan.full && !dormant[localID] {
 				missingRemote[localID] = true
 			}
 			continue
@@ -447,6 +494,9 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 	scanDone := fmt.Sprintf("%d changed in GitLab", len(remoteCandidates))
 	if scan.full {
 		scanDone = fmt.Sprintf("%d linked, %d changed in GitLab", len(remoteIDs), len(remoteCandidates))
+	}
+	if len(dormant) > 0 {
+		scanDone += fmt.Sprintf(", %d dormant", len(dormant))
 	}
 	opts.report(ProgressEvent{Phase: ProgressSummaries, Current: len(remoteIDs), Total: len(remoteIDs), Message: scanDone})
 

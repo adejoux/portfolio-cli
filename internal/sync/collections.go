@@ -324,7 +324,42 @@ func RemoteCollectionPlan(
 	if err != nil {
 		return CollectionPlan{}, err
 	}
-	return RemoteCollectionPlanWithCollections(ctx, cfg, remoteName, items, projects, milestones, snapshot.Collections)
+	dormancy, err := NewDormancy(cfg, time.Now().UTC())
+	if err != nil {
+		return CollectionPlan{}, fmt.Errorf("sync.dormant_after: %w", err)
+	}
+	return RemoteCollectionPlanWithCollections(ctx, cfg, remoteName, items, projects, milestones, activeCollections(dormancy, remoteName, snapshot, items, milestones))
+}
+
+// activeCollections leaves out the tracked collections of dormant milestones
+// and epics: nobody adds work to them any more, so their members are not
+// listed again. Their baselines are kept as they are.
+func activeCollections(dormancy Dormancy, remoteName string, snapshot Snapshot, items []*domain.WorkItem, milestones []*domain.Milestone) map[string]CollectionSnapshot {
+	if !dormancy.Enabled() {
+		return snapshot.Collections
+	}
+	dormantItems := dormancy.WorkItems(items, remoteName, snapshot)
+	milestonesByID := map[string]*domain.Milestone{}
+	for _, milestone := range milestones {
+		if milestone != nil {
+			milestonesByID[milestone.ID] = milestone
+		}
+	}
+	active := make(map[string]CollectionSnapshot, len(snapshot.Collections))
+	for key, collection := range snapshot.Collections {
+		switch collection.Kind {
+		case CollectionMilestone:
+			if dormancy.Milestone(milestonesByID[collection.LocalID], items, dormantItems) {
+				continue
+			}
+		case CollectionEpic:
+			if dormantItems[collection.LocalID] {
+				continue
+			}
+		}
+		active[key] = collection
+	}
+	return active
 }
 
 // RemoteCollectionPlanWithCollections builds the remote collection plan from

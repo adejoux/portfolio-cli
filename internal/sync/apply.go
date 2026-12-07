@@ -219,12 +219,24 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 		changes[c.ID] = c
 	}
 
+	dormancy, err := NewDormancy(a.cfg, time.Now().UTC())
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("sync.dormant_after: %w", err)
+	}
+	dormant := dormancy.WorkItems(items, remoteName, snapshot)
 	selectedRemoteIDs := make([]string, 0, len(items))
+	var dormantRemoteIDs []string
 	for _, item := range items {
 		if !opts.selected(item.ID) {
 			continue
 		}
 		if ref, ok := item.Remotes[remoteName]; ok && strings.TrimSpace(ref.ID) != "" {
+			// An item chosen explicitly (forced source) is always verified.
+			if dormant[item.ID] && opts.sourceFor(item.ID) == SourceAuto {
+				dormantRemoteIDs = append(dormantRemoteIDs, ref.ID)
+				continue
+			}
+			delete(dormant, item.ID)
 			selectedRemoteIDs = append(selectedRemoteIDs, ref.ID)
 		}
 	}
@@ -236,7 +248,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 	opts.reportProgress(ProgressEvent{Phase: ProgressSummaries, PhaseIndex: 3, Current: 0, Total: len(selectedRemoteIDs), Message: "Reading GitLab summaries", Indeterminate: len(selectedRemoteIDs) == 0})
 	fullScan := len(selectedRemoteIDs) <= incrementalScanMinItems ||
 		remoteFullVerificationDue(snapshot, time.Now().UTC(), false, fullVerificationInterval)
-	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, 3, "Reading GitLab summaries"), client, remoteCfg.GroupPath, selectedRemoteIDs, snapshot, fullScan)
+	scan, err := scanRemoteChanges(opts.batchProgressContext(ctx, ProgressSummaries, 3, "Reading GitLab summaries"), client, remoteCfg.GroupPath, selectedRemoteIDs, dormantRemoteIDs, snapshot, fullScan)
 	if err != nil {
 		return milestoneResult, err
 	}
@@ -263,7 +275,7 @@ func (a *Applier) Apply(ctx context.Context, remoteName string, items []*domain.
 			continue
 		}
 		summary, seen := summaries[ref.ID]
-		if !seen && scan.full {
+		if !seen && scan.full && !dormant[item.ID] {
 			missingRemote[item.ID] = true
 			continue
 		}

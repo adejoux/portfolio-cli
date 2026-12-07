@@ -1425,6 +1425,9 @@ func newSyncCmd() *cobra.Command {
 			} else {
 				fmt.Printf("INCREMENTAL SYNC PLAN for %s (%d remote candidates)\n", remoteName, plan.RemoteCandidates)
 			}
+			if plan.Dormant > 0 {
+				fmt.Printf("Dormant items (watched through GitLab updates only): %d\n", plan.Dormant)
+			}
 			if plan.BaseTime == nil {
 				fmt.Println("Base snapshot: none")
 			} else {
