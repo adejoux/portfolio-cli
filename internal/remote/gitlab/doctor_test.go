@@ -26,7 +26,7 @@ func TestDiagnoseGraphQLDetectsPortfolioOperationsAndStatusVariant(t *testing.T)
 		    {"name":"workItemCreate","args":[{"name":"input"}]},
 		    {"name":"workItemUpdate","args":[{"name":"input"}]}
 		  ]},
-		  "groupType":{"fields":[{"name":"workItems","args":[{"name":"types"},{"name":"first"},{"name":"after"},{"name":"sort"}]}]},
+		  "groupType":{"fields":[{"name":"workItems","args":[{"name":"types"},{"name":"first"},{"name":"after"},{"name":"sort"},{"name":"includeDescendants"}]}]},
 		  "namespaceType":{"fields":[
 		    {"name":"workItemTypes","args":[]},
 		    {"name":"workItem","args":[{"name":"iid"}]}

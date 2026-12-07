@@ -107,3 +107,53 @@ func TestApplyUsesSummariesForSmallSelections(t *testing.T) {
 		t.Fatalf("calls: summary=%d feed=%d", f.gitlab.count("WorkItemsBatchSummary"), f.gitlab.count("UpdatedGroupWorkItems"))
 	}
 }
+
+// A GitLab change found while the local item is blocked must still be read
+// by the next incremental plan, after the scan cursor moved past it.
+func TestRemotePlanKeepsRemoteChangesOfBlockedItems(t *testing.T) {
+	start := time.Now().UTC().Add(-10 * time.Minute)
+	f, items, remoteIDs := incrementalFixture(t, 3, start)
+	remote := f.gitlab.item(remoteIDs[1])
+	remote.Title = "Changed in GitLab"
+	remote.UpdatedAt = start.Add(time.Minute).Truncate(time.Second)
+	items[1].Milestone = "unknown"
+
+	firstPlanAt := start.Add(5 * time.Minute)
+	plan, err := RemotePlanWithOptions(t.Context(), f.cfg, "gl", items, f.store, false, nil, RemotePlanOptions{Now: func() time.Time { return firstPlanAt }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := changeFor(plan, items[1].ID).Action; got != ActionBlocked {
+		t.Fatalf("action=%s, want blocked", got)
+	}
+	snapshot, err := f.store.Load("gl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pending := snapshot.PendingRemoteChanges[remoteIDs[1]]; !pending {
+		t.Fatal("the GitLab change of a blocked item must stay pending")
+	}
+
+	// The block is resolved; the feed no longer lists the change.
+	items[1].Milestone = ""
+	secondPlanAt := firstPlanAt.Add(time.Hour)
+	plan, err = RemotePlanWithOptions(t.Context(), f.cfg, "gl", items, f.store, false, nil, RemotePlanOptions{Now: func() time.Time { return secondPlanAt }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.FullVerification {
+		t.Fatal("the second plan should be incremental")
+	}
+	if got := changeFor(plan, items[1].ID).Action; got != ActionPull {
+		t.Fatalf("action=%s, want pull", got)
+	}
+}
+
+func changeFor(plan Plan, id string) Change {
+	for _, change := range plan.Changes {
+		if change.ID == id {
+			return change
+		}
+	}
+	return Change{}
+}

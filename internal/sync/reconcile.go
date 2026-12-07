@@ -484,6 +484,18 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 		return Plan{}, fmt.Errorf("cache GitLab assignees: %w", err)
 	}
 
+	// keepRemoteCandidate remembers a GitLab change the plan does not settle
+	// (the item is blocked), so the next incremental plan still reads it:
+	// the scan cursor moves past it below.
+	keepRemoteCandidate := func(item *domain.WorkItem) {
+		ref, linked := item.Remotes[remoteName]
+		if !linked || !remoteCandidates[item.ID] {
+			return
+		}
+		if summary, seen := scan.summaries[ref.ID]; seen {
+			snapshot.PendingRemoteChanges[ref.ID] = summary.UpdatedAt
+		}
+	}
 	for i := range localPlan.Changes {
 		c := &localPlan.Changes[i]
 		item := index.Item(c.ID)
@@ -491,6 +503,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 			continue
 		}
 		if reason := parentBlockReason(item, index, remoteName); reason != "" {
+			keepRemoteCandidate(item)
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.BlockedHint = "Take GitLab to import the remote parent, choose an existing local parent, or detach the stale parent reference."
@@ -507,6 +520,7 @@ func RemotePlanWithOptions(ctx context.Context, cfg config.Config, remoteName st
 			continue
 		}
 		if reason := milestoneBlockReason(item, milestones, remoteName); reason != "" {
+			keepRemoteCandidate(item)
 			c.Action = ActionBlocked
 			c.BlockedReason = reason
 			c.BlockedHint = fmt.Sprintf("Choose an existing milestone, import or create %q locally, or remove the milestone reference from the item.", item.Milestone)

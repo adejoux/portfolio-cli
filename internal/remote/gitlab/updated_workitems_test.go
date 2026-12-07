@@ -24,6 +24,9 @@ func TestUpdatedGroupWorkItemsSinceUsesUpdatedOrderAndStopsAtWatermark(t *testin
 		if !strings.Contains(request.Query, "sort: UPDATED_DESC") {
 			t.Fatalf("query is not ordered by updatedAt: %s", request.Query)
 		}
+		if !strings.Contains(request.Query, "includeDescendants: true") {
+			t.Fatalf("query leaves out subgroups and their projects: %s", request.Query)
+		}
 		types, ok := request.Variables["types"].([]any)
 		if !ok || len(types) != 2 || types[0] != "ISSUE" || types[1] != "EPIC" {
 			t.Fatalf("types=%#v, want ISSUE and EPIC", request.Variables["types"])
