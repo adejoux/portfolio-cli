@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +130,50 @@ type Config struct {
 	LLM          *LLM              `yaml:"llm,omitempty"`
 	Authoring    Authoring         `yaml:"authoring,omitempty"`
 	ReleaseNotes ReleaseNotes      `yaml:"release_notes,omitempty"`
+	Sync         Sync              `yaml:"sync,omitempty"`
+}
+
+// Sync tunes synchronization for every remote.
+type Sync struct {
+	// DormantAfter makes a closed work item dormant once GitLab has not
+	// changed it for this long and it is unchanged locally since the last
+	// sync, written as a duration with an optional day unit ("180d",
+	// "4320h"). Empty or "0" keeps every item active.
+	DormantAfter string `yaml:"dormant_after,omitempty"`
+}
+
+// DormantAfterDuration parses DormantAfter; zero means dormancy is off.
+func (s Sync) DormantAfterDuration() (time.Duration, error) {
+	return ParseDays(s.DormantAfter)
+}
+
+// ParseDays parses a Go duration that may also use a "d" (day) unit, alone
+// or first: "180d", "1d12h", "36h". Empty means zero.
+func ParseDays(value string) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "0" {
+		return 0, nil
+	}
+	var days time.Duration
+	if idx := strings.Index(value, "d"); idx > 0 {
+		n, err := strconv.Atoi(value[:idx])
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("invalid duration %q", value)
+		}
+		days = time.Duration(n) * 24 * time.Hour
+		value = value[idx+1:]
+		if value == "" {
+			return days, nil
+		}
+	}
+	rest, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid duration %q: %w", value, err)
+	}
+	if rest < 0 {
+		return 0, fmt.Errorf("duration %q must not be negative", value)
+	}
+	return days + rest, nil
 }
 
 func Default() Config {
@@ -177,6 +222,9 @@ func Load(path string) (Config, error) {
 	}
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return c, err
+	}
+	if _, err := c.Sync.DormantAfterDuration(); err != nil {
+		return c, fmt.Errorf("sync.dormant_after: %w", err)
 	}
 	for name, remote := range c.Remotes {
 		if _, err := remote.FullVerificationEvery(); err != nil {

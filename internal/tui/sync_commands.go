@@ -55,7 +55,7 @@ func (m Model) syncPlanCmd(generation uint64, full bool, progress chan<- portfol
 			}
 		}
 		changes := append(mchanges, plan.Changes...)
-		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes, generation: generation, full: plan.FullVerification, candidates: plan.RemoteCandidates}
+		return syncPlanMsg{changes: changes, collections: collectionPlan.Changes, generation: generation, full: plan.FullVerification, candidates: plan.RemoteCandidates, dormant: plan.Dormant}
 	}
 }
 

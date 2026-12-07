@@ -44,6 +44,8 @@ type fakeGitLab struct {
 	httpStatus            map[string]int    // operation name -> HTTP status to return
 
 	calls map[string]int
+	// summarized lists the IDs read by summary batches.
+	summarized []string
 
 	// latency simulates the network round trip of a real GitLab; requests are
 	// served concurrently while they wait.
@@ -201,6 +203,9 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 			id, ok := req.Variables["id"+strconv.Itoa(i)].(string)
 			if !ok {
 				break
+			}
+			if op == "WorkItemsBatchSummary" {
+				f.summarized = append(f.summarized, id)
 			}
 			if item, exists := f.items[id]; exists {
 				data["w"+strconv.Itoa(i)] = f.render(item)

@@ -73,8 +73,11 @@ type Plan struct {
 	BaseTime         *time.Time `json:"baseTime,omitempty"`
 	FullVerification bool       `json:"fullVerification,omitempty"`
 	RemoteCandidates int        `json:"remoteCandidates,omitempty"`
-	ScanStartedAt    time.Time  `json:"scanStartedAt,omitempty"`
-	Changes          []Change   `json:"changes"`
+	// Dormant counts the closed, long-unchanged items only watched through
+	// GitLab's feed (sync.dormant_after).
+	Dormant       int       `json:"dormant,omitempty"`
+	ScanStartedAt time.Time `json:"scanStartedAt,omitempty"`
+	Changes       []Change  `json:"changes"`
 }
 
 func (p Plan) HasChanges() bool {

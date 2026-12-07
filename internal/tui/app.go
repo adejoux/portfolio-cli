@@ -372,6 +372,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			mode = "Full sync verification"
 		}
 		m.status = fmt.Sprintf("%s: %d changes, %d remote candidate(s)", mode, countNonNoop(msg.changes)+len(msg.collections), msg.candidates)
+		if msg.dormant > 0 {
+			m.status += fmt.Sprintf(", %d dormant", msg.dormant)
+		}
 		m.err = nil
 		m.rebuildRows()
 		m.pruneSyncSelection()

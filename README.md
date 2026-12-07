@@ -1270,6 +1270,34 @@ remotes:
 A shorter interval notices remote deletions sooner at the cost of one summary
 read per linked item on more syncs.
 
+#### Dormant items
+
+Old closed items that nobody touches any more still cost one summary read
+each on every full verification. `sync.dormant_after` makes them dormant:
+
+```yaml
+sync:
+  dormant_after: 180d   # days ("180d") or a Go duration; empty = off
+```
+
+A work item is dormant when it is closed, was closed at the last sync, is
+unchanged locally since then, has no pending GitLab change, and GitLab has
+not changed it for `dormant_after`. A dormant item:
+
+- is not read by the periodic full verification, and its tracked collection
+  (a closed milestone whose items are all dormant, or a dormant epic) is not
+  listed again;
+- is still watched through GitLab's feed of updated items: if someone reopens
+  or edits it in GitLab, the next sync reads and pulls it, and it is active
+  again;
+- becomes active at once when you edit it locally;
+- stays in your files, the TUI and the release notes.
+
+The one thing lost is the detection of a dormant item deleted in GitLab. A
+forced full verification (`R` on the TUI Sync view, `sync plan --full`) reads
+dormant items too and reports those. `sync plan` and the TUI show how many
+items are dormant.
+
 GitLab writes run up to 4 at a time (an item waits for its parent when both
 are written), and tracked collections are discovered concurrently, one batch
 per level of an epic tree.

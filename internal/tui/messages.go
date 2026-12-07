@@ -82,6 +82,7 @@ type syncPlanMsg struct {
 	generation  uint64
 	full        bool
 	candidates  int
+	dormant     int
 	err         error
 }
 
