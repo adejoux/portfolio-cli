@@ -196,7 +196,7 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 			Name: OpRecentGroupWorkItems, ReadOnly: true,
 			Document: `query RecentGroupWorkItems($groupPath: ID!, $types: [IssueType!], $first: Int!, $after: String) {
 			  group(fullPath: $groupPath) {
-			    workItems(types: $types, first: $first, after: $after, sort: CREATED_DESC) {
+			    workItems(types: $types, first: $first, after: $after, sort: CREATED_DESC, includeDescendants: true) {
 			      nodes {
 			        id iid title state createdAt updatedAt webUrl
 			        workItemType { name }
@@ -207,14 +207,16 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 			  }
 			}`,
 			Requirements: []SchemaRequirement{
-				{Type: "Group", Field: "workItems", Arguments: []string{"types", "first", "after", "sort"}},
+				// Without includeDescendants GitLab leaves out work items
+				// of subgroups and their projects.
+				{Type: "Group", Field: "workItems", Arguments: []string{"types", "first", "after", "sort", "includeDescendants"}},
 			},
 		},
 		OpUpdatedGroupWorkItems: {
 			Name: OpUpdatedGroupWorkItems, ReadOnly: true,
 			Document: `query UpdatedGroupWorkItems($groupPath: ID!, $types: [IssueType!], $first: Int!, $after: String) {
 			  group(fullPath: $groupPath) {
-			    workItems(types: $types, first: $first, after: $after, sort: UPDATED_DESC) {
+			    workItems(types: $types, first: $first, after: $after, sort: UPDATED_DESC, includeDescendants: true) {
 			      nodes {
 			        id iid title state createdAt updatedAt webUrl
 			        workItemType { name }
@@ -225,7 +227,9 @@ func graphQLOperations() map[OperationName]GraphQLOperation {
 			  }
 			}`,
 			Requirements: []SchemaRequirement{
-				{Type: "Group", Field: "workItems", Arguments: []string{"types", "first", "after", "sort"}},
+				// Without includeDescendants GitLab leaves out work items
+				// of subgroups and their projects.
+				{Type: "Group", Field: "workItems", Arguments: []string{"types", "first", "after", "sort", "includeDescendants"}},
 			},
 		},
 	}

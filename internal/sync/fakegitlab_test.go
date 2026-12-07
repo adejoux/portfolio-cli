@@ -210,8 +210,15 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeFakeJSON(w, map[string]any{"data": data})
 	case "UpdatedGroupWorkItems":
-		// Every item, most recently updated first, in one page.
+		// Every item, most recently updated first, in one page. Like GitLab,
+		// project items are left out unless descendants are included.
 		var nodes []any
+		if !strings.Contains(req.Query, "includeDescendants: true") {
+			writeFakeJSON(w, map[string]any{"data": map[string]any{"group": map[string]any{"workItems": map[string]any{
+				"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+			}}}})
+			return
+		}
 		for _, item := range f.items {
 			nodes = append(nodes, map[string]any{
 				"id": item.ID, "iid": item.IID, "title": item.Title, "state": item.State,
