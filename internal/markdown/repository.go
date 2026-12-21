@@ -29,6 +29,8 @@ func (r *Repository) dir(kind domain.Kind) string {
 	return filepath.Join(r.cfg.Storage.Root, rel)
 }
 
+// Save writes an item to the file named after its slug. It refuses to replace
+// the file of an item with another ID.
 func (r *Repository) Save(item *domain.WorkItem) error {
 	if err := os.MkdirAll(r.dir(item.Kind), 0o755); err != nil {
 		return err
@@ -37,6 +39,13 @@ func (r *Repository) Save(item *domain.WorkItem) error {
 		return err
 	}
 	path := filepath.Join(r.dir(item.Kind), item.Slug+".md")
+	if existing, err := parse(path); err == nil {
+		if existing.ID != item.ID {
+			return fmt.Errorf("%s slug %q already exists, used by %s", item.Kind, item.Slug, existing.ID)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	meta, err := yaml.Marshal(item)
 	if err != nil {
 		return err

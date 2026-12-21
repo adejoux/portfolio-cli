@@ -175,6 +175,13 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 		if err != nil {
 			return editResultMsg{Err: err}
 		}
+		// Checked before the rename, which already writes the item.
+		parent := form.fieldValue("parent")
+		if parent != item.Parent {
+			if parent, err = m.itemService.ResolveParent(item.ID, parent); err != nil {
+				return editResultMsg{Err: err}
+			}
+		}
 		title := strings.TrimSpace(form.fieldValue("title"))
 		if title != item.Title {
 			if _, err := m.itemService.RenameWorkItem(item.Kind, item.ID, title); err != nil {
@@ -195,10 +202,6 @@ func (m Model) editCmd(form createForm) tea.Cmd {
 			}
 			item.Project = project
 			item.Status = form.fieldValue("status")
-		}
-		parent := form.fieldValue("parent")
-		if parent == item.ID {
-			return editResultMsg{Err: fmt.Errorf("an item cannot be its own parent")}
 		}
 		item.Parent = parent
 		item.Milestone = form.fieldValue("milestone")

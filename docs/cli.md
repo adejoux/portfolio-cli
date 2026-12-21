@@ -24,6 +24,10 @@ portfolio issue close implement-state-manager
 `edit` and `--edit` open the file in `$VISUAL`, then `$EDITOR`. Values with
 arguments such as `code --wait` work.
 
+Two items may have the same title: the second file name ends with the start of
+its ID. `--parent` must designate an existing epic, by ID, slug or exact title,
+and is stored as its ID.
+
 Renaming keeps the ID, moves the file to the new slug and rewrites references
 that used the old slug.
 
@@ -107,7 +111,7 @@ next sync does not recreate it. See also [release notes](release-notes.md).
 ## Check the portfolio
 
 ```bash
-portfolio validate   # references and required fields
+portfolio validate   # required fields, references, parent cycles
 portfolio status     # counts and unsynchronized items
 ```
 
