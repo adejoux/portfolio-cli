@@ -3,8 +3,8 @@
 Commands that take an item accept its stable ID or slug; many also accept its
 exact title. Run `portfolio <command> --help` for all flags.
 
-Only `sync`, `import`, `refresh`, `doctor` and the optional LLM features
-contact a remote service. Everything else works offline.
+Only `sync`, `import`, `refresh`, `doctor`, `epic template --remote` and the
+optional LLM features contact a remote service. Everything else works offline.
 
 ## Issues and epics
 
@@ -45,6 +45,27 @@ restore an item, move its file back.
 
 `unlink` keeps the file and forgets the GitLab mapping; the next sync creates
 the item again in GitLab.
+
+## Many epics in Excel
+
+`epic template` writes an Excel file to fill in, one row per epic:
+
+```bash
+portfolio epic template                                      # epics.xlsx
+portfolio epic template --remote gitlab-main -o q3.xlsx
+```
+
+Each epic has a title and, optionally, one parent, a milestone, up to three
+labels, an assignee, a weight and a description. Drop-down lists offer the open
+epics, active milestones, labels and known users. The *Help* sheet explains
+each column.
+
+Epics can only use labels of the GitLab group. With `--remote`, the list is
+read from GitLab. Without it, the command stays offline and offers the labels
+already used in the portfolio, which may include project labels that GitLab
+refuses on an epic.
+
+An existing file is only replaced with `--force`.
 
 ## Templates
 

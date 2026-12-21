@@ -225,7 +225,7 @@ func newKindCmd(kind domain.Kind) *cobra.Command {
 	cmd := &cobra.Command{Use: string(kind), Short: "Manage " + string(kind) + "s locally"}
 	cmd.AddCommand(newCreateCmd(kind), newListCmd(kind), newCloseCmd(kind), newShowCmd(kind), newEditCmd(kind), newRenameCmd(kind), newDeleteCmd(kind), newUnlinkCmd(kind))
 	if kind == domain.KindEpic {
-		cmd.AddCommand(newEpicIssuesCmd(), newEpicRefreshCmd())
+		cmd.AddCommand(newEpicIssuesCmd(), newEpicRefreshCmd(), newEpicTemplateCmd())
 	}
 	return cmd
 }
