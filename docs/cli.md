@@ -61,9 +61,9 @@ Available fields are `.Title`, `.Project`, `.Parent` and `.Item` (the complete
 work item). Choose one with `--template`. A non-empty `--description` replaces
 the template body.
 
-`portfolio init` does not create templates. Copy
-[`examples/templates`](../examples/templates) or set `issue_default` and
-`epic_default` to an empty string.
+`portfolio init` writes the starter templates `issues/feature.md` and
+`epics/product.md`; edit them freely. To create items without a template, set
+`issue_default` and `epic_default` to an empty string.
 
 ## Projects
 

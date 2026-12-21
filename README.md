@@ -34,13 +34,8 @@ Create a portfolio in an empty folder:
 portfolio init
 ```
 
-`init` writes `portfolio.yaml` and the folders, but no templates. Copy the
-examples from a checkout of this repository, or write your own
-([template format](docs/cli.md#templates)):
-
-```bash
-cp -r /path/to/portfolio-cli/examples/templates .
-```
+`init` writes `portfolio.yaml`, the folders and starter
+[templates](docs/cli.md#templates).
 
 Create a project, an epic and an issue, then look at the result:
 

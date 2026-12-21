@@ -1866,8 +1866,13 @@ remotes:
 		if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
 			return err
 		}
-		for _, d := range []string{"portfolio/issues", "portfolio/epics", "portfolio/projects", "portfolio/milestones", "templates/issues", "templates/epics", ".portfolio"} {
-			_ = os.MkdirAll(d, 0o755)
+		for _, d := range []string{"portfolio/issues", "portfolio/epics", "portfolio/projects", "portfolio/milestones", ".portfolio"} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return err
+			}
+		}
+		if err := template.WriteDefaults("templates"); err != nil {
+			return err
 		}
 		fmt.Printf("Initialized portfolio in %s\n", configPath)
 		return nil
