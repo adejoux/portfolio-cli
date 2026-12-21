@@ -1,4 +1,5 @@
-portfolio
+/portfolio
+/bin/
 .portfolio/
 *.plan
 .env

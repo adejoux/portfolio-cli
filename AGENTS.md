@@ -88,13 +88,10 @@ logic in one of them.
 
 ## Pitfalls
 
-- `.gitignore` has an unanchored `portfolio` entry, so new files in
-  `cmd/portfolio/`, `internal/portfolio/` and `examples/portfolio/` are
-  ignored. Add them with `git add -f`.
 - The root `portfolio.yaml` points to `examples/`. Try commands that write
   files in a temporary folder.
-- `portfolio init` creates no templates: copy `examples/templates` to
-  `templates/` before creating work items.
+- The starter templates exist twice: `internal/template/defaults` (embedded)
+  and `examples/templates`. Change both; a test compares them.
 
 ## Commits and pull requests
 
