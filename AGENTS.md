@@ -53,8 +53,8 @@ logic in one of them.
 
 - The Markdown and YAML files are the source of truth. The search index and
   the caches must stay rebuildable.
-- Local commands work offline. Only sync, import, refresh, doctor and the LLM
-  features use the network.
+- Local commands work offline. Only sync, import, refresh, doctor, the LLM
+  features and `epic template --remote` use the network.
 - Stable IDs never change. A rename updates the references to the old slug.
 - Sync never overwrites silently: when both sides changed, or the baseline is
   unknown and they differ, it is a conflict.

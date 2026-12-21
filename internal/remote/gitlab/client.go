@@ -1172,6 +1172,32 @@ func (c *Client) resolveLabel(ctx context.Context, targetScope, targetPath, name
 // maxLabelSearchPages bounds the label search to 1,000 candidates.
 const maxLabelSearchPages = 10
 
+// ListGroupLabels returns the names of the labels usable by the work items of
+// a group: its own labels and those of its parent groups.
+func (c *Client) ListGroupLabels(ctx context.Context, groupPath string) ([]string, error) {
+	groupPath = strings.TrimSpace(groupPath)
+	if groupPath == "" {
+		return nil, fmt.Errorf("GitLab group path is required")
+	}
+	const perPage = 100
+	var names []string
+	for page := 1; ; page++ {
+		var batch []struct {
+			Name string `json:"name"`
+		}
+		path := fmt.Sprintf("/api/v4/groups/%s/labels?per_page=%d&page=%d", url.PathEscape(groupPath), perPage, page)
+		if err := c.restJSON(ctx, http.MethodGet, path, nil, &batch); err != nil {
+			return nil, err
+		}
+		for _, label := range batch {
+			names = append(names, label.Name)
+		}
+		if len(batch) < perPage {
+			return names, nil
+		}
+	}
+}
+
 func (c *Client) restJSON(ctx context.Context, method, path string, body any, out any) error {
 	_, err := c.restJSONWithHeader(ctx, method, path, body, out)
 	return err

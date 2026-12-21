@@ -24,6 +24,7 @@ Web ─┘     │
 | `internal/markdown`, `fsutil` | File repositories and file helpers |
 | `internal/sync` | Three-way sync, baselines, tracked collections, `PortfolioIndex` |
 | `internal/importer` | GitLab and file imports |
+| `internal/bulk` | Excel workbook for creating many epics |
 | `internal/remote/gitlab` | GitLab GraphQL and REST client |
 | `internal/doctor` | Diagnostics |
 | `internal/llm`, `authoring`, `releasenotes` | LLM client, drafting, release notes |
