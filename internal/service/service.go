@@ -130,9 +130,18 @@ func (s *Service) Create(in CreateInput) (*domain.WorkItem, error) {
 	if templateName == "" {
 		templateName = s.renderer.DefaultTemplate(in.Kind)
 	}
+	parent, err := s.ResolveParent("", in.Parent)
+	if err != nil {
+		return nil, err
+	}
+	id := newID(in.Kind)
+	slug, err := s.freeSlug(in.Kind, in.Title, id)
+	if err != nil {
+		return nil, err
+	}
 	item := &domain.WorkItem{
-		ID: newID(in.Kind), Slug: Slug(in.Title), Kind: in.Kind, Title: in.Title,
-		Project: in.Project, Parent: in.Parent, Milestone: in.Milestone,
+		ID: id, Slug: slug, Kind: in.Kind, Title: in.Title,
+		Project: in.Project, Parent: parent, Milestone: in.Milestone,
 		Template: templateName, Labels: in.Labels, Assignees: in.Assignees,
 		DependsOn: in.DependsOn, Weight: cloneInt(in.Weight), State: "open", CreatedAt: now, UpdatedAt: now,
 		Description: in.Description,
@@ -206,6 +215,17 @@ func (s *Service) UpdateWorkItem(kind domain.Kind, ref string, in UpdateWorkItem
 		return nil, err
 	}
 
+	// Checked before the rename below, which already writes the item. An
+	// unchanged parent is kept as is, even when it is broken.
+	var parent *string
+	if in.Parent != nil && strings.TrimSpace(*in.Parent) != strings.TrimSpace(item.Parent) {
+		resolved, err := s.ResolveParent(item.ID, *in.Parent)
+		if err != nil {
+			return nil, err
+		}
+		parent = &resolved
+	}
+
 	if in.Title != nil {
 		title := strings.TrimSpace(*in.Title)
 		if title == "" {
@@ -236,8 +256,8 @@ func (s *Service) UpdateWorkItem(kind domain.Kind, ref string, in UpdateWorkItem
 			item.Project = project.ID
 		}
 	}
-	if in.Parent != nil {
-		item.Parent = strings.TrimSpace(*in.Parent)
+	if parent != nil {
+		item.Parent = *parent
 	}
 	if in.Milestone != nil {
 		item.Milestone = strings.TrimSpace(*in.Milestone)

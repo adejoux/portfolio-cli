@@ -1134,6 +1134,13 @@ func newValidateCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		issues, err := svc.List(domain.KindIssue)
+		if err != nil {
+			return err
+		}
+		if err := service.CheckParents(epics, issues); err != nil {
+			return err
+		}
 		if len(epics) > 0 || len(milestones) > 0 {
 			for name, remote := range cfg.Remotes {
 				if remote.Type == "gitlab" && strings.TrimSpace(remote.GroupPath) == "" {
